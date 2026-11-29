@@ -2667,9 +2667,11 @@ class code_generator {
              value_expr() + ", " + root_expr() + ", " + loop_context_expr() + ", " +
              parent_loop_context_expr() + ", " +
              active_control_channel() + ", out);");
+        /* セクション {{else}} ラムダは bool（制御移動通知）しか返せないため、
+           そこではエラーを制御移動として報告する（生成済み partial は実質エラーを返さない）。 */
         emit("if (!" + result + ") " +
-             (in_control_lambda() ? "return;" :
-                                  ("return std::unexpected(" + result + ".error());")));
+             (in_control_lambda() ? control_return_statement() :
+                                    ("return std::unexpected(" + result + ".error());")));
       }
     }
     else if (op == bc::opcode::emit_var_size) {

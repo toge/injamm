@@ -550,6 +550,8 @@ if(BUILD_UTIL)
       "{{#partialdef inner}}{{#if this == \"t1\"}}T{{else}}N{{/if}}:{{#if loop.index == 0}}F{{else}}L{{/if}}:{{#if loop.index1 == 1}}O{{else}}I{{/if}}:{{#if loop.size == 3}}S{{else}}X{{/if}}{{/partialdef}}{{#partialdef outer}}{{>inner}}{{/partialdef}}{{#tags}}[{{>outer}}]{{/tags}}|{{#items}}[{{>outer}}]{{/items}}")
     add_codegen_case_partial(partial_loop_parent
       "{{#partialdef inner}}{{#tags}}{{loop.parent.index}}/{{loop.parent.index1}}/{{/tags}}{{/partialdef}}{{#items}}[{{>inner}}]{{/items}}")
+    add_codegen_case_partial(partial_sec_else
+      "{{#partialdef p}}P{{/partialdef}}{{#active}}A{{else}}{{>p}}{{/active}}")
 
     function(add_codegen_namespaced_case name tmpl ns prefix)
       set(out ${CG_LIVE_DIR}/case_${name}.hpp)

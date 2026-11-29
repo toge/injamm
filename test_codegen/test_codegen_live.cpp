@@ -159,6 +159,7 @@ int run_partial_root_checks(CaseData const& d, CaseData const& d2);
 int run_partial_toplevel_checks(CaseData const& d, CaseData const& d2);
 int run_partial_scope_ref_checks(CaseData const& d, CaseData const& d2);
 int run_partial_loop_parent_checks(CaseData const& d, CaseData const& d2);
+int run_partial_sec_else_checks(CaseData const& d, CaseData const& d2);
 int run_namespace_composition_checks(CaseData const& d);
 
 int main() {
@@ -560,6 +561,7 @@ int main() {
   live_test_count += run_partial_toplevel_checks(d, d2);
   live_test_count += run_partial_scope_ref_checks(d, d_partial_falsy);
   live_test_count += run_partial_loop_parent_checks(d, d2);
+  live_test_count += run_partial_sec_else_checks(d, d2);
   live_check(
     "nested partial comparison loop context",
     "{{#partialdef inner}}{{#if this == \"t1\"}}T{{else}}N{{/if}}:"
