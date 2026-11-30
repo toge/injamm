@@ -456,6 +456,8 @@ if(BUILD_UTIL)
       "{{#config}}{{#if loop.foo}}Y{{else}}N{{/if}}{{/config}}" CaseMapData)
     add_codegen_case(loop_unknown_nested_if
       "{{#items}}{{#tags}}{{#if loop.foo}}Y{{else}}N{{/if}}{{/tags}}{{/items}}")
+    add_codegen_case(loop_unknown_top_else_break
+      "{{#loop.foo}}A{{else}}{{#break}}B{{/loop.foo}}TAIL")
     add_codegen_case(cmp_string_int      "{{#if numeric == age}}Y{{else}}N{{/if}}")
     add_codegen_case(cmp_invalid_string  "{{#if invalid_numeric == age}}Y{{else}}N{{/if}}")
     add_codegen_case(cmp_string_float    "{{#if numeric == ratio}}Y{{else}}N{{/if}}")

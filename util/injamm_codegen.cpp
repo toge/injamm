@@ -2099,12 +2099,19 @@ class code_generator {
       auto const& sec_ref = bc.var_refs[block.inst->operand2];
       if (is_loop_unknown_ref(sec_ref)) {
         /** VM do_section は未解決 loop.* を value→root のフィールド走査へフォールバックし、
-         *  実在すれば通常セクション、無ければ falsy（else 側）として扱う。 */
+         *  実在すれば通常セクション、無ければ falsy（else 側）として扱う。
+         *  本体は制御移動 return を含み得るため、ラムダの返値型は外側スコープに合わせる。 */
+        auto const ret_type = in_else_body_lambda() ? std::string{" -> bool"}
+                              : in_control_lambda() ? std::string{" -> void"}
+                                                    : std::string{" -> std::expected<void, injamm::error_ctx>"};
+        auto const trailing = in_else_body_lambda() ? std::string{"return false;"}
+                              : in_control_lambda() ? std::string{}
+                                                    : std::string{"return {};"};
         auto const lf = "_lf" + std::to_string(block.seq);
         auto const found = "_lf_found" + std::to_string(block.seq);
         emit("bool " + found + " = false;");
         emit(cgns_name() + "::cg_loop_get_" + hex_encode(sec_ref.key) + "(" + block.call_value + ", " +
-             block.call_root + ", [&](const auto& " + lf + ") {");
+             block.call_root + ", [&](const auto& " + lf + ")" + ret_type + " {");
         ++indent_;
         emit(found + " = true;");
         if (block.filtered) {
@@ -2115,6 +2122,7 @@ class code_generator {
         } else {
           dispatch_of(lf);
         }
+        if (!trailing.empty()) emit(trailing);
         --indent_;
         emit("}, []() {});");
         if (block.else_seq) {

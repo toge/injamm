@@ -85,6 +85,7 @@
 #include "case_loop_real_inverted.hpp"
 #include "case_loop_unknown_map_if.hpp"
 #include "case_loop_unknown_nested_if.hpp"
+#include "case_loop_unknown_top_else_break.hpp"
 #include "case_cmp_string_int.hpp"
 #include "case_cmp_invalid_string.hpp"
 #include "case_cmp_string_float.hpp"
@@ -538,6 +539,10 @@ int main() {
                        "{{#items}}{{#tags}}{{#if loop.foo}}Y{{else}}N{{/if}}{{/tags}}{{/items}}",
                        d, d2,
     [](auto const& data) { return generated::case_loop_unknown_nested_if(data); });
+  live_check("unknown loop.foo section else with break",
+                       "{{#loop.foo}}A{{else}}{{#break}}B{{/loop.foo}}TAIL",
+                       d, d2,
+    [](auto const& data) { return generated::case_loop_unknown_top_else_break(data); });
   live_check("compare string and integer variable", "{{#if numeric == age}}Y{{else}}N{{/if}}", d, d2,
     [](auto const& data) { return generated::case_cmp_string_int(data); });
   live_check("compare invalid numeric string", "{{#if invalid_numeric == age}}Y{{else}}N{{/if}}", d, d2,
