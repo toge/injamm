@@ -78,6 +78,13 @@
 #include "case_loop_parent_if_size.hpp"
 #include "case_loop_parent_section_first.hpp"
 #include "case_loop_parent_inverted_first.hpp"
+#include "case_loop_real_emit.hpp"
+#include "case_loop_real_raw.hpp"
+#include "case_loop_real_size.hpp"
+#include "case_loop_real_section.hpp"
+#include "case_loop_real_inverted.hpp"
+#include "case_loop_unknown_map_if.hpp"
+#include "case_loop_unknown_nested_if.hpp"
 #include "case_cmp_string_int.hpp"
 #include "case_cmp_invalid_string.hpp"
 #include "case_cmp_string_float.hpp"
@@ -197,6 +204,14 @@ int main() {
   d_empty.name.clear();
   d_empty.items[0].name.clear();
   d_empty.items[1].name.clear();
+  CaseLoopData loop_d;
+  CaseLoopData loop_d2;
+  for (auto& it : loop_d2.items) it.loop.foo.clear();
+  loop_d2.loop.foo.clear();
+  CaseMapData map_d;
+  CaseMapData map_d2;
+  map_d2.config.clear();
+
   CaseStringViewData view_data;
   CaseStringViewData empty_view_data{.short_text = {}};
   CaseStringPointerData ptr_data;
@@ -495,6 +510,34 @@ int main() {
                        "{{#items}}{{#tags}}{{^loop.parent.is_first}}N{{/loop.parent.is_first}}{{/tags}}{{/items}}",
                        d, d2,
     [](auto const& data) { return generated::case_loop_parent_inverted_first(data); });
+  live_check("emit real loop.foo field",
+                       "{{#items}}[{{loop.foo}}]{{/items}}",
+                       loop_d, loop_d2,
+    [](auto const& data) { return generated::case_loop_real_emit(data); });
+  live_check("raw emit real loop.foo field",
+                       "{{#items}}[{{{loop.foo}}}]{{/items}}",
+                       loop_d, loop_d2,
+    [](auto const& data) { return generated::case_loop_real_raw(data); });
+  live_check("size of real loop.foo field",
+                       "{{#items}}[{{loop.foo.size}}]{{/items}}",
+                       loop_d, loop_d2,
+    [](auto const& data) { return generated::case_loop_real_size(data); });
+  live_check("section real loop.foo field",
+                       "{{#items}}{{#loop.foo}}X{{else}}E{{/loop.foo}}|{{/items}}",
+                       loop_d, loop_d2,
+    [](auto const& data) { return generated::case_loop_real_section(data); });
+  live_check("inverted real loop.foo field",
+                       "{{#items}}{{^loop.foo}}X{{else}}E{{/loop.foo}}|{{/items}}",
+                       loop_d, loop_d2,
+    [](auto const& data) { return generated::case_loop_real_inverted(data); });
+  live_check("if unknown loop.foo on map section",
+                       "{{#config}}{{#if loop.foo}}Y{{else}}N{{/if}}{{/config}}",
+                       map_d, map_d2,
+    [](auto const& data) { return generated::case_loop_unknown_map_if(data); });
+  live_check("nested if unknown loop.foo on list",
+                       "{{#items}}{{#tags}}{{#if loop.foo}}Y{{else}}N{{/if}}{{/tags}}{{/items}}",
+                       d, d2,
+    [](auto const& data) { return generated::case_loop_unknown_nested_if(data); });
   live_check("compare string and integer variable", "{{#if numeric == age}}Y{{else}}N{{/if}}", d, d2,
     [](auto const& data) { return generated::case_cmp_string_int(data); });
   live_check("compare invalid numeric string", "{{#if invalid_numeric == age}}Y{{else}}N{{/if}}", d, d2,

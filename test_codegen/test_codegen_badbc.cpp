@@ -445,6 +445,16 @@ int main(int argc, char** argv) {
     "{{#items}}[{{loop.foo}}]{{/items}}",
     "unknown loop attribute emit avoids data pseudo fields",
     "data.loop.foo");
+  failures += run_forbidden_case(
+    cli,
+    "{{#items}}[{{loop.foo.size}}]{{/items}}",
+    "unknown loop attribute size avoids data pseudo fields",
+    "value_size(data.loop.foo)");
+  failures += run_forbidden_case(
+    cli,
+    "{{#config}}{{#if loop.foo}}Y{{else}}N{{/if}}{{/config}}",
+    "unknown loop attribute if does not force indexed map access",
+    "data.config[_i");
   failures += run_ok_forbidden_case(
     cli,
     "{{#items}}{{name.size}}|{{root.name.size}}{{/items}}",

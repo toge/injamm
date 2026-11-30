@@ -337,8 +337,12 @@ if(BUILD_UTIL)
     file(MAKE_DIRECTORY ${CG_LIVE_DIR})
     function(add_codegen_case name tmpl)
       set(out ${CG_LIVE_DIR}/case_${name}.hpp)
+      set(type CaseData)
+      if(ARGC GREATER 2)
+        set(type ${ARGV2})
+      endif()
       add_custom_command(OUTPUT ${out}
-        COMMAND $<TARGET_FILE:injamm_codegen> -e "${tmpl}" -t CaseData -p case_${name} -n generated -o ${out}
+        COMMAND $<TARGET_FILE:injamm_codegen> -e "${tmpl}" -t ${type} -p case_${name} -n generated -o ${out}
         DEPENDS injamm_codegen
         VERBATIM)
       set(CG_LIVE_HEADERS ${CG_LIVE_HEADERS} ${out} PARENT_SCOPE)
@@ -438,6 +442,20 @@ if(BUILD_UTIL)
       "{{#items}}{{#tags}}{{#loop.parent.is_first}}F{{/loop.parent.is_first}}{{/tags}}{{/items}}")
     add_codegen_case(loop_parent_inverted_first
       "{{#items}}{{#tags}}{{^loop.parent.is_first}}N{{/loop.parent.is_first}}{{/tags}}{{/items}}")
+    add_codegen_case(loop_real_emit
+      "{{#items}}[{{loop.foo}}]{{/items}}" CaseLoopData)
+    add_codegen_case(loop_real_raw
+      "{{#items}}[{{{loop.foo}}}]{{/items}}" CaseLoopData)
+    add_codegen_case(loop_real_size
+      "{{#items}}[{{loop.foo.size}}]{{/items}}" CaseLoopData)
+    add_codegen_case(loop_real_section
+      "{{#items}}{{#loop.foo}}X{{else}}E{{/loop.foo}}|{{/items}}" CaseLoopData)
+    add_codegen_case(loop_real_inverted
+      "{{#items}}{{^loop.foo}}X{{else}}E{{/loop.foo}}|{{/items}}" CaseLoopData)
+    add_codegen_case(loop_unknown_map_if
+      "{{#config}}{{#if loop.foo}}Y{{else}}N{{/if}}{{/config}}" CaseMapData)
+    add_codegen_case(loop_unknown_nested_if
+      "{{#items}}{{#tags}}{{#if loop.foo}}Y{{else}}N{{/if}}{{/tags}}{{/items}}")
     add_codegen_case(cmp_string_int      "{{#if numeric == age}}Y{{else}}N{{/if}}")
     add_codegen_case(cmp_invalid_string  "{{#if invalid_numeric == age}}Y{{else}}N{{/if}}")
     add_codegen_case(cmp_string_float    "{{#if numeric == ratio}}Y{{else}}N{{/if}}")

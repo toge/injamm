@@ -622,6 +622,7 @@ class code_generator {
     bool        else_root_param = false; /**< else ラムダがルート引数（_rtN）を持つ */
     std::string call_root;  /**< ラムダに入る前のルート式（呼び出し引数と復元に使う） */
     std::string call_loop;  /**< ラムダに入る前の VM ループ情報 */
+    std::string call_value; /**< ラムダに入る前の現在値式（未解決 loop.* の field 走査に使う） */
     bool        indexed = false; /**< コンテナ分岐で index/size を生成する必要がある */
     const bc::instruction* inst = nullptr; /**< 開始命令（マーキング参照用） */
     bool filtered = false;
@@ -629,6 +630,7 @@ class code_generator {
   int lambda_seq_ = 0; /**< 本体ラムダ名の連番 */
   std::vector<open_block> open_blocks_;
   std::set<std::string> two_stage_keys_; /**< 二段解決ヘルパを生成するキー一覧（昇順） */
+  std::set<std::string> loop_unknown_keys_; /**< 未解決 loop.* の field 走査ヘルパを生成するキー一覧（昇順） */
   std::set<const bc::instruction*> root_param_main_;   /**< 本体ラムダにルート引数が必要なセクション */
   std::set<const bc::instruction*> root_param_else_;   /**< else ラムダにルート引数が必要なセクション */
   std::set<const bc::instruction*> root_param_inv_;    /**< 本体ラムダにルート引数が必要な逆セクション */
@@ -801,6 +803,30 @@ class code_generator {
     return loop_parent_meta_kind::unknown;
   }
 
+  /** @brief 既知のループメタ（index/size 等）を使う参照か
+   *  @details loop_unknown / lp_unknown は VM では通常フィールドとして走査されるため、
+   *          ループのインデックス形式（_iN/_sizeN）を必要としない。 */
+  static bool uses_known_loop_meta(bc::var_ref const& ref) {
+    auto const kind = classify_loop_parent_meta(ref);
+    return kind != loop_parent_meta_kind::none && kind != loop_parent_meta_kind::unknown;
+  }
+
+  /** @brief 型に実在すれば値を参照し、無ければ何もしない未解決 loop.* 参照か */
+  static bool is_loop_unknown_ref(bc::var_ref const& ref) {
+    auto const special = injamm::detail::classify_special_var(ref.key);
+    return special == injamm::detail::special_var_kind::loop_unknown ||
+           special == injamm::detail::special_var_kind::lp_unknown;
+  }
+
+  /** @brief ループ文脈（index/size）を要求する special 参照か */
+  static bool uses_loop_special_context(bc::var_ref const& ref) {
+    auto const special = injamm::detail::classify_special_var(ref.key);
+    return (special != injamm::detail::special_var_kind::none &&
+            special != injamm::detail::special_var_kind::loop_unknown &&
+            special != injamm::detail::special_var_kind::lp_unknown) ||
+           uses_known_loop_meta(ref);
+  }
+
   std::string resolve_loop_parent_access(bc::var_ref const& ref) const {
     auto const parent_loop = parent_loop_context_expr();
     switch (classify_loop_parent_meta(ref)) {
@@ -826,6 +852,21 @@ class code_generator {
     return "std::string_view{}";
   }
 
+  /** @brief 未解決 loop.* を value→root の実在フィールド走査で出力する
+   *  @details VM handle_emit_var は loop_unknown をフィールド走査へフォールバックする。
+   *          型にフィールドが無ければ何も出力しない（issue #16 の no-op を維持）。 */
+  void emit_loop_unknown_value(bc::var_ref const& ref, bool raw) {
+    auto const prefix = raw ? std::string{"append_value(out, "} : std::string{"html_escape_append_value(out, "};
+    emit(cgns_name() + "::cg_loop_get_" + hex_encode(ref.key) + "(" + value_expr() + ", " + root_expr() +
+         ", [&](const auto& _lv) { " + prefix + "_lv); }, []() {});");
+  }
+
+  /** @brief 未解決 loop.* の .size を実在フィールド走査で出力する */
+  void emit_loop_unknown_size(bc::var_ref const& ref) {
+    emit(cgns_name() + "::cg_loop_get_" + hex_encode(ref.key) + "(" + value_expr() + ", " + root_expr() +
+         ", [&](const auto& _lv) { append_number(out, value_size(_lv)); }, []() {});");
+  }
+
   /** @brief loop.parent.* の emit を VM と同じ「親ループ有り時のみ出力」で生成する
    *  @details VM handle_emit_var は親ループが無ければ loop.parent.* を解決せず、
    *          値/ルートのフィールド走査へフォールバックして何も出力しない。
@@ -833,11 +874,19 @@ class code_generator {
    */
   bool emit_loop_parent_value(bc::var_ref const& ref, bool raw) {
     if (!ref.is_loop_parent) {
-      /** VM では未解決の loop.* キー（loop.foo や素の loop.parent）は無出力になる */
-      return injamm::detail::classify_special_var(ref.key) == injamm::detail::special_var_kind::loop_unknown;
+      if (is_loop_unknown_ref(ref)) {
+        emit_loop_unknown_value(ref, raw);
+        return true;
+      }
+      return false;
     }
     auto const kind = classify_loop_parent_meta(ref);
     if (kind == loop_parent_meta_kind::none) return false;
+    if (kind == loop_parent_meta_kind::unknown) {
+      /** VM は lp_unknown も value→root のフィールド走査へフォールバックする */
+      emit_loop_unknown_value(ref, raw);
+      return true;
+    }
     auto const parent = parent_loop_context_expr();
     auto const prefix = raw ? std::string{"append_value(out, "} : std::string{"html_escape_append_value(out, "};
     switch (kind) {
@@ -1214,7 +1263,7 @@ class code_generator {
     emit_raw("  bool continue_requested = false;");
     emit_raw("};");
     emit_raw("} // namespace " + cgns_name());
-    if (two_stage_keys_.empty()) return;
+    if (two_stage_keys_.empty() && loop_unknown_keys_.empty()) return;
     emit_raw("");
     emit_raw("namespace " + cgns_name() + " {");
     for (auto const& key : two_stage_keys_) {
@@ -1229,6 +1278,23 @@ class code_generator {
       emit_raw("    return (v." + key + ");");
       emit_raw("  } else {");
       emit_raw("    return (r." + key + ");");
+      emit_raw("  }");
+      emit_raw("}");
+    }
+    for (auto const& key : loop_unknown_keys_) {
+      auto const fname = "cg_loop_get_" + hex_encode(key);
+      emit_raw("/**");
+      emit_raw(" * @brief 未解決 loop.* を値 → ルートの順に実在フィールド走査し、無ければ absent を呼ぶ");
+      emit_raw(" * @details VM handle_emit_var / do_section のフィールド走査フォールバックと同一。");
+      emit_raw(" */");
+      emit_raw("template <class V, class R, class F, class E>");
+      emit_raw("inline void " + fname + "(V const& v, R const& r, F&& found, E&& absent) {");
+      emit_raw("  if constexpr (requires { v." + key + "; }) {");
+      emit_raw("    found(v." + key + ");");
+      emit_raw("  } else if constexpr (requires { r." + key + "; }) {");
+      emit_raw("    found(r." + key + ");");
+      emit_raw("  } else {");
+      emit_raw("    absent();");
       emit_raw("  }");
       emit_raw("}");
     }
@@ -1631,14 +1697,14 @@ class code_generator {
       auto op = inst.op;
       if (op == bc::opcode::emit_section) {
         auto const& ref = bc.var_refs[inst.operand2];
-        if (classify_loop_parent_meta(ref) != loop_parent_meta_kind::none) {
+        if (uses_known_loop_meta(ref)) {
           mark_enclosing_loops();
         }
         stack.push_back({&inst, true, false});
       }
       else if (op == bc::opcode::emit_inverted) {
         auto const& ref = bc.var_refs[inst.operand2];
-        if (classify_loop_parent_meta(ref) != loop_parent_meta_kind::none) {
+        if (uses_known_loop_meta(ref)) {
           mark_enclosing_loops();
         }
         stack.push_back({&inst, false, false});
@@ -1655,14 +1721,12 @@ class code_generator {
       else if (op == bc::opcode::emit_if || op == bc::opcode::emit_if_not ||
                op == bc::opcode::emit_if_or || op == bc::opcode::emit_if_and) {
         auto const& ref = bc.var_refs[inst.operand2];
-        if (injamm::detail::classify_special_var(ref.key) != injamm::detail::special_var_kind::none ||
-            classify_loop_parent_meta(ref) != loop_parent_meta_kind::none) {
+        if (uses_loop_special_context(ref)) {
           mark_enclosing_loops();
         }
         if (op == bc::opcode::emit_if_or || op == bc::opcode::emit_if_and) {
           auto const& rhs = bc.var_refs[inst.operand3];
-          if (injamm::detail::classify_special_var(rhs.key) != injamm::detail::special_var_kind::none ||
-              classify_loop_parent_meta(rhs) != loop_parent_meta_kind::none) {
+          if (uses_loop_special_context(rhs)) {
             mark_enclosing_loops();
           }
         }
@@ -1671,13 +1735,13 @@ class code_generator {
       else if (op == bc::opcode::emit_var || op == bc::opcode::emit_var_raw ||
                op == bc::opcode::emit_var_size) {
         auto const& ref = bc.var_refs[inst.operand];
-        if (classify_loop_parent_meta(ref) != loop_parent_meta_kind::none) {
+        if (uses_known_loop_meta(ref)) {
           mark_enclosing_loops();
         }
       }
       else if (op == bc::opcode::emit_litvar || op == bc::opcode::emit_litvar_raw) {
         auto const& ref = bc.var_refs[inst.operand2];
-        if (classify_loop_parent_meta(ref) != loop_parent_meta_kind::none) {
+        if (uses_known_loop_meta(ref)) {
           mark_enclosing_loops();
         }
       }
@@ -1780,6 +1844,10 @@ class code_generator {
       bool has_else;                /**< {{else}} に入った（深度を親に戻済み）か */
     };
     std::vector<pc_block> blocks;
+    /** 未解決 loop.* は値/ルートのフィールド走査ヘルパ経由で参照する（比較テキスト等は除く） */
+    auto collect_loop_unknown = [&](bc::var_ref const& ref) {
+      if (is_loop_unknown_ref(ref)) loop_unknown_keys_.insert(ref.key);
+    };
     auto value_relative = [&](bc::var_ref const& ref) {
       if (ref.is_loop_parent ||
           injamm::detail::classify_special_var(ref.key) != injamm::detail::special_var_kind::none) {
@@ -1810,6 +1878,7 @@ class code_generator {
       switch (inst.op) {
         case bc::opcode::emit_section: {
           auto const& ref = bc.var_refs[inst.operand2];
+          collect_loop_unknown(ref);
           if (value_relative(ref)) {
             two_stage_keys_.insert(ref.key);
             mark_enclosing_lambda();  // ディスパッチはこの命令の emit_end に出力される
@@ -1820,12 +1889,14 @@ class code_generator {
         }
         case bc::opcode::emit_inverted: {
           auto const& ref = bc.var_refs[inst.operand2];
+          collect_loop_unknown(ref);
           if (value_relative(ref)) two_stage_keys_.insert(ref.key);  // ヘルパ呼び出しのみ（マーキング不要）
           blocks.push_back({false, true, &inst, false});
           break;
         }
         case bc::opcode::resolve_filtered: {
           auto const& ref = bc.var_refs[inst.operand2];
+          collect_loop_unknown(ref);
           if (value_relative(ref)) two_stage_keys_.insert(ref.key);
           break;
         }
@@ -1837,6 +1908,7 @@ class code_generator {
         case bc::opcode::emit_if:
         case bc::opcode::emit_if_not: {
           auto const& ref = bc.var_refs[inst.operand2];
+          collect_loop_unknown(ref);
           if (value_relative(ref)) two_stage_keys_.insert(ref.key);
           blocks.push_back({false, false, nullptr, false});
           break;
@@ -1864,6 +1936,8 @@ class code_generator {
         case bc::opcode::emit_if_and: {
           auto const& lhs = bc.var_refs[inst.operand2];
           auto const& rhs = bc.var_refs[inst.operand3];
+          collect_loop_unknown(lhs);
+          collect_loop_unknown(rhs);
           if (value_relative(lhs)) two_stage_keys_.insert(lhs.key);
           if (value_relative(rhs)) two_stage_keys_.insert(rhs.key);
           blocks.push_back({false, false, nullptr, false});
@@ -1890,10 +1964,12 @@ class code_generator {
         case bc::opcode::emit_var:
         case bc::opcode::emit_var_raw:
         case bc::opcode::emit_var_size:
+          collect_loop_unknown(bc.var_refs[inst.operand]);
           if (value_relative(bc.var_refs[inst.operand])) two_stage_keys_.insert(bc.var_refs[inst.operand].key);
           break;
         case bc::opcode::emit_litvar:
         case bc::opcode::emit_litvar_raw:
+          collect_loop_unknown(bc.var_refs[inst.operand2]);
           if (value_relative(bc.var_refs[inst.operand2])) two_stage_keys_.insert(bc.var_refs[inst.operand2].key);
           break;
         default:
@@ -2021,12 +2097,38 @@ class code_generator {
     };
     if (block.inst) {
       auto const& sec_ref = bc.var_refs[block.inst->operand2];
-      /** VM do_section は loop.parent.* と未解決 loop.*（loop.foo 等を含む素の
-       *  loop.parent）を値として解決できず常に falsy。
+      if (is_loop_unknown_ref(sec_ref)) {
+        /** VM do_section は未解決 loop.* を value→root のフィールド走査へフォールバックし、
+         *  実在すれば通常セクション、無ければ falsy（else 側）として扱う。 */
+        auto const lf = "_lf" + std::to_string(block.seq);
+        auto const found = "_lf_found" + std::to_string(block.seq);
+        emit("bool " + found + " = false;");
+        emit(cgns_name() + "::cg_loop_get_" + hex_encode(sec_ref.key) + "(" + block.call_value + ", " +
+             block.call_root + ", [&](const auto& " + lf + ") {");
+        ++indent_;
+        emit(found + " = true;");
+        if (block.filtered) {
+          auto fblk = block;
+          fblk.access = lf;
+          fblk.container_access = lf;
+          emit_filtered_section(fblk, bc);
+        } else {
+          dispatch_of(lf);
+        }
+        --indent_;
+        emit("}, []() {});");
+        if (block.else_seq) {
+          emit("if (!" + found + ") {");
+          ++indent_;
+          emit_else_propagate(else_call());
+          --indent_;
+          emit("}");
+        }
+        return;
+      }
+      /** VM do_section は既知の loop.parent.* meta を値として解決できず常に falsy。
        *  本体は決して実行せず、{{else}} だけをセクション else と同じ規則で生成する。 */
-      bool const falsy_special =
-        classify_loop_parent_meta(sec_ref) != loop_parent_meta_kind::none ||
-        injamm::detail::classify_special_var(sec_ref.key) == injamm::detail::special_var_kind::loop_unknown;
+      bool const falsy_special = classify_loop_parent_meta(sec_ref) != loop_parent_meta_kind::none;
       if (falsy_special) {
         emit("if (false) {");
         ++indent_;
@@ -2186,6 +2288,7 @@ class code_generator {
       auto access = resolve_value_access(ref);
       auto container_access = resolve_value_access(ref);
       auto const call_loop = loop_context_expr();
+      auto const call_value = value_expr();
       auto const ownership = control_ownership_.at(&inst);
       ++scope_depth_;
       auto idx = std::to_string(scope_depth_);
@@ -2213,6 +2316,7 @@ class code_generator {
         .root_param = rpm,
         .call_root = call_root,
         .call_loop = call_loop,
+        .call_value = call_value,
         .indexed = index_loops_.count(&inst) != 0,
         .inst = &inst,
         .filtered = ref.section_op_count > 0,
@@ -2288,13 +2392,33 @@ class code_generator {
         auto els = block.else_seq ? "_else" + std::to_string(block.else_seq) : std::string{};
         auto els_call = block.else_seq ? (els + "(" + block.parent_control +
                          (block.else_root_param ? (", " + block.call_root) : "") + ")") : std::string{};
-        /** VM do_inverted も loop.parent.* と未解決 loop.* を解決できず常に
-         *  empty=true（本体を実行） */
-        bool lp_always = block.inst &&
-          (classify_loop_parent_meta(bc.var_refs[block.inst->operand2]) != loop_parent_meta_kind::none ||
-           injamm::detail::classify_special_var(bc.var_refs[block.inst->operand2].key) ==
-             injamm::detail::special_var_kind::loop_unknown);
-        if (lp_always) {
+        /** VM do_inverted: 既知の loop.parent.* meta は常に empty=true（本体実行）、
+         *  未解決 loop.* は value→root のフィールド走査で実在すれば value_empty、
+         *  無ければ empty=true（本体実行）。 */
+        auto const& inv_ref = bc.var_refs[block.inst->operand2];
+        if (is_loop_unknown_ref(inv_ref)) {
+          auto const lf = "_lf" + std::to_string(block.seq);
+          auto const found = "_lf_found" + std::to_string(block.seq);
+          auto const emptyv = "_lf_empty" + std::to_string(block.seq);
+          emit("bool " + found + " = false;");
+          emit("bool " + emptyv + " = true;");
+          emit(cgns_name() + "::cg_loop_get_" + hex_encode(inv_ref.key) + "(" + block.call_value + ", " +
+               block.call_root + ", [&](const auto& " + lf + ") { " + found + " = true; " + emptyv +
+               " = value_empty(" + lf + "); }, []() {});");
+          emit("if (!" + found + " || " + emptyv + ") {");
+          ++indent_;
+          emit(body_call + ";");
+          --indent_;
+          if (block.else_seq) {
+            emit("} else {");
+            ++indent_;
+            emit(els_call + ";");
+            --indent_;
+            emit("}");
+          } else {
+            emit("}");
+          }
+        } else if (classify_loop_parent_meta(inv_ref) != loop_parent_meta_kind::none) {
           emit(body_call + ";");
         } else if (!block.else_seq) {
           emit("if (value_empty(" + block.access + ")) {");
@@ -2322,6 +2446,7 @@ class code_generator {
       auto const& ref = bc.var_refs[inst.operand2];
       auto access = resolve_access(ref);
       if (is_value_relative(ref)) access = two_stage_access(ref.key);
+      auto const call_value = value_expr();
       auto seq = ++lambda_seq_;
       bool rpm = root_param_inv_.count(&inst) != 0;
       std::string call_root = root_for_emit();
@@ -2343,6 +2468,7 @@ class code_generator {
         .seq = seq,
         .root_param = rpm,
         .call_root = call_root,
+        .call_value = call_value,
         .inst = &inst,
       };
       open_blocks_.push_back(std::move(blk));
@@ -2689,10 +2815,13 @@ class code_generator {
     }
     else if (op == bc::opcode::emit_var_size) {
       auto const& ref = bc.var_refs[inst.operand];
-      /** VM handle_emit_var_size は loop.parent.* を解決せず何も出力しない */
-      if (classify_loop_parent_meta(ref) == loop_parent_meta_kind::none) {
+      if (is_loop_unknown_ref(ref)) {
+        /** VM は loop_unknown を value→root のフィールド走査へフォールバックする */
+        emit_loop_unknown_size(ref);
+      } else if (classify_loop_parent_meta(ref) == loop_parent_meta_kind::none) {
         emit_value_ref("append_number(out, value_size(", "));", ref);
       }
+      /** 既知の loop.parent.* meta は VM handle_emit_var_size が解決せず何も出力しない */
     }
     else if (op == bc::opcode::emit_break) {
       emit(active_control_channel() + ".break_requested = true;");
@@ -2765,6 +2894,7 @@ public:
     }
     /** 二段解決ヘルパのキーを出力前に確定する（ヘルパは使用箇所より前に生成が必要） */
     two_stage_keys_.clear();
+    loop_unknown_keys_.clear();
     metadata_index_loops_.clear();
     collect_two_stage_keys(bc, false, 0);
     // リテラルの合計サイズ + 補間値の推定サイズで reserve を過大見積もりする

@@ -6,6 +6,7 @@
  *           data.<field> の直接アクセスを行うため、フィールド名は固定。
  *           VM (injamm::engine) と生成コードの両方から使われる。
  */
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -46,6 +47,31 @@ struct CaseData {
   CaseLevel                  level = ready;
   CaseLevel                  other_level = ready;
   std::vector<std::string>   tags = {"t1", "t2", "t3"};
+};
+
+struct CaseLoopInfo {
+  std::string foo = "REAL";
+  int         n   = 2;
+};
+
+struct CaseLoopItem {
+  std::string  name;
+  CaseLoopInfo loop{"REAL", 2};
+};
+
+/** @brief 要素型とルート型の両方に実在する loop フィールドを持つデータ */
+struct CaseLoopData {
+  std::vector<CaseLoopItem> items{{"a"}, {"b"}};
+  CaseLoopInfo              loop{"ROOT", 1};
+};
+
+struct CaseMapItem {
+  std::string name = "c";
+};
+
+/** @brief 非ランダムアクセスコンテナ（map）上のセクション用データ */
+struct CaseMapData {
+  std::map<std::string, CaseMapItem> config{{"k1", {"c1"}}, {"k2", {"c2"}}};
 };
 
 struct CaseStringViewData {
