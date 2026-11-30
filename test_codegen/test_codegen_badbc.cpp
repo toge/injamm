@@ -435,6 +435,16 @@ int main(int argc, char** argv) {
     "{{#items}}{{#tags}}{{#if loop.parent.index == 0}}P{{else}}N{{/if}}{{/tags}}{{/items}}",
     "loop parent compare avoids root loop parent access",
     "root.loop.parent");
+  failures += run_forbidden_case(
+    cli,
+    "{{#items}}{{#tags}}[{{loop.parent}}]{{/tags}}{{/items}}",
+    "bare loop.parent emit avoids data pseudo fields",
+    "data.loop.parent");
+  failures += run_forbidden_case(
+    cli,
+    "{{#items}}[{{loop.foo}}]{{/items}}",
+    "unknown loop attribute emit avoids data pseudo fields",
+    "data.loop.foo");
   failures += run_ok_forbidden_case(
     cli,
     "{{#items}}{{name.size}}|{{root.name.size}}{{/items}}",

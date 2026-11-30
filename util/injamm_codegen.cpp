@@ -796,7 +796,8 @@ class code_generator {
       auto const mapped = classify_loop_parent_meta_key(key.substr(12));
       if (mapped != loop_parent_meta_kind::none) return mapped;
     }
-    if (ref.key == "loop.parent") return loop_parent_meta_kind::size;
+    /** 素の "loop.parent" は VM では classify_special_var が loop_unknown になり
+     *  未解決（無出力/偽）として扱われるため、size へのマップは行わない。 */
     return loop_parent_meta_kind::unknown;
   }
 
@@ -831,7 +832,10 @@ class code_generator {
    *  @return 生成した場合は true（呼び出し側は通常の emit をスキップする）
    */
   bool emit_loop_parent_value(bc::var_ref const& ref, bool raw) {
-    if (!ref.is_loop_parent) return false;
+    if (!ref.is_loop_parent) {
+      /** VM では未解決の loop.* キー（loop.foo や素の loop.parent）は無出力になる */
+      return injamm::detail::classify_special_var(ref.key) == injamm::detail::special_var_kind::loop_unknown;
+    }
     auto const kind = classify_loop_parent_meta(ref);
     if (kind == loop_parent_meta_kind::none) return false;
     auto const parent = parent_loop_context_expr();
@@ -2015,23 +2019,29 @@ class code_generator {
       --indent_;
       emit("}");
     };
-    if (block.inst &&
-        classify_loop_parent_meta(bc.var_refs[block.inst->operand2]) != loop_parent_meta_kind::none) {
-      /** VM do_section は loop.parent.* を値として解決できず常に falsy。
+    if (block.inst) {
+      auto const& sec_ref = bc.var_refs[block.inst->operand2];
+      /** VM do_section は loop.parent.* と未解決 loop.*（loop.foo 等を含む素の
+       *  loop.parent）を値として解決できず常に falsy。
        *  本体は決して実行せず、{{else}} だけをセクション else と同じ規則で生成する。 */
-      emit("if (false) {");
-      ++indent_;
-      emit(scalar_call(
-        (block.idx > 1 ? "_item" + std::to_string(block.idx - 1) : (in_partial_ ? "value" : "data"))) + ";");
-      --indent_;
-      emit(std::string{"}"} + (block.else_seq ? " else {" : ""));
-      if (block.else_seq) {
+      bool const falsy_special =
+        classify_loop_parent_meta(sec_ref) != loop_parent_meta_kind::none ||
+        injamm::detail::classify_special_var(sec_ref.key) == injamm::detail::special_var_kind::loop_unknown;
+      if (falsy_special) {
+        emit("if (false) {");
         ++indent_;
-        emit_else_propagate(else_call());
+        emit(scalar_call(
+          (block.idx > 1 ? "_item" + std::to_string(block.idx - 1) : (in_partial_ ? "value" : "data"))) + ";");
         --indent_;
-        emit("}");
+        emit(std::string{"}"} + (block.else_seq ? " else {" : ""));
+        if (block.else_seq) {
+          ++indent_;
+          emit_else_propagate(else_call());
+          --indent_;
+          emit("}");
+        }
+        return;
       }
-      return;
     }
     dispatch_of(block.access);
   }
@@ -2278,9 +2288,12 @@ class code_generator {
         auto els = block.else_seq ? "_else" + std::to_string(block.else_seq) : std::string{};
         auto els_call = block.else_seq ? (els + "(" + block.parent_control +
                          (block.else_root_param ? (", " + block.call_root) : "") + ")") : std::string{};
-        /** VM do_inverted も loop.parent.* を解決できず常に empty=true（本体を実行） */
+        /** VM do_inverted も loop.parent.* と未解決 loop.* を解決できず常に
+         *  empty=true（本体を実行） */
         bool lp_always = block.inst &&
-          classify_loop_parent_meta(bc.var_refs[block.inst->operand2]) != loop_parent_meta_kind::none;
+          (classify_loop_parent_meta(bc.var_refs[block.inst->operand2]) != loop_parent_meta_kind::none ||
+           injamm::detail::classify_special_var(bc.var_refs[block.inst->operand2].key) ==
+             injamm::detail::special_var_kind::loop_unknown);
         if (lp_always) {
           emit(body_call + ";");
         } else if (!block.else_seq) {
@@ -2801,13 +2814,19 @@ public:
         // 蓄積リテラル + 変数の融合命令
         accumulated_literals += bc.literals[inst.operand];
         flush_literals();
-        emit_value_ref("html_escape_append_value(out, ", ");", bc.var_refs[inst.operand2]);
+        auto const& ref = bc.var_refs[inst.operand2];
+        if (!emit_loop_parent_value(ref, false)) {
+          emit_value_ref("html_escape_append_value(out, ", ");", ref);
+        }
         continue;
       }
       if (op == bc::opcode::emit_litvar_raw) {
         accumulated_literals += bc.literals[inst.operand];
         flush_literals();
-        emit_value_ref("append_value(out, ", ");", bc.var_refs[inst.operand2]);
+        auto const& ref = bc.var_refs[inst.operand2];
+        if (!emit_loop_parent_value(ref, true)) {
+          emit_value_ref("append_value(out, ", ");", ref);
+        }
         continue;
       }
       // 他の命令の前に蓄積リテラルをフラッシュ

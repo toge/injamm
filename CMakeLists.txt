@@ -414,6 +414,22 @@ if(BUILD_UTIL)
       "{{#items}}{{loop.parent.index}}|{{/items}}")
     add_codegen_case(loop_parent_emit_nonmeta
       "{{#items}}{{#tags}}{{loop.parent.name}}|{{/tags}}{{/items}}")
+    add_codegen_case(loop_parent_emit_bare
+      "{{#items}}{{#tags}}[{{loop.parent}}]{{/tags}}{{/items}}")
+    add_codegen_case(loop_unknown_emit
+      "{{#items}}[{{loop.foo}}]{{/items}}")
+    add_codegen_case(loop_parent_if_bare
+      "{{#items}}{{#tags}}{{#if loop.parent}}Y{{else}}N{{/if}}{{/tags}}{{/items}}")
+    add_codegen_case(loop_unknown_if
+      "{{#items}}{{#if loop.foo}}Y{{else}}N{{/if}}{{/items}}")
+    add_codegen_case(loop_unknown_section
+      "{{#items}}{{#loop.foo}}X{{else}}E{{/loop.foo}}|{{/items}}")
+    add_codegen_case(loop_parent_section_bare
+      "{{#items}}{{#tags}}{{#loop.parent}}X{{else}}E{{/loop.parent}}|{{/tags}}{{/items}}")
+    add_codegen_case(loop_unknown_inverted
+      "{{#items}}{{^loop.foo}}X{{/loop.foo}}|{{/items}}")
+    add_codegen_case(loop_parent_inverted_bare
+      "{{#items}}{{#tags}}{{^loop.parent}}X{{/loop.parent}}|{{/tags}}{{/items}}")
     add_codegen_case(loop_parent_if_index
       "{{#items}}{{#tags}}{{#if loop.parent.index == 0}}P{{else}}N{{/if}}{{/tags}}{{/items}}")
     add_codegen_case(loop_parent_if_size

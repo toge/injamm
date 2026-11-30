@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-11-30
+
+- `fix: injamm_codegen が素の {{loop.parent}} と未解決 loop.* でコンパイル不能な data.loop.* を生成` — `{{loop.parent}}`（サフィックスなし）や `{{loop.foo}}` のような未解決 loop 属性は、VM では未解決キーとして無出力（if は偽、セクションは偽、逆セクションは本体実行）になるが、codegen は `data.loop.parent` / `data.loop.foo` を生成して生成ヘッダがコンパイルできなかった。メイン emit 経路の `emit_litvar` / `emit_litvar_raw` が `emit_loop_parent_value` を経由していなかったことと、素の `loop.parent` を `loop.parent.size` にマップしていたことが原因。`loop_unknown` を emit 無出力・if/セクション偽・逆セクション本体実行として VM と統一し、badbc の forbidden ケースと live ケース（emit/if/section/inverted の素 `loop.parent` と `loop.foo`）で回帰を固定
+
 ## 2026-11-29
 
 - `fix: セクション {{else}} 内の partial 呼び出しで生成ヘッダがコンパイル不能だった問題` — call_partial のエラー伝播が else 本体ラムダ（`-> bool`）内でも `return;` を出力していたため、`{{#sec}}A{{else}}{{>p}}{{/sec}}` を含むテンプレートの生成ヘッダが GCC/Clang でコンパイルエラーになっていた。else ラムダ内では制御移動通知（`return true;`）を出力するように修正し、`partial_sec_else` live ケースで回帰を固定（生成ヘッダはビルド時にコンパイル検証される）

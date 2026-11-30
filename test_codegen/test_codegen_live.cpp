@@ -66,6 +66,14 @@
 #include "case_loop_parent_emit_size.hpp"
 #include "case_loop_parent_emit_no_grandparent.hpp"
 #include "case_loop_parent_emit_nonmeta.hpp"
+#include "case_loop_parent_emit_bare.hpp"
+#include "case_loop_unknown_emit.hpp"
+#include "case_loop_parent_if_bare.hpp"
+#include "case_loop_unknown_if.hpp"
+#include "case_loop_unknown_section.hpp"
+#include "case_loop_parent_section_bare.hpp"
+#include "case_loop_unknown_inverted.hpp"
+#include "case_loop_parent_inverted_bare.hpp"
 #include "case_loop_parent_if_index.hpp"
 #include "case_loop_parent_if_size.hpp"
 #include "case_loop_parent_section_first.hpp"
@@ -439,6 +447,38 @@ int main() {
                        "{{#items}}{{#tags}}{{loop.parent.name}}|{{/tags}}{{/items}}",
                        d, d2,
     [](auto const& data) { return generated::case_loop_parent_emit_nonmeta(data); });
+  live_check("emit bare loop.parent",
+                       "{{#items}}{{#tags}}[{{loop.parent}}]{{/tags}}{{/items}}",
+                       d, d2,
+    [](auto const& data) { return generated::case_loop_parent_emit_bare(data); });
+  live_check("emit unknown loop attribute",
+                       "{{#items}}[{{loop.foo}}]{{/items}}",
+                       d, d2,
+    [](auto const& data) { return generated::case_loop_unknown_emit(data); });
+  live_check("if bare loop.parent",
+                       "{{#items}}{{#tags}}{{#if loop.parent}}Y{{else}}N{{/if}}{{/tags}}{{/items}}",
+                       d, d2,
+    [](auto const& data) { return generated::case_loop_parent_if_bare(data); });
+  live_check("if unknown loop attribute",
+                       "{{#items}}{{#if loop.foo}}Y{{else}}N{{/if}}{{/items}}",
+                       d, d2,
+    [](auto const& data) { return generated::case_loop_unknown_if(data); });
+  live_check("section unknown loop attribute",
+                       "{{#items}}{{#loop.foo}}X{{else}}E{{/loop.foo}}|{{/items}}",
+                       d, d2,
+    [](auto const& data) { return generated::case_loop_unknown_section(data); });
+  live_check("section bare loop.parent",
+                       "{{#items}}{{#tags}}{{#loop.parent}}X{{else}}E{{/loop.parent}}|{{/tags}}{{/items}}",
+                       d, d2,
+    [](auto const& data) { return generated::case_loop_parent_section_bare(data); });
+  live_check("inverted unknown loop attribute",
+                       "{{#items}}{{^loop.foo}}X{{/loop.foo}}|{{/items}}",
+                       d, d2,
+    [](auto const& data) { return generated::case_loop_unknown_inverted(data); });
+  live_check("inverted bare loop.parent",
+                       "{{#items}}{{#tags}}{{^loop.parent}}X{{/loop.parent}}|{{/tags}}{{/items}}",
+                       d, d2,
+    [](auto const& data) { return generated::case_loop_parent_inverted_bare(data); });
   live_check("if loop.parent.index",
                        "{{#items}}{{#tags}}{{#if loop.parent.index == 0}}P{{else}}N{{/if}}{{/tags}}{{/items}}",
                        d, d2,
