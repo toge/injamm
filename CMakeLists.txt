@@ -458,6 +458,26 @@ if(BUILD_UTIL)
       "{{#items}}{{#tags}}{{#if loop.foo}}Y{{else}}N{{/if}}{{/tags}}{{/items}}")
     add_codegen_case(loop_unknown_top_else_break
       "{{#loop.foo}}A{{else}}{{#break}}B{{/loop.foo}}TAIL")
+    add_codegen_case(loop_real_break_else
+      "{{#items}}[{{#loop.foo}}A{{else}}{{#break}}B{{/loop.foo}}]{{/items}}TAIL" CaseLoopData)
+    add_codegen_case(loop_real_continue_else
+      "{{#items}}[{{#loop.foo}}A{{else}}{{#continue}}B{{/loop.foo}}]{{/items}}TAIL" CaseLoopData)
+    add_codegen_case(loop_root_only_emit
+      "{{#items}}[{{loop.foo}}]{{/items}}" CaseRootLoopData)
+    add_codegen_case(loop_root_only_section
+      "{{#items}}{{#loop.foo}}X{{else}}E{{/loop.foo}}{{/items}}" CaseRootLoopData)
+    add_codegen_case(loop_root_only_inverted
+      "{{#items}}{{^loop.foo}}X{{else}}Y{{/loop.foo}}{{/items}}" CaseRootLoopData)
+    add_codegen_case(loop_root_only_size
+      "{{#items}}[{{loop.foo.size}}]{{/items}}" CaseRootLoopData)
+    add_codegen_case(loop_map_emit
+      "{{#config}}[{{loop.foo}}]{{/config}}" CaseMapData)
+    add_codegen_case(loop_map_section
+      "{{#config}}{{#loop.foo}}X{{else}}E{{/loop.foo}}{{/config}}" CaseMapData)
+    add_codegen_case(loop_filt_upper
+      "{{#items}}{{loop.foo | upper}}{{/items}}" CaseLoopData)
+    add_codegen_case(loop_filt_absent
+      "{{loop.foo | upper}}")
     add_codegen_case(cmp_string_int      "{{#if numeric == age}}Y{{else}}N{{/if}}")
     add_codegen_case(cmp_invalid_string  "{{#if invalid_numeric == age}}Y{{else}}N{{/if}}")
     add_codegen_case(cmp_string_float    "{{#if numeric == ratio}}Y{{else}}N{{/if}}")

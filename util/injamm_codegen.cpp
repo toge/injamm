@@ -673,10 +673,20 @@ class code_generator {
     return false;
   }
 
-  /** @brief 現在の生成位置から制御移動する return 文 */
+  /** @brief 現在の生成位置から制御移動する return 文
+   *  @details 未解決 loop.* の dispatch callback 内では callback を抜ける必要があるため、
+   *          「制御移動したか」を意味する return true; を返す（呼び出し側で外側へ伝播）。 */
   std::string control_return_statement() const {
+    if (in_loop_unknown_dispatch_) return "return true;";
     if (in_else_body_lambda()) return "return true;";
     return in_control_lambda() ? "return;" : "return {};";
+  }
+
+  /** @brief callback の戻り値（expected）からエラーを外側へ伝播する return 文 */
+  std::string error_return_statement(std::string const& stat) const {
+    if (in_else_body_lambda()) return "return true;";
+    if (in_control_lambda()) return "return;";
+    return "return std::unexpected(" + stat + ".error());";
   }
 
   /** @brief セクション {{else}} 本体が制御移動したかを呼び出し元へ伝播する
@@ -694,6 +704,7 @@ class code_generator {
   // 後続の filter_string が対応エントリから文字列引数を読めるよう位置を追跡する。
   bc::var_ref const* cur_filter_ref_ = nullptr; /**< フィルタチェーン中の現在の var_ref */
   std::size_t filter_str_pos_ = 0;              /**< filter_string の処理位置 */
+  bool in_loop_unknown_dispatch_ = false;       /**< 未解決 loop.* の dispatch callback 生成中（制御移動 return を bool 化） */
 
   /**
    * @brief インデント付きで 1 行出力
@@ -852,18 +863,18 @@ class code_generator {
     return "std::string_view{}";
   }
 
-  /** @brief 未解決 loop.* を value→root の実在フィールド走査で出力する
-   *  @details VM handle_emit_var は loop_unknown をフィールド走査へフォールバックする。
-   *          型にフィールドが無ければ何も出力しない（issue #16 の no-op を維持）。 */
+  /** @brief 未解決 loop.* を値側の実在フィールド走査のみで出力する
+   *  @details VM handle_emit_var は loop_unknown に対する root フォールバックを
+   *          行わない（root_fallback が常に none のため）。値側に無ければ無出力。 */
   void emit_loop_unknown_value(bc::var_ref const& ref, bool raw) {
     auto const prefix = raw ? std::string{"append_value(out, "} : std::string{"html_escape_append_value(out, "};
-    emit(cgns_name() + "::cg_loop_get_" + hex_encode(ref.key) + "(" + value_expr() + ", " + root_expr() +
+    emit(cgns_name() + "::cg_loop_get_" + hex_encode(ref.key) + "(" + value_expr() + ", " + value_expr() +
          ", [&](const auto& _lv) { " + prefix + "_lv); }, []() {});");
   }
 
-  /** @brief 未解決 loop.* の .size を実在フィールド走査で出力する */
+  /** @brief 未解決 loop.* の .size を値側の実在フィールド走査で出力する */
   void emit_loop_unknown_size(bc::var_ref const& ref) {
-    emit(cgns_name() + "::cg_loop_get_" + hex_encode(ref.key) + "(" + value_expr() + ", " + root_expr() +
+    emit(cgns_name() + "::cg_loop_get_" + hex_encode(ref.key) + "(" + value_expr() + ", " + value_expr() +
          ", [&](const auto& _lv) { append_number(out, value_size(_lv)); }, []() {});");
   }
 
@@ -1281,20 +1292,35 @@ class code_generator {
       emit_raw("  }");
       emit_raw("}");
     }
+    emit_raw("/**");
+    emit_raw(" * @brief map セクション要素 (std::pair) から mapped value を取り出す");
+    emit_raw(" * @details VM は map セクションで mapped value を現在値とするため、");
+    emit_raw(" *          要素が pair の場合は second 側を走査対象にする。");
+    emit_raw(" */");
+    emit_raw("template <class V>");
+    emit_raw("inline decltype(auto) cg_loop_target(V const& v) {");
+    emit_raw("  if constexpr (requires { typename V::first_type; typename V::second_type; }) {");
+    emit_raw("    return (v.second);");
+    emit_raw("  } else {");
+    emit_raw("    return (v);");
+    emit_raw("  }");
+    emit_raw("}");
     for (auto const& key : loop_unknown_keys_) {
       auto const fname = "cg_loop_get_" + hex_encode(key);
       emit_raw("/**");
       emit_raw(" * @brief 未解決 loop.* を値 → ルートの順に実在フィールド走査し、無ければ absent を呼ぶ");
       emit_raw(" * @details VM handle_emit_var / do_section のフィールド走査フォールバックと同一。");
+      emit_raw(" *          callback の戻り値（制御状態 / expected）をそのまま返す。");
       emit_raw(" */");
       emit_raw("template <class V, class R, class F, class E>");
-      emit_raw("inline void " + fname + "(V const& v, R const& r, F&& found, E&& absent) {");
-      emit_raw("  if constexpr (requires { v." + key + "; }) {");
-      emit_raw("    found(v." + key + ");");
+      emit_raw("inline decltype(auto) " + fname + "(V const& v, R const& r, F&& found, E&& absent) {");
+      emit_raw("  auto&& t = cg_loop_target(v);");
+      emit_raw("  if constexpr (requires { t." + key + "; }) {");
+      emit_raw("    return found(t." + key + ");");
       emit_raw("  } else if constexpr (requires { r." + key + "; }) {");
-      emit_raw("    found(r." + key + ");");
+      emit_raw("    return found(r." + key + ");");
       emit_raw("  } else {");
-      emit_raw("    absent();");
+      emit_raw("    return absent();");
       emit_raw("  }");
       emit_raw("}");
     }
@@ -2100,20 +2126,17 @@ class code_generator {
       if (is_loop_unknown_ref(sec_ref)) {
         /** VM do_section は未解決 loop.* を value→root のフィールド走査へフォールバックし、
          *  実在すれば通常セクション、無ければ falsy（else 側）として扱う。
-         *  本体は制御移動 return を含み得るため、ラムダの返値型は外側スコープに合わせる。 */
-        auto const ret_type = in_else_body_lambda() ? std::string{" -> bool"}
-                              : in_control_lambda() ? std::string{" -> void"}
-                                                    : std::string{" -> std::expected<void, injamm::error_ctx>"};
-        auto const trailing = in_else_body_lambda() ? std::string{"return false;"}
-                              : in_control_lambda() ? std::string{}
-                                                    : std::string{"return {};"};
-        auto const lf = "_lf" + std::to_string(block.seq);
-        auto const found = "_lf_found" + std::to_string(block.seq);
-        emit("bool " + found + " = false;");
-        emit(cgns_name() + "::cg_loop_get_" + hex_encode(sec_ref.key) + "(" + block.call_value + ", " +
-             block.call_root + ", [&](const auto& " + lf + ")" + ret_type + " {");
+         *  本体の制御移動（break/continue）は callback の外へ伝播する必要があるため、
+         *  callback は「制御移動したか」を expected<bool> で返し、呼び出し側で外側の
+         *  return 文へ変換する。 */
+        auto const seq_str = std::to_string(block.seq);
+        auto const lf = "_lf" + seq_str;
+        auto const stat = "_lf_stat" + seq_str;
+        in_loop_unknown_dispatch_ = true;
+        emit("auto " + stat + " = " + cgns_name() + "::cg_loop_get_" + hex_encode(sec_ref.key) + "(" +
+             block.call_value + ", " + block.call_root + ", [&](const auto& " + lf +
+             ") -> std::expected<bool, injamm::error_ctx> {");
         ++indent_;
-        emit(found + " = true;");
         if (block.filtered) {
           auto fblk = block;
           fblk.access = lf;
@@ -2122,16 +2145,17 @@ class code_generator {
         } else {
           dispatch_of(lf);
         }
-        if (!trailing.empty()) emit(trailing);
+        emit("return false;");
         --indent_;
-        emit("}, []() {});");
-        if (block.else_seq) {
-          emit("if (!" + found + ") {");
-          ++indent_;
-          emit_else_propagate(else_call());
-          --indent_;
-          emit("}");
-        }
+        emit("}, [&]() -> std::expected<bool, injamm::error_ctx> {");
+        ++indent_;
+        if (block.else_seq) emit_else_propagate(else_call());
+        emit("return false;");
+        --indent_;
+        emit("});");
+        in_loop_unknown_dispatch_ = false;
+        emit("if (!" + stat + ") " + error_return_statement(stat));
+        emit("if (" + stat + ".value()) " + control_return_statement());
         return;
       }
       /** VM do_section は既知の loop.parent.* meta を値として解決できず常に falsy。
@@ -2653,57 +2677,81 @@ class code_generator {
           if (f.filter == static_cast<std::uint8_t>(injamm::detail::string_filter::format)) { fmt_str = f.str_arg1; break; }
         }
       }
-      if (use_json) {
-        // serializable な型は serialize_value、reflectable な型は glz::write_json を使う
-        emit("if constexpr (::injamm::detail::serializable_v<std::remove_cvref_t<decltype(" + access + ")>>) {");
-        ++indent_;
-        emit("_filtered.clear(); ::injamm::detail::serialize_value(_filtered, " + access + ");");
-        --indent_;
-        emit("} else if constexpr (::injamm::detail::ct_glz_reflectable<std::remove_cvref_t<decltype(" + access + ")>>) {");
-        ++indent_;
-        emit("(void)::glz::write_json(" + access + ", _filtered);");
-        --indent_;
-        emit("} else {");
-        ++indent_;
-        // assign(const string&) は内部で size() を 2回呼ぶので
-        // (data, size) 版で 1 回に減らす。
-        emit("_filtered.assign((" + access + ").data(), (" + access + ").size());");
-        --indent_;
-        emit("}");
-      } else {
-        if (use_format) {
-          emit("if constexpr (::injamm::detail::is_chrono_time_point_v<std::remove_cvref_t<decltype(" + access + ")>>) {");
+      /** _filtered への値ロード本体（access 式を差し替えて再利用する） */
+      auto emit_resolve_load = [&](std::string const& acc) {
+        if (use_json) {
+          // serializable な型は serialize_value、reflectable な型は glz::write_json を使う
+          emit("if constexpr (::injamm::detail::serializable_v<std::remove_cvref_t<decltype(" + acc + ")>>) {");
           ++indent_;
-          emit("_filtered.clear(); ::injamm::detail::serialize_chrono(_filtered, " + access + ", " + cpp_string(fmt_str) + ");");
+          emit("_filtered.clear(); ::injamm::detail::serialize_value(_filtered, " + acc + ");");
           --indent_;
-          emit("} else if constexpr (std::is_arithmetic_v<std::remove_cvref_t<decltype(" + access + ")>> && !std::is_same_v<std::remove_cvref_t<decltype(" + access + ")>, bool>) {");
+          emit("} else if constexpr (::injamm::detail::ct_glz_reflectable<std::remove_cvref_t<decltype(" + acc + ")>>) {");
           ++indent_;
-          emit("_filtered.clear(); (void)::injamm::detail::serialize_formatted(_filtered, " + access + ", " + cpp_string(fmt_str) + ");");
+          emit("(void)::glz::write_json(" + acc + ", _filtered);");
           --indent_;
-          emit("} else if constexpr (std::is_same_v<std::remove_cvref_t<decltype(" + access + ")>, std::string> || std::is_same_v<std::remove_cvref_t<decltype(" + access + ")>, std::string_view>) {");
+          emit("} else {");
           ++indent_;
-          emit("_filtered.clear(); (void)::injamm::detail::serialize_formatted(_filtered, ::injamm::detail::to_sv(" + access + "), " + cpp_string(fmt_str) + ");");
+          // assign(const string&) は内部で size() を 2回呼ぶので
+          // (data, size) 版で 1 回に減らす。
+          emit("_filtered.assign((" + acc + ").data(), (" + acc + ").size());");
           --indent_;
-          emit("} else ");
+          emit("}");
+        } else {
+          if (use_format) {
+            emit("if constexpr (::injamm::detail::is_chrono_time_point_v<std::remove_cvref_t<decltype(" + acc + ")>>) {");
+            ++indent_;
+            emit("_filtered.clear(); ::injamm::detail::serialize_chrono(_filtered, " + acc + ", " + cpp_string(fmt_str) + ");");
+            --indent_;
+            emit("} else if constexpr (std::is_arithmetic_v<std::remove_cvref_t<decltype(" + acc + ")>> && !std::is_same_v<std::remove_cvref_t<decltype(" + acc + ")>, bool>) {");
+            ++indent_;
+            emit("_filtered.clear(); (void)::injamm::detail::serialize_formatted(_filtered, " + acc + ", " + cpp_string(fmt_str) + ");");
+            --indent_;
+            emit("} else if constexpr (std::is_same_v<std::remove_cvref_t<decltype(" + acc + ")>, std::string> || std::is_same_v<std::remove_cvref_t<decltype(" + acc + ")>, std::string_view>) {");
+            ++indent_;
+            emit("_filtered.clear(); (void)::injamm::detail::serialize_formatted(_filtered, ::injamm::detail::to_sv(" + acc + "), " + cpp_string(fmt_str) + ");");
+            --indent_;
+            emit("} else ");
+          }
+          // serializable な型は serialize_value、reflectable な型は glz::write_json、
+          // それ以外は assign にフォールバック
+          emit("if constexpr (::injamm::detail::serializable_v<std::remove_cvref_t<decltype(" + acc + ")>>) {");
+          ++indent_;
+          emit("_filtered.clear(); ::injamm::detail::serialize_value(_filtered, " + acc + ");");
+          --indent_;
+          emit("} else if constexpr (::injamm::detail::ct_glz_reflectable<std::remove_cvref_t<decltype(" + acc + ")>>) {");
+          ++indent_;
+          emit("(void)::glz::write_json(" + acc + ", _filtered);");
+          --indent_;
+          emit("} else {");
+          ++indent_;
+          // assign(const string&) は内部で size() を 2回呼ぶので
+          // (data, size) 版で 1 回に減らす。
+          emit("_filtered.assign((" + acc + ").data(), (" + acc + ").size());");
+          --indent_;
+          emit("}");
         }
-        // serializable な型は serialize_value、reflectable な型は glz::write_json、
-        // それ以外は assign にフォールバック
-        emit("if constexpr (::injamm::detail::serializable_v<std::remove_cvref_t<decltype(" + access + ")>>) {");
+      };
+      if (is_loop_unknown_ref(ref)) {
+        /** VM do_resolve_filtered は loop_unknown を値側のみ走査し、未解決なら unknown_key
+         *  エラーにする（root フォールバックも無し）。ループ本体（void ラムダ）内では
+         *  既存の partial と同じ規約でエラーを報告できないため return; で打ち切る。 */
+        auto const stat = "_lf_stat" + std::to_string(++lambda_seq_);
+        emit("auto " + stat + " = " + cgns_name() + "::cg_loop_get_" + hex_encode(ref.key) + "(" +
+             value_expr() + ", " + value_expr() +
+             ", [&](const auto& _lv) -> std::expected<void, injamm::error_ctx> {");
         ++indent_;
-        emit("_filtered.clear(); ::injamm::detail::serialize_value(_filtered, " + access + ");");
+        emit_resolve_load("_lv");
+        emit("return {};");
         --indent_;
-        emit("} else if constexpr (::injamm::detail::ct_glz_reflectable<std::remove_cvref_t<decltype(" + access + ")>>) {");
+        emit("}, [&]() -> std::expected<void, injamm::error_ctx> {");
         ++indent_;
-        emit("(void)::glz::write_json(" + access + ", _filtered);");
+        emit("return std::unexpected(injamm::error_ctx{.ec = injamm::error_code::unknown_key});");
         --indent_;
-        emit("} else {");
-        ++indent_;
-        // assign(const string&) は内部で size() を 2回呼ぶので
-        // (data, size) 版で 1 回に減らす。
-        emit("_filtered.assign((" + access + ").data(), (" + access + ").size());");
-        --indent_;
-        emit("}");
+        emit("});");
+        emit("if (!" + stat + ") " + error_return_statement(stat));
+        return;
       }
+      emit_resolve_load(access);
     }
     else if (op == bc::opcode::filter_string) {
       // 汎用文字列フィルタ。文字列引数は VM と同様 var_ref.filters から読む

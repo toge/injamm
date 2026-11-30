@@ -66,12 +66,23 @@ struct CaseLoopData {
 };
 
 struct CaseMapItem {
-  std::string name = "c";
+  std::string  name = "c";
+  CaseLoopInfo loop{"M", 1};
 };
 
 /** @brief 非ランダムアクセスコンテナ（map）上のセクション用データ */
 struct CaseMapData {
   std::map<std::string, CaseMapItem> config{{"k1", {"c1"}}, {"k2", {"c2"}}};
+};
+
+struct CaseRootLoopItem {
+  std::string name;
+};
+
+/** @brief loop フィールドがルート型にのみ実在するデータ（emit は VM により無出力、section は root 走査） */
+struct CaseRootLoopData {
+  std::vector<CaseRootLoopItem> items{{"a"}, {"b"}};
+  CaseLoopInfo                  loop{"ROOT", 1};
 };
 
 struct CaseStringViewData {

@@ -1247,8 +1247,8 @@ class bc_compiler {
           bc_.error = error_ctx{tag_start, error_code::unknown_filter, parts[fi]};
           return body_result::eof;
         }
-        // {{{field.size}}} → emit_var_size（raw）
-        if (actual_key.ends_with(".size") && filters.empty() && int_filters.empty() && float_filters.empty()) {
+        // {{{field.size}}} → emit_var_size（raw。loop.parent.size は親メタデータとして分類）
+        if (actual_key.ends_with(".size") && actual_key != "loop.parent.size" && filters.empty() && int_filters.empty() && float_filters.empty()) {
           emit_var_size(actual_key.substr(0, actual_key.size() - 5), true);
         } else if (actual_key.starts_with("root.")) {
           emit_root_field(actual_key, true);
@@ -1426,8 +1426,8 @@ class bc_compiler {
           bc_.error = error_ctx{pos_, error_code::unknown_filter, parts[fi]};
           return body_result::eof;
         }
-        // {{field.size}} → emit_var_size
-        if (key.ends_with(".size") && filters.empty() && int_filters.empty() && float_filters.empty()) {
+        // {{field.size}} → emit_var_size（loop.parent.size は親メタデータとして分類）
+        if (key.ends_with(".size") && key != "loop.parent.size" && filters.empty() && int_filters.empty() && float_filters.empty()) {
           emit_var_size(key.substr(0, key.size() - 5), raw_via_ampersand);
         } else if (auto folded = try_fold_string_constant(key, raw_via_ampersand, filters, int_filters, float_filters)) {
           emit_literal(*folded);

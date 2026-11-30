@@ -480,8 +480,8 @@ consteval void compile_chunk_range(ct_bytecode_builder<N>& b,
          break;
         }
 
-        // {{field.size}} → emit_var_size
-        if (sv.ends_with(".size") && !has_filters) {
+        // {{field.size}} → emit_var_size（loop.parent.size は親メタデータとして分類）
+        if (sv.ends_with(".size") && sv != "loop.parent.size" && !has_filters) {
           auto base_key = sv.substr(0, sv.size() - 5);
           auto vridx = b.add_var_ref({base_key.data(), base_key.size()},
                                       static_cast<std::uint32_t>(chunks.field_indices[i]),

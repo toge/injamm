@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-01
+
+- `fix: 未解決 loop.* の制御伝播・探索規則・フィルタ経路と {{loop.parent.size}} の分類を修正` — 4 件の VM との不一致を修正。(1) 実在かつ falsy な `loop.foo` のセクション else 内の break/continue が callback ラムダ内で途切れて外側ループに伝播しなかったため、`cg_loop_get_*` を `decltype(auto)` 化し callback が `expected<bool>`（制御移動の有無）を返して呼び出し側で外側の return 文へ変換する構造に変更。(2) emit / `.size` の未解決 `loop.*` が VM より広く root までフォールバックしていたため値側のみの走査に限定（VM は loop_unknown の root_fallback を設定しない）。section / inverted は従来通り value→root。あわせて map セクションの要素が pair のまま走査されていたため `cg_loop_target` で mapped value を取り出す。(3) `{{loop.foo | upper}}` のフィルタ経路が `data.loop.foo` を直接生成してコンパイル不能だったため helper 経由に変更（未解決時は VM と同じ unknown_key エラー。ループ本体内では既存の partial と同じ規約でエラーを報告できないため打ち切り）。(4) `{{loop.parent.size}}` が汎用 `.size` サフィックス処理で `loop.parent` を剥がして無出力になっていたため、ランタイム / コンパイル時の両コンパイラで `loop.parent.size` を親メタデータ（lp_size）として先に分類。live テストに実在 loop.foo の break/continue 伝播・root のみの loop.foo（emit 無出力 / section は root 走査）・map の mapped value 走査・フィルタ・`loop.parent.size` の明示期待値 `2/2/2/2/2/2/` を追加
+
 ## 2026-11-30
 
 - `fix: injamm_codegen が素の {{loop.parent}} と未解決 loop.* でコンパイル不能な data.loop.* を生成` — `{{loop.parent}}`（サフィックスなし）や `{{loop.foo}}` のような未解決 loop 属性は、VM では通常キーとして value→root のフィールド走査へフォールバックする（実在すれば emit/section/size で参照、無ければ emit 無出力・if/セクション偽・逆セクション本体実行）。codegen は `data.loop.parent` / `data.loop.foo` を直接生成してコンパイルできなかった。メイン emit 経路の `emit_litvar` / `emit_litvar_raw` が `emit_loop_parent_value` を経由していなかったことと、素の `loop.parent` を `loop.parent.size` にマップしていたことが原因。実在フィールドを失わないよう、未解決 loop.* は `cg_loop_get_*` ヘルパ（`if constexpr (requires { v.key; })` → ルート側 → absent）で解決するよう統一。あわせて `{{loop.foo.size}}` が `value_size(data.loop.foo)` を生成する経路と、map 等の非ランダムアクセスコンテナ上で `{{#if loop.foo}}` が `data.config[_i]` を生成する索引化を修正。badbc の forbidden ケースと live ケース（実在 loop.foo の emit/raw/size/section/inverted、map/list 上のネスト if）で回帰を固定

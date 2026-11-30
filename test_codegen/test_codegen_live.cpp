@@ -86,6 +86,16 @@
 #include "case_loop_unknown_map_if.hpp"
 #include "case_loop_unknown_nested_if.hpp"
 #include "case_loop_unknown_top_else_break.hpp"
+#include "case_loop_real_break_else.hpp"
+#include "case_loop_real_continue_else.hpp"
+#include "case_loop_root_only_emit.hpp"
+#include "case_loop_root_only_section.hpp"
+#include "case_loop_root_only_inverted.hpp"
+#include "case_loop_root_only_size.hpp"
+#include "case_loop_map_emit.hpp"
+#include "case_loop_map_section.hpp"
+#include "case_loop_filt_upper.hpp"
+#include "case_loop_filt_absent.hpp"
 #include "case_cmp_string_int.hpp"
 #include "case_cmp_invalid_string.hpp"
 #include "case_cmp_string_float.hpp"
@@ -212,6 +222,8 @@ int main() {
   CaseMapData map_d;
   CaseMapData map_d2;
   map_d2.config.clear();
+  CaseRootLoopData root_loop_d;
+  CaseRootLoopData root_loop_d2;
 
   CaseStringViewData view_data;
   CaseStringViewData empty_view_data{.short_text = {}};
@@ -543,6 +555,64 @@ int main() {
                        "{{#loop.foo}}A{{else}}{{#break}}B{{/loop.foo}}TAIL",
                        d, d2,
     [](auto const& data) { return generated::case_loop_unknown_top_else_break(data); });
+  live_check("break in else of real loop.foo propagates",
+                       "{{#items}}[{{#loop.foo}}A{{else}}{{#break}}B{{/loop.foo}}]{{/items}}TAIL",
+                       loop_d, loop_d2,
+    [](auto const& data) { return generated::case_loop_real_break_else(data); });
+  live_check("continue in else of real loop.foo propagates",
+                       "{{#items}}[{{#loop.foo}}A{{else}}{{#continue}}B{{/loop.foo}}]{{/items}}TAIL",
+                       loop_d, loop_d2,
+    [](auto const& data) { return generated::case_loop_real_continue_else(data); });
+  live_check("emit root-only loop.foo stays silent",
+                       "{{#items}}[{{loop.foo}}]{{/items}}",
+                       root_loop_d, root_loop_d2,
+    [](auto const& data) { return generated::case_loop_root_only_emit(data); });
+  live_check("size of root-only loop.foo stays silent",
+                       "{{#items}}[{{loop.foo.size}}]{{/items}}",
+                       root_loop_d, root_loop_d2,
+    [](auto const& data) { return generated::case_loop_root_only_size(data); });
+  live_check("section root-only loop.foo falls back to root",
+                       "{{#items}}{{#loop.foo}}X{{else}}E{{/loop.foo}}{{/items}}",
+                       root_loop_d, root_loop_d2,
+    [](auto const& data) { return generated::case_loop_root_only_section(data); });
+  live_check("inverted root-only loop.foo falls back to root",
+                       "{{#items}}{{^loop.foo}}X{{else}}Y{{/loop.foo}}{{/items}}",
+                       root_loop_d, root_loop_d2,
+    [](auto const& data) { return generated::case_loop_root_only_inverted(data); });
+  live_check("emit loop.foo on map mapped value",
+                       "{{#config}}[{{loop.foo}}]{{/config}}",
+                       map_d, map_d2,
+    [](auto const& data) { return generated::case_loop_map_emit(data); });
+  live_check("section loop.foo on map mapped value",
+                       "{{#config}}{{#loop.foo}}X{{else}}E{{/loop.foo}}{{/config}}",
+                       map_d, map_d2,
+    [](auto const& data) { return generated::case_loop_map_section(data); });
+  live_check("filter on real loop.foo",
+                       "{{#items}}{{loop.foo | upper}}{{/items}}",
+                       loop_d, loop_d2,
+    [](auto const& data) { return generated::case_loop_filt_upper(data); });
+  live_check("emit loop.parent.size",
+                       "{{#items}}{{#tags}}{{loop.parent.size}}/{{/tags}}{{/items}}",
+                       d, d2,
+    [](auto const& data) { return generated::case_loop_parent_emit_size(data); });
+  live_generated_check("emit loop.parent.size explicit value", "2/2/2/2/2/2/", d,
+    [](auto const& data) { return generated::case_loop_parent_emit_size(data); });
+  {
+    /** VM も codegen も未解決 loop.* へのフィルタ適用は unknown_key エラー。
+     *  ループ本体（void ラムダ）内では既存の partial と同じ規約でエラーを報告できないため、
+     *  トップレベルのケースでエラー一致を検証する。 */
+    ++live_test_count;
+    injamm::engine<CaseData> eng{"{{loop.foo | upper}}"};
+    auto vm_r = eng.render(d);
+    auto cg_r = generated::case_loop_filt_absent(d);
+    if (!vm_r && !cg_r) {
+      std::cout << "PASS [filter on unknown loop.foo errors]\n";
+      ++live_pass_count;
+    } else {
+      std::cerr << "FAIL [filter on unknown loop.foo errors] vm_err=" << static_cast<bool>(vm_r)
+                << " cg_err=" << static_cast<bool>(cg_r) << "\n";
+    }
+  }
   live_check("compare string and integer variable", "{{#if numeric == age}}Y{{else}}N{{/if}}", d, d2,
     [](auto const& data) { return generated::case_cmp_string_int(data); });
   live_check("compare invalid numeric string", "{{#if invalid_numeric == age}}Y{{else}}N{{/if}}", d, d2,
