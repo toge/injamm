@@ -359,13 +359,13 @@ int main(int argc, char** argv) {
   failures += run_ok_case(cli, "{{#active}}on{{/active}}", "scalar section if",
                           "codegen_scalar_section_v");
 
-  // 6. コンテナ セクションが range-for として生成されること
+  // 6. コンテナ セクションが要素走査ループとして生成されること
   //    （スカラー分岐だけを出してコンテナ側の for を落とし、何も描画しなくなった回帰の検出）
   failures += run_ok_case(cli, "{{#items}}{{name}}{{/items}}", "container section range-for",
-                          "for (const auto& _v1 : data.items)");
+                          "for (auto _it1 = data.items.begin(); _it1 != data.items.end(); ++_it1)");
   failures += run_ok_case(cli, "{{#tags}}{{#items}}{{name}}{{/items}}{{/tags}}",
                           "loop missing root key uses helper and range-for",
-                          "for (const auto& _v2 : cgns_");
+                          "for (auto _it2 = cgns_");
 
   // 7. 同一スコープの兄弟セクションで本体ラムダ名が衝突しないこと
   failures += run_ok_case(cli, "{{#items}}{{name}}{{/items}}{{#name}}x{{/name}}", "sibling sections",
@@ -460,6 +460,16 @@ int main(int argc, char** argv) {
     "{{#items}}{{loop.foo | upper}}{{/items}}",
     "filtered unknown loop attribute avoids data pseudo fields",
     "data.loop.foo");
+  failures += run_forbidden_case(
+    cli,
+    "{{#config}}{{loop.index}}{{/config}}",
+    "loop metadata on map section avoids indexed map access",
+    "data.config[_i");
+  failures += run_forbidden_case(
+    cli,
+    "{{#items}}{{{loop.index}}}{{/items}}",
+    "raw loop metadata avoids pseudo member access",
+    "data.loop.index");
   failures += run_ok_forbidden_case(
     cli,
     "{{#items}}{{name.size}}|{{root.name.size}}{{/items}}",

@@ -478,6 +478,26 @@ if(BUILD_UTIL)
       "{{#items}}{{loop.foo | upper}}{{/items}}" CaseLoopData)
     add_codegen_case(loop_filt_absent
       "{{loop.foo | upper}}")
+    add_codegen_case(map_meta_index
+      "{{#config}}{{loop.index}}:{{name}} {{/config}}" CaseMapData)
+    add_codegen_case(list_meta_index
+      "{{#items}}{{loop.index}}:{{name}} {{/items}}" CaseListData)
+    add_codegen_case(list_filtered_meta
+      "{{#items | take(1)}}{{loop.index}}{{/items}}" CaseListData)
+    add_codegen_case(map_filtered_value
+      "{{#config | take(1)}}{{name}}{{/config}}" CaseMapData)
+    add_codegen_case(raw_loop_meta
+      "{{#items}}{{{loop.index}}}{{/items}}" CaseListData)
+    add_codegen_case(raw_parent_meta
+      "{{#items}}{{#tags}}{{{loop.parent.size}}}{{/tags}}{{/items}}")
+    add_codegen_case(filter_loop_meta_absent
+      "{{#items}}{{loop.index | upper}}{{/items}}")
+    add_codegen_case(filter_parent_meta_absent
+      "{{#items}}{{#tags}}{{loop.parent.size | upper}}{{/tags}}{{/items}}")
+    add_codegen_case(vector_pair_loop_field
+      "{{#pairs}}[{{loop.foo}}]{{/pairs}}" CasePairData)
+    add_codegen_case(parent_size_root_field
+      "{{loop.parent.size}}" CaseParentSizeData)
     add_codegen_case(cmp_string_int      "{{#if numeric == age}}Y{{else}}N{{/if}}")
     add_codegen_case(cmp_invalid_string  "{{#if invalid_numeric == age}}Y{{else}}N{{/if}}")
     add_codegen_case(cmp_string_float    "{{#if numeric == ratio}}Y{{else}}N{{/if}}")

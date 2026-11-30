@@ -6,10 +6,12 @@
  *           data.<field> の直接アクセスを行うため、フィールド名は固定。
  *           VM (injamm::engine) と生成コードの両方から使われる。
  */
+#include <list>
 #include <map>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 struct CaseProfile {
@@ -83,6 +85,31 @@ struct CaseRootLoopItem {
 struct CaseRootLoopData {
   std::vector<CaseRootLoopItem> items{{"a"}, {"b"}};
   CaseLoopInfo                  loop{"ROOT", 1};
+};
+
+/** @brief 非ランダムアクセスコンテナ（list）上のセクション用データ */
+struct CaseListData {
+  std::list<CaseMapItem> items{{"l1"}, {"l2"}};
+};
+
+/** @brief vector<pair<...>> 上のセクション用データ（要素は pair のまま渡る） */
+struct CasePairData {
+  std::vector<std::pair<std::string, int>> pairs{{"p1", 1}, {"p2", 2}};
+};
+
+struct CaseParentSize {
+  std::string size = "REALSIZE";
+};
+
+struct CaseParentHolder {
+  CaseParentSize parent;
+};
+
+/** @brief ルート型に実在する loop.parent.size フィールドを持つデータ */
+struct CaseParentSizeData {
+  CaseParentHolder          loop;
+  std::vector<CaseMapItem>  items{{"a"}, {"b"}};
+  std::vector<CaseMapItem>  tags{{"t1"}, {"t2"}, {"t3"}};
 };
 
 struct CaseStringViewData {
