@@ -106,6 +106,11 @@
 #include "case_filter_parent_meta_absent.hpp"
 #include "case_vector_pair_loop_field.hpp"
 #include "case_parent_size_root_field.hpp"
+#include "case_scalar_section_parent_meta.hpp"
+#include "case_optional_section_parent_meta.hpp"
+#include "case_string_section_parent_meta.hpp"
+#include "case_optional_section_loop_index.hpp"
+#include "case_nested_section_parent_meta.hpp"
 #include "case_cmp_string_int.hpp"
 #include "case_cmp_invalid_string.hpp"
 #include "case_cmp_string_float.hpp"
@@ -243,6 +248,9 @@ int main() {
   CaseParentSizeData parent_size_d;
   CaseParentSizeData parent_size_d2;
   parent_size_d2.items.clear();
+  CaseScalarParentData scalar_parent_d;
+  CaseScalarParentData scalar_parent_d2;
+  scalar_parent_d2.items.clear();
 
   CaseStringViewData view_data;
   CaseStringViewData empty_view_data{.short_text = {}};
@@ -651,12 +659,53 @@ int main() {
   live_generated_check("loop.parent.size root field explicit value", "REALSIZE", parent_size_d,
     [](auto const& data) { return generated::case_parent_size_root_field(data); });
   {
-    /** VM も codegen もループ内の既知 loop メタへのフィルタ適用は unknown_key エラー */
+    /** NTTP (render<>) の回帰: ct コンパイラの loop.parent.* / .size 分類とネストセクション */
+    ++live_test_count;
+    CaseParentSizeData np;
+    auto vm_n = injamm::engine<CaseParentSizeData>{"{{#items}}{{#tags}}[{{loop.parent.index}}:{{loop.parent.size}}]{{/tags}}{{/items}}"}.render(np);
+    auto nt_n = injamm::render<"{{#items}}{{#tags}}[{{loop.parent.index}}:{{loop.parent.size}}]{{/tags}}{{/items}}">(np);
+    auto vm_s = injamm::engine<CaseData>{"{{#active}}Y{{else}}N{{/active}}"}.render(d);
+    auto nt_s = injamm::render<"{{#active}}Y{{else}}N{{/active}}">(d);
+    auto vm_i = injamm::engine<CaseData>{"{{#items}}[{{loop.index}}:{{loop.size}}]{{/items}}"}.render(d);
+    auto nt_i = injamm::render<"{{#items}}[{{loop.index}}:{{loop.size}}]{{/items}}">(d);
+    bool const ok = vm_n && nt_n && *vm_n == *nt_n && vm_s && nt_s && *vm_s == *nt_s && vm_i && nt_i && *vm_i == *nt_i;
+    if (ok) {
+      std::cout << "PASS [NTTP nested/scalar loop metadata]\n";
+      ++live_pass_count;
+    } else {
+      std::cerr << "FAIL [NTTP nested/scalar loop metadata] vm_n=" << (vm_n ? *vm_n : "ERR")
+                << " nt_n=" << (nt_n ? *nt_n : "ERR") << "\n";
+    }
+  }
+  live_check("scalar section keeps outer loop as parent",
+                       "{{#items}}{{#on}}T{{else}}{{loop.parent.size}}{{/on}}{{/items}}",
+                       scalar_parent_d, scalar_parent_d2,
+    [](auto const& data) { return generated::case_scalar_section_parent_meta(data); });
+  live_check("optional section keeps outer loop as parent",
+                       "{{#items}}{{#opt_limit}}{{loop.parent.size}}{{/opt_limit}}{{/items}}",
+                       scalar_parent_d, scalar_parent_d2,
+    [](auto const& data) { return generated::case_optional_section_parent_meta(data); });
+  live_check("string section creates child loop context",
+                       "{{#items}}{{#name}}{{loop.parent.size}}{{/name}}{{/items}}",
+                       scalar_parent_d, scalar_parent_d2,
+    [](auto const& data) { return generated::case_string_section_parent_meta(data); });
+  live_check("optional section inherits outer loop index",
+                       "{{#items}}{{#opt_limit}}{{loop.index}}{{/opt_limit}}{{/items}}",
+                       scalar_parent_d, scalar_parent_d2,
+    [](auto const& data) { return generated::case_optional_section_loop_index(data); });
+  live_check("nested sections resolve loop.parent metadata",
+                       "{{#items}}{{#tags}}[{{loop.parent.index}}:{{loop.parent.size}}]{{/tags}}{{/items}}",
+                       parent_size_d, parent_size_d2,
+    [](auto const& data) { return generated::case_nested_section_parent_meta(data); });
+  live_generated_check("nested loop.parent metadata explicit value", "[0:2][0:2][0:2][1:2][1:2][1:2]", parent_size_d,
+    [](auto const& data) { return generated::case_nested_section_parent_meta(data); });
+  {
+    /** VM も codegen もループ内の既知 loop メタへのフィルタ適用は unknown_key エラー（ec も一致） */
     ++live_test_count;
     injamm::engine<CaseData> eng{"{{#items}}{{loop.index | upper}}{{/items}}"};
     auto vm_r = eng.render(d);
     auto cg_r = generated::case_filter_loop_meta_absent(d);
-    if (!vm_r && !cg_r) {
+    if (!vm_r && !cg_r && vm_r.error().ec == cg_r.error().ec) {
       std::cout << "PASS [filter on known loop metadata errors]\n";
       ++live_pass_count;
     } else {
@@ -665,12 +714,12 @@ int main() {
     }
   }
   {
-    /** VM も codegen も loop.parent.size へのフィルタ適用は unknown_key エラー */
+    /** VM も codegen も loop.parent.size へのフィルタ適用は unknown_key エラー（ec も一致） */
     ++live_test_count;
     injamm::engine<CaseData> eng{"{{#items}}{{#tags}}{{loop.parent.size | upper}}{{/tags}}{{/items}}"};
     auto vm_r = eng.render(d);
     auto cg_r = generated::case_filter_parent_meta_absent(d);
-    if (!vm_r && !cg_r) {
+    if (!vm_r && !cg_r && vm_r.error().ec == cg_r.error().ec) {
       std::cout << "PASS [filter on loop.parent.size errors]\n";
       ++live_pass_count;
     } else {

@@ -623,6 +623,8 @@ class code_generator {
     std::string call_root;  /**< ラムダに入る前のルート式（呼び出し引数と復元に使う） */
     std::string call_loop;  /**< ラムダに入る前の VM ループ情報 */
     std::string call_value; /**< ラムダに入る前の現在値式（未解決 loop.* の field 走査に使う） */
+    std::string loop_expr;   /**< 本体ラムダの現在ループ文脈パラメータ名（ループ文脈を作らない block は空） */
+    std::string parent_expr; /**< 本体ラムダの親ループ文脈パラメータ名（loop.parent.* の解決に使う） */
     bool        indexed = false; /**< コンテナ分岐で index/size を生成する必要がある */
     const bc::instruction* inst = nullptr; /**< 開始命令（マーキング参照用） */
     bool filtered = false;
@@ -639,9 +641,14 @@ class code_generator {
   /** @brief 現在の生成位置でルートを参照する式を返す
    *  @details ルート引数付きラムダ内ではその引数（_rtN）、それ以外は data / root。 */
   std::string root_for_emit() const { return cur_root_.empty() ? root_expr() : cur_root_; }
-  /** @brief 現在の VM ループ情報を参照する生成式 */
+  /** @brief 現在の VM ループ情報を参照する生成式
+   *  @details ループ文脈を持つ block（セクション）のパラメータを内側から探す。
+   *          条件/逆セクションは VM でループ状態を作らないためパラメータを持たない。 */
   std::string loop_context_expr() const {
-    if (scope_depth_ > 0) return "_loop" + std::to_string(scope_depth_);
+    for (auto it = open_blocks_.rbegin(); it != open_blocks_.rend(); ++it) {
+      /** {{else}} 本体は外側スコープで生成されるため、自セクションのパラメータは参照しない */
+      if (!it->loop_expr.empty() && it->phase == block_phase::main) return it->loop_expr;
+    }
     return in_partial_ ? "_loop" : "codegen_loop_context{}";
   }
 
@@ -921,11 +928,6 @@ class code_generator {
          ", [&](const auto& _lv) { append_number(out, value_size(_lv)); }, []() {});");
   }
 
-  /** @brief コンパイル時に実在する親ループ文脈があるか
-   *  @details scope_depth が 1 以下で partial 外の場合、親ループ文脈は常に非アクティブな
-   *          codegen_loop_context{} になる。VM はこのケースでフィールド走査へフォールバックする。 */
-  bool has_compile_time_parent() const { return scope_depth_ > 1 || in_partial_; }
-
   /** @brief loop.parent.* / bare loop.* の emit を VM の解決規則で生成する
    *  @details VM handle_emit_var は is_loop_parent 参照を親ループのメタデータとして解決し、
    *          親ループが無ければ値側のフィールド走査へフォールバックする。
@@ -943,42 +945,37 @@ class code_generator {
     }
     auto const kind = classify_loop_parent_meta(ref);
     if (kind == loop_parent_meta_kind::none) return false;
-    if (kind == loop_parent_meta_kind::unknown || !has_compile_time_parent()) {
-      /** VM は lp_unknown / 親ループ不在時も値側のフィールド走査へフォールバックする */
+    if (kind == loop_parent_meta_kind::unknown || kind == loop_parent_meta_kind::key) {
+      /** VM は lp_unknown も値側のフィールド走査へフォールバックする。
+       *  lp_key は map 反復キーが必要なため find_unsupported が拒否する（到達しない）。 */
       emit_loop_unknown_value(ref, raw);
       return true;
     }
     auto const parent = parent_loop_context_expr();
     auto const prefix = raw ? std::string{"append_value(out, "} : std::string{"html_escape_append_value(out, "};
+    bool numeric = true;
+    std::string meta;
     switch (kind) {
-      case loop_parent_meta_kind::index:
-        emit("if (" + parent + ".active) append_number(out, " + parent + ".index);");
-        return true;
-      case loop_parent_meta_kind::index1:
-        emit("if (" + parent + ".active) append_number(out, " + parent + ".index + 1);");
-        return true;
-      case loop_parent_meta_kind::size:
-        emit("if (" + parent + ".active) append_number(out, " + parent + ".size);");
-        return true;
-      case loop_parent_meta_kind::is_first:
-        emit("if (" + parent + ".active) " + prefix + "(" + parent + ".index == 0));");
-        return true;
-      case loop_parent_meta_kind::is_last:
-        emit("if (" + parent + ".active) " + prefix + "(" + parent + ".index + 1 == " + parent + ".size));");
-        return true;
-      case loop_parent_meta_kind::is_even:
-        emit("if (" + parent + ".active) " + prefix + "(" + parent + ".index % 2 == 0));");
-        return true;
-      case loop_parent_meta_kind::is_odd:
-        emit("if (" + parent + ".active) " + prefix + "(" + parent + ".index % 2 == 1));");
-        return true;
-      case loop_parent_meta_kind::key:
-      case loop_parent_meta_kind::unknown:
-        return true;  // VM: 親キーは空なら無出力、非メタは未解決で無出力
-      case loop_parent_meta_kind::none:
-        return false;
+      case loop_parent_meta_kind::index:    meta = parent + ".index"; break;
+      case loop_parent_meta_kind::index1:   meta = "(" + parent + ".index + 1)"; break;
+      case loop_parent_meta_kind::size:     meta = parent + ".size"; break;
+      case loop_parent_meta_kind::is_first: numeric = false; meta = "(" + parent + ".index == 0)"; break;
+      case loop_parent_meta_kind::is_last:  numeric = false; meta = "(" + parent + ".index + 1 == " + parent + ".size)"; break;
+      case loop_parent_meta_kind::is_even:  numeric = false; meta = "(" + parent + ".index % 2 == 0)"; break;
+      case loop_parent_meta_kind::is_odd:   numeric = false; meta = "(" + parent + ".index % 2 == 1)"; break;
+      default: return true;
     }
-    return false;
+    /** VM と同じく、親ループが無ければ値側のフィールド走査へフォールバックする */
+    emit("if (" + parent + ".active) {");
+    ++indent_;
+    emit(numeric ? ("append_number(out, " + meta + ");") : (prefix + meta + ");"));
+    --indent_;
+    emit("} else {");
+    ++indent_;
+    emit_loop_unknown_value(ref, raw);
+    --indent_;
+    emit("}");
+    return true;
   }
 
   /**
@@ -1145,14 +1142,14 @@ class code_generator {
     return resolve_value_access(ref);
   }
 
-  /** @brief 現在の比較スコープから見た親ループコンテキスト式 */
+  /** @brief 親 VM ループ情報を参照する生成式
+   *  @details scalar/optional セクションは VM でループ状態を作らないため、その親は
+   *          外側ループの親になる。各セクションの dispatch が種別に応じた親を渡す。 */
   std::string parent_loop_context_expr() const {
-    if (scope_depth_ > 1) return "_loop" + std::to_string(scope_depth_ - 1);
-    if (in_partial_) {
-      if (scope_depth_ == 1) return "_loop";
-      if (scope_depth_ == 0) return "_loop_parent";
+    for (auto it = open_blocks_.rbegin(); it != open_blocks_.rend(); ++it) {
+      if (!it->parent_expr.empty() && it->phase == block_phase::main) return it->parent_expr;
     }
-    return "codegen_loop_context{}";
+    return in_partial_ ? "_loop_parent" : "codegen_loop_context{}";
   }
 
   /** @brief 比較で loop.* がループ active 条件を要求するか */
@@ -1294,6 +1291,8 @@ class code_generator {
     emit_raw("#include <expected>");
     emit_raw("#include <iterator>");
     emit_raw("#include <string>");
+    emit_raw("#include <type_traits>");
+    emit_raw("#include <vector>");
     emit_raw("");
     emit_raw("#include <injamm/types.hpp>");
     emit_raw("#include <glaze/glaze.hpp>");
@@ -1340,16 +1339,19 @@ class code_generator {
     emit_raw("  }");
     emit_raw("}");
     emit_raw("/**");
-    emit_raw(" * @brief コンテナの @p i 番目の要素を VM セクションの現在値として取得する");
-    emit_raw(" * @details ランダムアクセス可能なコンテナは添字、map/list 等はイテレータ走査で");
-    emit_raw(" *          要素を取得し、map 由来なら cg_elem_of で mapped value へ変換する。");
+    emit_raw(" * @brief 非ランダムアクセス コンテナを要素（map 由来は mapped value）の vector へ実体化する");
+    emit_raw(" * @details フィルタ付きセクションのウィンドウ/逆順走査を O(n) にするため、");
+    emit_raw(" *          一度だけ materialize してから添字アクセスする。");
     emit_raw(" */");
-    emit_raw("template <class C, class I>");
-    emit_raw("inline decltype(auto) cg_elem_at(C const& c, I const& i) {");
-    emit_raw("  if constexpr (requires { c[i]; }) {");
-    emit_raw("    return (c[i]);");
+    emit_raw("template <class C>");
+    emit_raw("inline auto cg_materialize(C const& c) {");
+    emit_raw("  if constexpr (requires { typename C::key_type; typename C::mapped_type; }) {");
+    emit_raw("    std::vector<std::remove_cvref_t<typename C::mapped_type>> v;");
+    emit_raw("    v.reserve(c.size());");
+    emit_raw("    for (auto const& kv : c) v.push_back(kv.second);");
+    emit_raw("    return v;");
     emit_raw("  } else {");
-    emit_raw("    return (cg_elem_of(c, std::next(c.begin(), static_cast<std::ptrdiff_t>(i))));");
+    emit_raw("    return std::vector<std::remove_cvref_t<decltype(*c.begin())>>(c.begin(), c.end());");
     emit_raw("  }");
     emit_raw("}");
     emit_raw("} // namespace " + cgns_name());
@@ -2084,7 +2086,10 @@ class code_generator {
     auto const else_body = block.else_seq ? "_else" + std::to_string(block.else_seq) : std::string{};
     auto const root_args = block.root_param ? (", " + block.call_root) : std::string{};
     auto const scalar_call = [&](std::string const& item) {
-      return body + "(" + item + ", " + block.call_loop + ", " + block.parent_control + root_args + ")";
+      /** scalar/optional セクションは VM でループ状態を作らないため、
+       *  現在ループは外側の文脈（call_loop）のまま、親はその親になる。 */
+      return body + "(" + item + ", " + block.call_loop + ", " + parent_loop_context_expr() + ", " +
+             block.parent_control + root_args + ")";
     };
     auto const else_call = [&]() {
       if (else_body.empty()) return std::string{};
@@ -2096,16 +2101,33 @@ class code_generator {
       emit(control_type + " " + local_slot + ";");
       if (block.indexed) {
         emit("auto _size" + idx + " = " + access + ".size();");
+        emit("if constexpr (requires { " + access + "[std::size_t{}]; }) {");
+        ++indent_;
         emit("for (std::size_t _i" + idx + " = 0; _i" + idx + " < _size" + idx + "; ++_i" + idx + ") {");
         ++indent_;
         emit(local_slot + " = {};");
-        /** map/list 等の非ランダムアクセスコンテナは cg_elem_at がイテレータ走査へフォールバックし、
-         *  map 由来（key_type/mapped_type 持ち）なら mapped value を現在値として渡す（VM と同一）。 */
-        emit(body + "(" + cgns_name() + "::cg_elem_at(" + access + ", _i" + idx + "), codegen_loop_context{true, _i" + idx +
-             ", _size" + idx + "}, " + local_slot + root_args + ");");
+        emit(body + "(" + access + "[_i" + idx + "], codegen_loop_context{true, _i" + idx +
+             ", _size" + idx + "}, " + block.call_loop + ", " + local_slot + root_args + ");");
         emit("if (" + local_slot + ".break_requested) break;");
         emit("if (" + local_slot + ".continue_requested) continue;");
         emit("if (" + local_slot + ".failed) break;");
+        --indent_;
+        emit("}");
+        --indent_;
+        emit("} else {");
+        ++indent_;
+        /** 非ランダムアクセス: イテレータとカウンタを同時に進める（O(n)） */
+        emit("std::size_t _i" + idx + " = 0;");
+        emit("for (auto _it" + idx + " = " + access + ".begin(); _it" + idx + " != " + access + ".end(); ++_it" + idx + ", ++_i" + idx + ") {");
+        ++indent_;
+        emit(local_slot + " = {};");
+        emit(body + "(" + cgns_name() + "::cg_elem_of(" + access + ", _it" + idx + "), codegen_loop_context{true, _i" + idx +
+             ", _size" + idx + "}, " + block.call_loop + ", " + local_slot + root_args + ");");
+        emit("if (" + local_slot + ".break_requested) break;");
+        emit("if (" + local_slot + ".continue_requested) continue;");
+        emit("if (" + local_slot + ".failed) break;");
+        --indent_;
+        emit("}");
         --indent_;
         emit("}");
       } else {
@@ -2114,7 +2136,7 @@ class code_generator {
         ++indent_;
         emit(local_slot + " = {};");
         emit(body + "(" + cgns_name() + "::cg_elem_of(" + access + ", _it" + std::to_string(block.seq) + "), " + block.call_loop + ", " +
-             local_slot + root_args + ");");
+             block.call_loop + ", " + local_slot + root_args + ");");
         emit("if (" + local_slot + ".break_requested) break;");
         emit("if (" + local_slot + ".failed) break;");
         --indent_;
@@ -2134,7 +2156,8 @@ class code_generator {
       emit(control_type + " " + local_slot + " = {};");
       auto const string_scope =
         block.idx > 1 ? "_item" + std::to_string(block.idx - 1) : (in_partial_ ? "value" : "data");
-      emit(body + "(" + string_scope + ", codegen_loop_context{true, 0, 0}, " + local_slot +
+      /** VM の文字列セクションは新しいループ状態（guard）を作るため、親は外側の現在ループ */
+      emit(body + "(" + string_scope + ", codegen_loop_context{true, 0, 0}, " + block.call_loop + ", " + local_slot +
            root_args + ");");
       emit_error_propagate(local_slot);
       --indent_;
@@ -2337,32 +2360,49 @@ class code_generator {
     } else {
       emit("const auto _count" + idx + " = _hi" + idx + " - _lo" + idx + ";");
     }
-    emit("for (std::size_t _i" + idx + " = 0; _i" + idx + " < _count" + idx + "; ++_i" + idx + ") {");
+    /** ランダムアクセス可能なコンテナは添字、map/list 等は一度だけ実体化して O(n) で走査する
+     *  （map 由来なら cg_materialize が mapped value の vector を返す）。
+     *  アクセサの型が分岐ごとに異なるため、ループ本体を両側へ出力する。 */
+    auto emit_filtered_loop = [&]() {
+      emit("for (std::size_t _i" + idx + " = 0; _i" + idx + " < _count" + idx + "; ++_i" + idx + ") {");
+      ++indent_;
+      if (has_stride) {
+        emit("while (!(_src" + idx + " >= _lo" + idx + " && _src" + idx + " < _hi" + idx +
+             " && ((_bwd" + idx + " ? (_hi" + idx + " - 1 - _src" + idx +
+             ") : (_src" + idx + " - _lo" + idx + ")) % _block" + idx + ") < _st_take" + idx +
+             ")) { if (_bwd" + idx + ") --_src" + idx + "; else ++_src" + idx + "; }");
+        emit("const auto& _item" + idx + " = _elem" + idx + "(_src" + idx + ");");
+      } else {
+        emit("const auto _idx" + idx + " = _bwd" + idx + " ? (_hi" + idx + " - 1 - _i" + idx +
+             ") : (_lo" + idx + " + _i" + idx + ");");
+        emit("const auto& _item" + idx + " = _elem" + idx + "(_idx" + idx + ");");
+      }
+      emit("const codegen_loop_context _loop" + idx + "{true, _i" + idx + ", _count" + idx + "};");
+      emit(local_slot + " = {};");
+      emit(body + "(_item" + idx + ", _loop" + idx + ", " + block.call_loop + ", " + local_slot + root_args + ");");
+      emit("if (" + local_slot + ".break_requested) break;");
+      emit("if (" + local_slot + ".failed) break;");
+      if (!join_separator.empty()) {
+        emit("if (!" + local_slot + ".continue_requested && _i" + idx + " + 1 < _count" + idx +
+             ") out.append(" + cpp_string(join_separator) + ");");
+      }
+      if (has_stride) {
+        emit("if (_bwd" + idx + ") --_src" + idx + "; else ++_src" + idx + ";");
+      }
+      emit("if (" + local_slot + ".continue_requested) continue;");
+      --indent_;
+      emit("}");
+    };
+    emit("if constexpr (requires { " + access + "[std::size_t{}]; }) {");
     ++indent_;
-    if (has_stride) {
-      emit("while (!(_src" + idx + " >= _lo" + idx + " && _src" + idx + " < _hi" + idx +
-           " && ((_bwd" + idx + " ? (_hi" + idx + " - 1 - _src" + idx +
-           ") : (_src" + idx + " - _lo" + idx + ")) % _block" + idx + ") < _st_take" + idx +
-           ")) { if (_bwd" + idx + ") --_src" + idx + "; else ++_src" + idx + "; }");
-      emit("const auto& _item" + idx + " = " + cgns_name() + "::cg_elem_at(" + access + ", _src" + idx + ");");
-    } else {
-      emit("const auto _idx" + idx + " = _bwd" + idx + " ? (_hi" + idx + " - 1 - _i" + idx +
-           ") : (_lo" + idx + " + _i" + idx + ");");
-      emit("const auto& _item" + idx + " = " + cgns_name() + "::cg_elem_at(" + access + ", _idx" + idx + ");");
-    }
-    emit("const codegen_loop_context _loop" + idx + "{true, _i" + idx + ", _count" + idx + "};");
-    emit(local_slot + " = {};");
-    emit(body + "(_item" + idx + ", _loop" + idx + ", " + local_slot + root_args + ");");
-    emit("if (" + local_slot + ".break_requested) break;");
-    emit("if (" + local_slot + ".failed) break;");
-    if (!join_separator.empty()) {
-      emit("if (!" + local_slot + ".continue_requested && _i" + idx + " + 1 < _count" + idx +
-           ") out.append(" + cpp_string(join_separator) + ");");
-    }
-    if (has_stride) {
-      emit("if (_bwd" + idx + ") --_src" + idx + "; else ++_src" + idx + ";");
-    }
-    emit("if (" + local_slot + ".continue_requested) continue;");
+    emit("auto _elem" + idx + " = [&](std::size_t _pos) -> decltype(auto) { return (" + access + "[_pos]); };");
+    emit_filtered_loop();
+    --indent_;
+    emit("} else {");
+    ++indent_;
+    emit("const auto _temp" + idx + " = " + cgns_name() + "::cg_materialize(" + access + ");");
+    emit("auto _elem" + idx + " = [&](std::size_t _pos) -> decltype(auto) { return (_temp" + idx + "[_pos]); };");
+    emit_filtered_loop();
     --indent_;
     emit("}");
     if (block.else_seq) {
@@ -2409,6 +2449,7 @@ class code_generator {
       auto seq = ++lambda_seq_;
       bool rpm = root_param_main_.count(&inst) != 0;
       std::string params = "(const auto& _item" + idx + ", const codegen_loop_context& _loop" + idx +
+                           ", const codegen_loop_context& _loopp" + idx +
                            ", " + cgns_name() + "::control_slot& " + ownership.local_channel;
       std::string call_root = root_for_emit();
       if (rpm) {
@@ -2431,6 +2472,8 @@ class code_generator {
         .call_root = call_root,
         .call_loop = call_loop,
         .call_value = call_value,
+        .loop_expr = "_loop" + idx,
+        .parent_expr = "_loopp" + idx,
         .indexed = index_loops_.count(&inst) != 0,
         .inst = &inst,
         .filtered = ref.section_op_count > 0,
@@ -2953,11 +2996,16 @@ class code_generator {
              value_expr() + ", " + root_expr() + ", " + loop_context_expr() + ", " +
              parent_loop_context_expr() + ", " +
              active_control_channel() + ", out);");
-        /* セクション {{else}} ラムダは bool（制御移動通知）しか返せないため、
-           そこではエラーを制御移動として報告する（生成済み partial は実質エラーを返さない）。 */
-        emit("if (!" + result + ") " +
-             (in_control_lambda() ? control_return_statement() :
-                                    ("return std::unexpected(" + result + ".error());")));
+        /* 生成済み partial のエラーは制御移動に変換せず、チャネル経由でルートまで伝播する
+           （セクション {{else}} ラムダは bool（制御移動通知）しか返せないため、
+           そこではエラーをチャネルに記録して制御移動として報告する）。 */
+        if (in_control_lambda() || in_else_body_lambda()) {
+          auto const ch = active_control_channel();
+          emit("if (!" + result + ") { " + ch + ".failed = true; " + ch + ".error = " + result +
+               ".error(); " + control_return_statement() + " }");
+        } else {
+          emit("if (!" + result + ") return std::unexpected(" + result + ".error());");
+        }
       }
     }
     else if (op == bc::opcode::emit_var_size) {
@@ -3017,6 +3065,11 @@ public:
          *  なるため拒否する（旧実装はコンパイル不能なヘッダを書き出したまま exit 0 だった）。 */
         if (!ref.key.empty() && ref.key[0] == '@') {
           return "{{" + ref.key + "}} (@ 変数は codegen 未対応)";
+        }
+        /** {{loop.parent.key}}: map 反復キーがループ文脈に存在しないため codegen 未対応
+         *  （VM は親ループ状態の key を出力する）。無条件の空文字出力を避けるため明示的に拒否する。 */
+        if (injamm::detail::classify_special_var(ref.key) == injamm::detail::special_var_kind::lp_key) {
+          return "{{" + ref.key + "}} (map iteration key)";
         }
       }
       for (auto const& pe : b.partial_entries) {

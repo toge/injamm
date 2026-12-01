@@ -112,6 +112,18 @@ struct CaseParentSizeData {
   std::vector<CaseMapItem>  tags{{"t1"}, {"t2"}, {"t3"}};
 };
 
+struct CaseScalarParentItem {
+  std::string        name;
+  bool               on = false;
+  std::optional<int> opt_limit = 1;
+};
+
+/** @brief scalar/optional/string セクション内の loop 文脈検証用データ */
+struct CaseScalarParentData {
+  CaseParentHolder                  loop;
+  std::vector<CaseScalarParentItem> items{{"a"}, {"b"}};
+};
+
 struct CaseStringViewData {
   std::string_view short_text = "SV";
 };

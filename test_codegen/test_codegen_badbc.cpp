@@ -211,6 +211,19 @@ int run_ok_case(std::string const& cli, std::string const& expr, std::string con
 }
 
 /** @brief 生成コードに旧比較実装由来の壊れた式が残らないことを検証する */
+int run_reject_case(std::string const& cli, std::string const& expr, std::string const& name) {
+  std::string const out_path = "codegen_reject_fixture.hpp";
+  std::string const cmd      = "\"" + cli + "\" -e \"" + expr + "\" -t Ok -o " + out_path + " 2>codegen_err.txt";
+  int const         rc       = std::system(cmd.c_str());
+  std::remove("codegen_err.txt");
+  std::remove(out_path.c_str());
+  if (rc == 0) {
+    std::cerr << "FAIL: codegen accepted unsupported template (" << name << ")\n";
+    return 1;
+  }
+  return 0;
+}
+
 int run_forbidden_case(std::string const& cli, std::string const& expr,
                        std::string const& name, std::string const& forbidden) {
   std::string const out_path = "codegen_forbidden_fixture.hpp";
@@ -460,11 +473,19 @@ int main(int argc, char** argv) {
     "{{#items}}{{loop.foo | upper}}{{/items}}",
     "filtered unknown loop attribute avoids data pseudo fields",
     "data.loop.foo");
-  failures += run_forbidden_case(
+  failures += run_ok_case(
     cli,
     "{{#config}}{{loop.index}}{{/config}}",
-    "loop metadata on map section avoids indexed map access",
-    "data.config[_i");
+    "loop metadata on map section uses iterator traversal",
+    "cgns_render::cg_elem_of(data.config, _it1)");
+  failures += run_reject_case(
+    cli,
+    "{{loop.parent.key}}",
+    "loop.parent.key (map iteration key)");
+  failures += run_reject_case(
+    cli,
+    "{{#config}}{{loop.key}}{{/config}}",
+    "loop.key (map iteration key)");
   failures += run_forbidden_case(
     cli,
     "{{#items}}{{{loop.index}}}{{/items}}",

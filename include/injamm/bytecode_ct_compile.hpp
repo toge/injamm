@@ -132,6 +132,7 @@ bytecode to_bytecode(ct_bytecode<N> const& ct) {
     ref.field_index = ct.var_refs[i].field_index;
     ref.has_dot = (ref.key.find('.') != std::string::npos);
     ref.special = classify_special_var(ref.key);
+    ref.is_loop_parent = ref.key.starts_with("loop.parent.");
     /** 比較演算子の RHS 整数値が設定されている場合は int_filters に追加（emit_if_cmp 用） */
     if (ct.var_refs[i].has_compare_rhs) {
       ref.compare_rhs_kind = compare_operand_kind::int_literal;

@@ -498,6 +498,16 @@ if(BUILD_UTIL)
       "{{#pairs}}[{{loop.foo}}]{{/pairs}}" CasePairData)
     add_codegen_case(parent_size_root_field
       "{{loop.parent.size}}" CaseParentSizeData)
+    add_codegen_case(scalar_section_parent_meta
+      "{{#items}}{{#on}}T{{else}}{{loop.parent.size}}{{/on}}{{/items}}" CaseScalarParentData)
+    add_codegen_case(optional_section_parent_meta
+      "{{#items}}{{#opt_limit}}{{loop.parent.size}}{{/opt_limit}}{{/items}}" CaseScalarParentData)
+    add_codegen_case(string_section_parent_meta
+      "{{#items}}{{#name}}{{loop.parent.size}}{{/name}}{{/items}}" CaseScalarParentData)
+    add_codegen_case(optional_section_loop_index
+      "{{#items}}{{#opt_limit}}{{loop.index}}{{/opt_limit}}{{/items}}" CaseScalarParentData)
+    add_codegen_case(nested_section_parent_meta
+      "{{#items}}{{#tags}}[{{loop.parent.index}}:{{loop.parent.size}}]{{/tags}}{{/items}}" CaseParentSizeData)
     add_codegen_case(cmp_string_int      "{{#if numeric == age}}Y{{else}}N{{/if}}")
     add_codegen_case(cmp_invalid_string  "{{#if invalid_numeric == age}}Y{{else}}N{{/if}}")
     add_codegen_case(cmp_string_float    "{{#if numeric == ratio}}Y{{else}}N{{/if}}")
