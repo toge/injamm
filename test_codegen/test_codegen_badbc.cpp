@@ -478,6 +478,11 @@ int main(int argc, char** argv) {
     "{{#config}}{{loop.index}}{{/config}}",
     "loop metadata on map section uses iterator traversal",
     "cgns_render::cg_elem_of(data.config, _it1)");
+  failures += run_ok_case(
+    cli,
+    "{{#items}}{{loop.index}}{{/items}}",
+    "non-random-access containers advance iterator and counter together",
+    "++_it1, ++_i1");
   failures += run_reject_case(
     cli,
     "{{loop.parent.key}}",

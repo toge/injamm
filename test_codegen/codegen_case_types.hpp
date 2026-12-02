@@ -8,6 +8,7 @@
  */
 #include <list>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -122,6 +123,16 @@ struct CaseScalarParentItem {
 struct CaseScalarParentData {
   CaseParentHolder                  loop;
   std::vector<CaseScalarParentItem> items{{"a"}, {"b"}};
+};
+
+struct CaseMoveItem {
+  std::string          name;
+  std::unique_ptr<int> p;
+};
+
+/** @brief move-only 要素（list）のフィルタ付きセクション検証用データ */
+struct CaseMoveListData {
+  std::list<CaseMoveItem> items;
 };
 
 struct CaseStringViewData {

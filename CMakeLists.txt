@@ -508,6 +508,20 @@ if(BUILD_UTIL)
       "{{#items}}{{#opt_limit}}{{loop.index}}{{/opt_limit}}{{/items}}" CaseScalarParentData)
     add_codegen_case(nested_section_parent_meta
       "{{#items}}{{#tags}}[{{loop.parent.index}}:{{loop.parent.size}}]{{/tags}}{{/items}}" CaseParentSizeData)
+    add_codegen_case(lps_section_real
+      "{{#loop.parent.size}}X{{else}}E{{/loop.parent.size}}|" CaseParentSizeData)
+    add_codegen_case(lps_inverted_real
+      "{{^loop.parent.size}}X{{else}}Y{{/loop.parent.size}}|" CaseParentSizeData)
+    add_codegen_case(mo_plain
+      "{{#items}}{{name}}{{/items}}" CaseMoveListData)
+    add_codegen_case(mo_join
+      "{{#items | join(\",\")}}{{name}}{{/items}}" CaseMoveListData)
+    add_codegen_case(mo_reverse
+      "{{#items | reverse}}{{name}}{{/items}}" CaseMoveListData)
+    add_codegen_case(mo_take
+      "{{#items | take(1)}}{{name}}{{/items}}" CaseMoveListData)
+    add_codegen_case(mo_stride
+      "{{#items | stride(1,1)}}{{name}}{{/items}}" CaseMoveListData)
     add_codegen_case(cmp_string_int      "{{#if numeric == age}}Y{{else}}N{{/if}}")
     add_codegen_case(cmp_invalid_string  "{{#if invalid_numeric == age}}Y{{else}}N{{/if}}")
     add_codegen_case(cmp_string_float    "{{#if numeric == ratio}}Y{{else}}N{{/if}}")
@@ -638,6 +652,8 @@ if(BUILD_UTIL)
       "{{#partialdef inner}}{{#tags}}{{loop.parent.index}}/{{loop.parent.index1}}/{{/tags}}{{/partialdef}}{{#items}}[{{>inner}}]{{/items}}")
     add_codegen_case_partial(partial_sec_else
       "{{#partialdef p}}P{{/partialdef}}{{#active}}A{{else}}{{>p}}{{/active}}")
+    add_codegen_case_partial(partial_error_key
+      "{{#partialdef p}}{{loop.foo | upper}}{{/partialdef}}{{#items}}[{{>p}}]{{/items}}")
 
     function(add_codegen_namespaced_case name tmpl ns prefix)
       set(out ${CG_LIVE_DIR}/case_${name}.hpp)

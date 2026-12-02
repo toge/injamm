@@ -484,6 +484,10 @@ auto r = injamm::render<injamm::fixed_string(
 | `{{loop.key}}`      | 現在のキー名（マップ反復時） | `"alice"`        |
 | `{{loop.parent.*}}` | 親ループの loop 変数         | `{{loop.parent.index}}` |
 
+> **AOT (injamm_codegen) の制約**: `{{loop.key}}` と `{{loop.parent.key}}` はマップ反復キーが
+> 生成コードのループ文脈に存在しないため AOT 未対応です。生成時に明確なエラーで拒否されるため、
+> これらのテンプレートは VM (`injamm::engine`) / NTTP (`render<"...">`) を使用してください。
+
 ```cpp
 // ループ変数の使用例
 auto r = injamm::render<injamm::fixed_string(

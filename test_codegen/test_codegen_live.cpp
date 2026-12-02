@@ -111,6 +111,13 @@
 #include "case_string_section_parent_meta.hpp"
 #include "case_optional_section_loop_index.hpp"
 #include "case_nested_section_parent_meta.hpp"
+#include "case_lps_section_real.hpp"
+#include "case_lps_inverted_real.hpp"
+#include "case_mo_plain.hpp"
+#include "case_mo_join.hpp"
+#include "case_mo_reverse.hpp"
+#include "case_mo_take.hpp"
+#include "case_mo_stride.hpp"
 #include "case_cmp_string_int.hpp"
 #include "case_cmp_invalid_string.hpp"
 #include "case_cmp_string_float.hpp"
@@ -201,6 +208,7 @@ int run_partial_toplevel_checks(CaseData const& d, CaseData const& d2);
 int run_partial_scope_ref_checks(CaseData const& d, CaseData const& d2);
 int run_partial_loop_parent_checks(CaseData const& d, CaseData const& d2);
 int run_partial_sec_else_checks(CaseData const& d, CaseData const& d2);
+int run_partial_error_key_checks(CaseData const& d, CaseData const& d2);
 int run_namespace_composition_checks(CaseData const& d);
 
 int main() {
@@ -699,6 +707,58 @@ int main() {
     [](auto const& data) { return generated::case_nested_section_parent_meta(data); });
   live_generated_check("nested loop.parent metadata explicit value", "[0:2][0:2][0:2][1:2][1:2][1:2]", parent_size_d,
     [](auto const& data) { return generated::case_nested_section_parent_meta(data); });
+  live_check("section over real loop.parent.size field",
+                       "{{#loop.parent.size}}X{{else}}E{{/loop.parent.size}}|",
+                       parent_size_d, parent_size_d2,
+    [](auto const& data) { return generated::case_lps_section_real(data); });
+  live_check("inverted over real loop.parent.size field",
+                       "{{^loop.parent.size}}X{{else}}Y{{/loop.parent.size}}|",
+                       parent_size_d, parent_size_d2,
+    [](auto const& data) { return generated::case_lps_inverted_real(data); });
+  live_generated_check("section real loop.parent.size explicit value", "X|", parent_size_d,
+    [](auto const& data) { return generated::case_lps_section_real(data); });
+  live_generated_check("inverted real loop.parent.size explicit value", "Y|", parent_size_d,
+    [](auto const& data) { return generated::case_lps_inverted_real(data); });
+  live_generated_check("loop.index on map explicit value", "0:c1 1:c2 ", map_d,
+    [](auto const& data) { return generated::case_map_meta_index(data); });
+  {
+    /** move-only 要素（list）の通常/join/reverse/take/stride セクション（VM・AOT・明示期待値）。
+     *  VM の join は vector_like コンテナのみセパレータを出力するため list では期待値に含めない。 */
+    struct mo_check_t {
+      const char* name;
+      const char* tmpl;
+      const char* expect;
+      std::expected<std::string, injamm::error_ctx> (*gen)(CaseMoveListData const&);
+    };
+    CaseMoveListData md;
+    md.items.push_back(CaseMoveItem{"m1", nullptr});
+    md.items.push_back(CaseMoveItem{"m2", nullptr});
+    md.items.push_back(CaseMoveItem{"m3", nullptr});
+    auto const checks = std::vector<mo_check_t>{
+      {"move-only plain  ", "{{#items}}{{name}}{{/items}}", "m1m2m3",
+       [](CaseMoveListData const& d) { return generated::case_mo_plain(d); }},
+      {"move-only join   ", "{{#items | join(\",\")}}{{name}}{{/items}}", "m1m2m3",
+       [](CaseMoveListData const& d) { return generated::case_mo_join(d); }},
+      {"move-only reverse", "{{#items | reverse}}{{name}}{{/items}}", "m3m2m1",
+       [](CaseMoveListData const& d) { return generated::case_mo_reverse(d); }},
+      {"move-only take   ", "{{#items | take(1)}}{{name}}{{/items}}", "m1",
+       [](CaseMoveListData const& d) { return generated::case_mo_take(d); }},
+      {"move-only stride ", "{{#items | stride(1,1)}}{{name}}{{/items}}", "m1m3",
+       [](CaseMoveListData const& d) { return generated::case_mo_stride(d); }},
+    };
+    for (auto const& c : checks) {
+      ++live_test_count;
+      auto vm_r = injamm::engine<CaseMoveListData>{std::string(c.tmpl)}.render(md);
+      auto cg_r = c.gen(md);
+      if (vm_r && cg_r && *vm_r == c.expect && *cg_r == c.expect) {
+        std::cout << "PASS [" << c.name << " VM/AOT/explicit]\n";
+        ++live_pass_count;
+      } else {
+        std::cerr << "FAIL [" << c.name << "] vm=" << (vm_r ? *vm_r : "ERR")
+                  << " cg=" << (cg_r ? *cg_r : "ERR") << " expect=" << c.expect << "\n";
+      }
+    }
+  }
   {
     /** VM も codegen もループ内の既知 loop メタへのフィルタ適用は unknown_key エラー（ec も一致） */
     ++live_test_count;
@@ -864,6 +924,7 @@ int main() {
   live_test_count += run_partial_scope_ref_checks(d, d_partial_falsy);
   live_test_count += run_partial_loop_parent_checks(d, d2);
   live_test_count += run_partial_sec_else_checks(d, d2);
+  live_test_count += run_partial_error_key_checks(d, d2);
   live_check(
     "nested partial comparison loop context",
     "{{#partialdef inner}}{{#if this == \"t1\"}}T{{else}}N{{/if}}:"
