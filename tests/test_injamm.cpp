@@ -6146,27 +6146,24 @@ TEST_CASE("bc_filter_int64_edges", "[injamm][filter][regression]") {
   }
 }
 
-namespace {
+/** glaze リフレクションは外部リンケージの型を要求するため無名名前空間には置かない */
 struct MoveOnlyValue {
   std::string          name;
   std::unique_ptr<int> p;
 };
 inline bool operator==(MoveOnlyValue const& a, MoveOnlyValue const& b) { return a.name == b.name; }
-} // namespace
 
 template <>
 struct std::hash<MoveOnlyValue> {
   std::size_t operator()(MoveOnlyValue const& v) const noexcept { return std::hash<std::string>{}(v.name); }
 };
 
-namespace {
 struct MoveOnlyMapData {
   std::unordered_map<std::string, MoveOnlyValue> m;
 };
 struct MoveOnlySetData {
   std::unordered_set<MoveOnlyValue> s;
 };
-} // namespace
 
 TEST_CASE("unordered containers with move-only elements", "[injamm]") {
   MoveOnlyMapData md;
