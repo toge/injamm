@@ -1132,18 +1132,21 @@ class bc_compiler {
       bc_.patch_jump(if_idx, endif_addr + 1);
       return;
     }
-    /** @brief ループ状態の種類を数値でエンコード（0=index, 1=first, 2=last） */
+    /** @brief ループ状態の種類を数値でエンコード（0=index, 1=first, 2=last, 3=index1, 4=size） */
     std::uint32_t kind;
     switch (*k) {
       case at_var_kind::index: kind = 0; break;
       case at_var_kind::first: kind = 1; break;
       case at_var_kind::last: kind = 2; break;
+      case at_var_kind::index1: kind = 3; break;
+      case at_var_kind::size: kind = 4; break;
       default: return;
     }
 
     bc_.add_instruction(bc_opcode::emit_at_inverted, 0, kind);
     auto instr_idx = bc_.current_offset() - 1;
 
+    /** loop.* 逆セクションは {{else}} 非対応（VM/NTTP/AOT で構文エラーとして一貫）。 */
     bool found_close = compile_body(key);
     if (bc_.error.ec == error_code::none && !found_close) {
       bc_.error = error_ctx{tag_start, error_code::unexpected_end, key};
@@ -1156,7 +1159,7 @@ class bc_compiler {
   }
 
   /**
-   * @brief ループ状態を用いたloopセクション（{{#loop.is_first}}）をコンパイルする
+   * @brief ループ状態を用いたloopセクション（{{#loop.is_first}} 等）をコンパイルする
    * @param key loop.index / loop.is_first / loop.is_last のいずれか
    * @details ループ状態の値に応じて本体を条件描画するセクションをコンパイルする。
    *          kind フィールドに index=0 / is_first=1 / is_last=2 をエンコードする。
@@ -1178,12 +1181,15 @@ class bc_compiler {
       case at_var_kind::index: kind = 0; break;
       case at_var_kind::first: kind = 1; break;
       case at_var_kind::last: kind = 2; break;
+      case at_var_kind::index1: kind = 3; break;
+      case at_var_kind::size: kind = 4; break;
       default: return;
     }
 
     bc_.add_instruction(bc_opcode::emit_at_section, 0, kind);
     auto instr_idx = bc_.current_offset() - 1;
 
+    /** loop.* セクションは {{else}} 非対応（VM/NTTP/AOT で構文エラーとして一貫）。 */
     bool found_close = compile_body(key);
     if (bc_.error.ec == error_code::none && !found_close) {
       bc_.error = error_ctx{tag_start, error_code::unexpected_end, key};

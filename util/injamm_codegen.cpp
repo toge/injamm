@@ -459,7 +459,7 @@ public:
         break;
       case bc::opcode::emit_at_section:
       case bc::opcode::emit_at_inverted:
-        bad = inst.operand == 0 || inst.operand > n_ins || inst.operand2 > 2;
+        bad = inst.operand == 0 || inst.operand > n_ins || inst.operand2 > 4;
         break;
       case bc::opcode::filter_string:
       case bc::opcode::filter_int:
@@ -2372,7 +2372,7 @@ class code_generator {
       --indent_;
       emit("}");
     } else {
-      if (has_stride) {
+      if (has_stride && last_stride_take > 0) {
         /** VM と同じく最後の stride が有効。単一定義で出力する */
         emit("const std::size_t _st_take" + idx + " = " + std::to_string(last_stride_take) + "u;");
         emit("const std::size_t _st_skip" + idx + " = " + std::to_string(last_stride_skip) + "u;");
@@ -2381,16 +2381,20 @@ class code_generator {
              "((_hi" + idx + " - _lo" + idx + ") / _block" + idx + " * _st_take" + idx +
              " + std::min(_st_take" + idx + ", (_hi" + idx + " - _lo" + idx + ") % _block" + idx + "));");
         emit("std::size_t _src" + idx + " = _bwd" + idx + " ? (_hi" + idx + " - 1) : _lo" + idx + ";");
+      } else if (has_stride) {
+        /** stride(0, x): 1 つも取得しないためゼロ除算を含む式を生成しない */
+        emit("const auto _count" + idx + " = std::size_t(0);");
       } else {
         emit("const auto _count" + idx + " = _hi" + idx + " - _lo" + idx + ";");
       }
+      bool const stride_active = has_stride && last_stride_take > 0;
       /** ランダムアクセス可能なコンテナは添字、map/list 等はイテレータだけを vector へ実体化して
        *  O(n) で走査する（move-only 要素をコピーしない。map 由来は cg_elem_of で mapped value）。
        *  アクセサの型が分岐ごとに異なるため、ループ本体を両側へ出力する。 */
       auto emit_filtered_loop = [&]() {
         emit("for (std::size_t _i" + idx + " = 0; _i" + idx + " < _count" + idx + "; ++_i" + idx + ") {");
         ++indent_;
-        if (has_stride) {
+        if (stride_active) {
           emit("while (!(_src" + idx + " >= _lo" + idx + " && _src" + idx + " < _hi" + idx +
                " && ((_bwd" + idx + " ? (_hi" + idx + " - 1 - _src" + idx +
                ") : (_src" + idx + " - _lo" + idx + ")) % _block" + idx + ") < _st_take" + idx +
@@ -2414,7 +2418,7 @@ class code_generator {
           --indent_;
           emit("}");
         }
-        if (has_stride) {
+        if (stride_active) {
           emit("if (_bwd" + idx + ") --_src" + idx + "; else ++_src" + idx + ";");
         }
         emit("if (" + local_slot + ".continue_requested) continue;");
@@ -2521,6 +2525,10 @@ class code_generator {
         emit("if (" + loop + ".active && " + loop + ".index == 0) {");
       } else if (kind == 2) {
         emit("if (" + loop + ".active && " + loop + ".index + 1 == " + loop + ".size) {");
+      } else if (kind == 3) {
+        emit("if (" + loop + ".active) {");
+      } else if (kind == 4) {
+        emit("if (" + loop + ".active && " + loop + ".size != 0) {");
       } else {
         emit("if (false) {");
       }
@@ -2540,6 +2548,10 @@ class code_generator {
         emit("if (!" + loop + ".active || " + loop + ".index > 0) {");
       } else if (kind == 2) {
         emit("if (!" + loop + ".active || " + loop + ".index + 1 != " + loop + ".size) {");
+      } else if (kind == 3) {
+        emit("if (!" + loop + ".active) {");
+      } else if (kind == 4) {
+        emit("if (!" + loop + ".active || " + loop + ".size == 0) {");
       } else {
         emit("if (false) {");
       }

@@ -499,6 +499,10 @@ int main(int argc, char** argv) {
     cli,
     "{{#if name == loop.key}}K{{else}}N{{/if}}",
     "compare rhs loop.key (map iteration key)");
+  failures += run_reject_case(
+    cli,
+    "{{#items}}{{#loop.is_first}}F{{else}}N{{/loop.is_first}}{{/items}}",
+    "loop metadata section with else");
   failures += run_forbidden_case(
     cli,
     "{{#items}}{{{loop.index}}}{{/items}}",

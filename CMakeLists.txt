@@ -532,6 +532,12 @@ if(BUILD_UTIL)
       "{{#items | take(2)}}{{name}}{{/items}}" CaseForwardData)
     add_codegen_case(fl_join
       "{{#items | join(\",\")}}{{name}}{{/items}}" CaseForwardData)
+    add_codegen_case(at_section_index1
+      "{{#items}}{{#loop.index1}}A{{/loop.index1}}{{/items}}")
+    add_codegen_case(at_section_size
+      "{{#items}}{{#loop.size}}S{{/loop.size}}{{/items}}")
+    add_codegen_case(at_section_index1_inverted
+      "{{#items}}{{^loop.index1}}X{{/loop.index1}}{{/items}}")
     add_codegen_case(cmp_string_int      "{{#if numeric == age}}Y{{else}}N{{/if}}")
     add_codegen_case(cmp_invalid_string  "{{#if invalid_numeric == age}}Y{{else}}N{{/if}}")
     add_codegen_case(cmp_string_float    "{{#if numeric == ratio}}Y{{else}}N{{/if}}")

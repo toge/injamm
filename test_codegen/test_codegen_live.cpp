@@ -123,6 +123,9 @@
 #include "case_fl_indexed.hpp"
 #include "case_fl_take.hpp"
 #include "case_fl_join.hpp"
+#include "case_at_section_index1.hpp"
+#include "case_at_section_size.hpp"
+#include "case_at_section_index1_inverted.hpp"
 #include "case_cmp_string_int.hpp"
 #include "case_cmp_invalid_string.hpp"
 #include "case_cmp_string_float.hpp"
@@ -751,6 +754,20 @@ int main() {
     [](auto const& data) { return generated::case_fl_join(data); });
   live_generated_check("forward_list indexed explicit value", "0:f1 1:f2 2:f3 ", fwd_d,
     [](auto const& data) { return generated::case_fl_indexed(data); });
+  live_check("loop.index1 section",
+                       "{{#items}}{{#loop.index1}}A{{/loop.index1}}{{/items}}",
+                       d, d2,
+    [](auto const& data) { return generated::case_at_section_index1(data); });
+  live_check("loop.size section",
+                       "{{#items}}{{#loop.size}}S{{/loop.size}}{{/items}}",
+                       d, d2,
+    [](auto const& data) { return generated::case_at_section_size(data); });
+  live_check("loop.index1 inverted section",
+                       "{{#items}}{{^loop.index1}}X{{/loop.index1}}{{/items}}",
+                       d, d2,
+    [](auto const& data) { return generated::case_at_section_index1_inverted(data); });
+  live_generated_check("loop.index1 section explicit value", "AA", d,
+    [](auto const& data) { return generated::case_at_section_index1(data); });
   {
     /** move-only 要素（list）の通常/join/reverse/take/stride セクション（VM・AOT・明示期待値）。
      *  VM の join は vector_like コンテナのみセパレータを出力するため list では期待値に含めない。 */

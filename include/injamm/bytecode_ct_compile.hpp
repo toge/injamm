@@ -646,12 +646,14 @@ consteval void compile_chunk_range(ct_bytecode_builder<N>& b,
       }
       auto body_op = inverted ? bc_opcode::emit_at_inverted : bc_opcode::emit_at_section;
       auto sec_instr = b.current_offset();
-      // 実行時の種別エンコード: 0=index, 1=first, 2=last
+      // 実行時の種別エンコード: 0=index, 1=first, 2=last, 3=index1, 4=size
       std::uint32_t kind;
       switch (ak) {
         case at_var_kind::index: kind = 0; break;
         case at_var_kind::first: kind = 1; break;
         case at_var_kind::last:  kind = 2; break;
+        case at_var_kind::index1: kind = 3; break;
+        case at_var_kind::size:  kind = 4; break;
         default: kind = 0; break;
       }
       b.emit(body_op, 0, kind);
