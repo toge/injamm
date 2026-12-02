@@ -211,6 +211,19 @@ int run_ok_case(std::string const& cli, std::string const& expr, std::string con
 }
 
 /** @brief 生成コードに旧比較実装由来の壊れた式が残らないことを検証する */
+int run_reject_case(std::string const& cli, std::string const& expr, std::string const& name) {
+  std::string const out_path = "codegen_reject_fixture.hpp";
+  std::string const cmd      = "\"" + cli + "\" -e \"" + expr + "\" -t Ok -o " + out_path + " 2>codegen_err.txt";
+  int const         rc       = std::system(cmd.c_str());
+  std::remove("codegen_err.txt");
+  std::remove(out_path.c_str());
+  if (rc == 0) {
+    std::cerr << "FAIL: codegen accepted unsupported template (" << name << ")\n";
+    return 1;
+  }
+  return 0;
+}
+
 int run_forbidden_case(std::string const& cli, std::string const& expr,
                        std::string const& name, std::string const& forbidden) {
   std::string const out_path = "codegen_forbidden_fixture.hpp";
@@ -359,13 +372,13 @@ int main(int argc, char** argv) {
   failures += run_ok_case(cli, "{{#active}}on{{/active}}", "scalar section if",
                           "codegen_scalar_section_v");
 
-  // 6. コンテナ セクションが range-for として生成されること
+  // 6. コンテナ セクションが要素走査ループとして生成されること
   //    （スカラー分岐だけを出してコンテナ側の for を落とし、何も描画しなくなった回帰の検出）
   failures += run_ok_case(cli, "{{#items}}{{name}}{{/items}}", "container section range-for",
-                          "for (const auto& _v1 : data.items)");
+                          "for (auto _it1 = data.items.begin(); _it1 != data.items.end(); ++_it1)");
   failures += run_ok_case(cli, "{{#tags}}{{#items}}{{name}}{{/items}}{{/tags}}",
                           "loop missing root key uses helper and range-for",
-                          "for (const auto& _v2 : cgns_");
+                          "for (auto _it2 = cgns_");
 
   // 7. 同一スコープの兄弟セクションで本体ラムダ名が衝突しないこと
   failures += run_ok_case(cli, "{{#items}}{{name}}{{/items}}{{#name}}x{{/name}}", "sibling sections",
@@ -435,6 +448,66 @@ int main(int argc, char** argv) {
     "{{#items}}{{#tags}}{{#if loop.parent.index == 0}}P{{else}}N{{/if}}{{/tags}}{{/items}}",
     "loop parent compare avoids root loop parent access",
     "root.loop.parent");
+  failures += run_forbidden_case(
+    cli,
+    "{{#items}}{{#tags}}[{{loop.parent}}]{{/tags}}{{/items}}",
+    "bare loop.parent emit avoids data pseudo fields",
+    "data.loop.parent");
+  failures += run_forbidden_case(
+    cli,
+    "{{#items}}[{{loop.foo}}]{{/items}}",
+    "unknown loop attribute emit avoids data pseudo fields",
+    "data.loop.foo");
+  failures += run_forbidden_case(
+    cli,
+    "{{#items}}[{{loop.foo.size}}]{{/items}}",
+    "unknown loop attribute size avoids data pseudo fields",
+    "value_size(data.loop.foo)");
+  failures += run_forbidden_case(
+    cli,
+    "{{#config}}{{#if loop.foo}}Y{{else}}N{{/if}}{{/config}}",
+    "unknown loop attribute if does not force indexed map access",
+    "data.config[_i");
+  failures += run_forbidden_case(
+    cli,
+    "{{#items}}{{loop.foo | upper}}{{/items}}",
+    "filtered unknown loop attribute avoids data pseudo fields",
+    "data.loop.foo");
+  failures += run_ok_case(
+    cli,
+    "{{#config}}{{loop.index}}{{/config}}",
+    "loop metadata on map section uses iterator traversal",
+    "cgns_render::cg_elem_of(data.config, _it1)");
+  failures += run_ok_case(
+    cli,
+    "{{#items}}{{loop.index}}{{/items}}",
+    "non-random-access containers advance iterator and counter together",
+    "++_it1, ++_i1");
+  failures += run_reject_case(
+    cli,
+    "{{loop.parent.key}}",
+    "loop.parent.key (map iteration key)");
+  failures += run_reject_case(
+    cli,
+    "{{#config}}{{loop.key}}{{/config}}",
+    "loop.key (map iteration key)");
+  failures += run_reject_case(
+    cli,
+    "{{#m}}{{#if loop.key}}K{{else}}N{{/if}}{{/m}}",
+    "if loop.key (map iteration key)");
+  failures += run_reject_case(
+    cli,
+    "{{#if name == loop.key}}K{{else}}N{{/if}}",
+    "compare rhs loop.key (map iteration key)");
+  failures += run_reject_case(
+    cli,
+    "{{#items}}{{#loop.is_first}}F{{else}}N{{/loop.is_first}}{{/items}}",
+    "loop metadata section with else");
+  failures += run_forbidden_case(
+    cli,
+    "{{#items}}{{{loop.index}}}{{/items}}",
+    "raw loop metadata avoids pseudo member access",
+    "data.loop.index");
   failures += run_ok_forbidden_case(
     cli,
     "{{#items}}{{name.size}}|{{root.name.size}}{{/items}}",

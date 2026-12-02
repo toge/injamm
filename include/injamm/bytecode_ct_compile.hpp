@@ -132,6 +132,7 @@ bytecode to_bytecode(ct_bytecode<N> const& ct) {
     ref.field_index = ct.var_refs[i].field_index;
     ref.has_dot = (ref.key.find('.') != std::string::npos);
     ref.special = classify_special_var(ref.key);
+    ref.is_loop_parent = ref.key.starts_with("loop.parent.");
     /** 比較演算子の RHS 整数値が設定されている場合は int_filters に追加（emit_if_cmp 用） */
     if (ct.var_refs[i].has_compare_rhs) {
       ref.compare_rhs_kind = compare_operand_kind::int_literal;
@@ -480,8 +481,8 @@ consteval void compile_chunk_range(ct_bytecode_builder<N>& b,
          break;
         }
 
-        // {{field.size}} → emit_var_size
-        if (sv.ends_with(".size") && !has_filters) {
+        // {{field.size}} → emit_var_size（loop.parent.size は親メタデータとして分類）
+        if (sv.ends_with(".size") && sv != "loop.parent.size" && !has_filters) {
           auto base_key = sv.substr(0, sv.size() - 5);
           auto vridx = b.add_var_ref({base_key.data(), base_key.size()},
                                       static_cast<std::uint32_t>(chunks.field_indices[i]),
@@ -645,12 +646,14 @@ consteval void compile_chunk_range(ct_bytecode_builder<N>& b,
       }
       auto body_op = inverted ? bc_opcode::emit_at_inverted : bc_opcode::emit_at_section;
       auto sec_instr = b.current_offset();
-      // 実行時の種別エンコード: 0=index, 1=first, 2=last
+      // 実行時の種別エンコード: 0=index, 1=first, 2=last, 3=index1, 4=size
       std::uint32_t kind;
       switch (ak) {
         case at_var_kind::index: kind = 0; break;
         case at_var_kind::first: kind = 1; break;
         case at_var_kind::last:  kind = 2; break;
+        case at_var_kind::index1: kind = 3; break;
+        case at_var_kind::size:  kind = 4; break;
         default: kind = 0; break;
       }
       b.emit(body_op, 0, kind);

@@ -337,8 +337,12 @@ if(BUILD_UTIL)
     file(MAKE_DIRECTORY ${CG_LIVE_DIR})
     function(add_codegen_case name tmpl)
       set(out ${CG_LIVE_DIR}/case_${name}.hpp)
+      set(type CaseData)
+      if(ARGC GREATER 2)
+        set(type ${ARGV2})
+      endif()
       add_custom_command(OUTPUT ${out}
-        COMMAND $<TARGET_FILE:injamm_codegen> -e "${tmpl}" -t CaseData -p case_${name} -n generated -o ${out}
+        COMMAND $<TARGET_FILE:injamm_codegen> -e "${tmpl}" -t ${type} -p case_${name} -n generated -o ${out}
         DEPENDS injamm_codegen
         VERBATIM)
       set(CG_LIVE_HEADERS ${CG_LIVE_HEADERS} ${out} PARENT_SCOPE)
@@ -414,6 +418,22 @@ if(BUILD_UTIL)
       "{{#items}}{{loop.parent.index}}|{{/items}}")
     add_codegen_case(loop_parent_emit_nonmeta
       "{{#items}}{{#tags}}{{loop.parent.name}}|{{/tags}}{{/items}}")
+    add_codegen_case(loop_parent_emit_bare
+      "{{#items}}{{#tags}}[{{loop.parent}}]{{/tags}}{{/items}}")
+    add_codegen_case(loop_unknown_emit
+      "{{#items}}[{{loop.foo}}]{{/items}}")
+    add_codegen_case(loop_parent_if_bare
+      "{{#items}}{{#tags}}{{#if loop.parent}}Y{{else}}N{{/if}}{{/tags}}{{/items}}")
+    add_codegen_case(loop_unknown_if
+      "{{#items}}{{#if loop.foo}}Y{{else}}N{{/if}}{{/items}}")
+    add_codegen_case(loop_unknown_section
+      "{{#items}}{{#loop.foo}}X{{else}}E{{/loop.foo}}|{{/items}}")
+    add_codegen_case(loop_parent_section_bare
+      "{{#items}}{{#tags}}{{#loop.parent}}X{{else}}E{{/loop.parent}}|{{/tags}}{{/items}}")
+    add_codegen_case(loop_unknown_inverted
+      "{{#items}}{{^loop.foo}}X{{/loop.foo}}|{{/items}}")
+    add_codegen_case(loop_parent_inverted_bare
+      "{{#items}}{{#tags}}{{^loop.parent}}X{{/loop.parent}}|{{/tags}}{{/items}}")
     add_codegen_case(loop_parent_if_index
       "{{#items}}{{#tags}}{{#if loop.parent.index == 0}}P{{else}}N{{/if}}{{/tags}}{{/items}}")
     add_codegen_case(loop_parent_if_size
@@ -422,6 +442,102 @@ if(BUILD_UTIL)
       "{{#items}}{{#tags}}{{#loop.parent.is_first}}F{{/loop.parent.is_first}}{{/tags}}{{/items}}")
     add_codegen_case(loop_parent_inverted_first
       "{{#items}}{{#tags}}{{^loop.parent.is_first}}N{{/loop.parent.is_first}}{{/tags}}{{/items}}")
+    add_codegen_case(loop_real_emit
+      "{{#items}}[{{loop.foo}}]{{/items}}" CaseLoopData)
+    add_codegen_case(loop_real_raw
+      "{{#items}}[{{{loop.foo}}}]{{/items}}" CaseLoopData)
+    add_codegen_case(loop_real_size
+      "{{#items}}[{{loop.foo.size}}]{{/items}}" CaseLoopData)
+    add_codegen_case(loop_real_section
+      "{{#items}}{{#loop.foo}}X{{else}}E{{/loop.foo}}|{{/items}}" CaseLoopData)
+    add_codegen_case(loop_real_inverted
+      "{{#items}}{{^loop.foo}}X{{else}}E{{/loop.foo}}|{{/items}}" CaseLoopData)
+    add_codegen_case(loop_unknown_map_if
+      "{{#config}}{{#if loop.foo}}Y{{else}}N{{/if}}{{/config}}" CaseMapData)
+    add_codegen_case(loop_unknown_nested_if
+      "{{#items}}{{#tags}}{{#if loop.foo}}Y{{else}}N{{/if}}{{/tags}}{{/items}}")
+    add_codegen_case(loop_unknown_top_else_break
+      "{{#loop.foo}}A{{else}}{{#break}}B{{/loop.foo}}TAIL")
+    add_codegen_case(loop_real_break_else
+      "{{#items}}[{{#loop.foo}}A{{else}}{{#break}}B{{/loop.foo}}]{{/items}}TAIL" CaseLoopData)
+    add_codegen_case(loop_real_continue_else
+      "{{#items}}[{{#loop.foo}}A{{else}}{{#continue}}B{{/loop.foo}}]{{/items}}TAIL" CaseLoopData)
+    add_codegen_case(loop_root_only_emit
+      "{{#items}}[{{loop.foo}}]{{/items}}" CaseRootLoopData)
+    add_codegen_case(loop_root_only_section
+      "{{#items}}{{#loop.foo}}X{{else}}E{{/loop.foo}}{{/items}}" CaseRootLoopData)
+    add_codegen_case(loop_root_only_inverted
+      "{{#items}}{{^loop.foo}}X{{else}}Y{{/loop.foo}}{{/items}}" CaseRootLoopData)
+    add_codegen_case(loop_root_only_size
+      "{{#items}}[{{loop.foo.size}}]{{/items}}" CaseRootLoopData)
+    add_codegen_case(loop_map_emit
+      "{{#config}}[{{loop.foo}}]{{/config}}" CaseMapData)
+    add_codegen_case(loop_map_section
+      "{{#config}}{{#loop.foo}}X{{else}}E{{/loop.foo}}{{/config}}" CaseMapData)
+    add_codegen_case(loop_filt_upper
+      "{{#items}}{{loop.foo | upper}}{{/items}}" CaseLoopData)
+    add_codegen_case(loop_filt_absent
+      "{{loop.foo | upper}}")
+    add_codegen_case(map_meta_index
+      "{{#config}}{{loop.index}}:{{name}} {{/config}}" CaseMapData)
+    add_codegen_case(list_meta_index
+      "{{#items}}{{loop.index}}:{{name}} {{/items}}" CaseListData)
+    add_codegen_case(list_filtered_meta
+      "{{#items | take(1)}}{{loop.index}}{{/items}}" CaseListData)
+    add_codegen_case(map_filtered_value
+      "{{#config | take(1)}}{{name}}{{/config}}" CaseMapData)
+    add_codegen_case(raw_loop_meta
+      "{{#items}}{{{loop.index}}}{{/items}}" CaseListData)
+    add_codegen_case(raw_parent_meta
+      "{{#items}}{{#tags}}{{{loop.parent.size}}}{{/tags}}{{/items}}")
+    add_codegen_case(filter_loop_meta_absent
+      "{{#items}}{{loop.index | upper}}{{/items}}")
+    add_codegen_case(filter_parent_meta_absent
+      "{{#items}}{{#tags}}{{loop.parent.size | upper}}{{/tags}}{{/items}}")
+    add_codegen_case(vector_pair_loop_field
+      "{{#pairs}}[{{loop.foo}}]{{/pairs}}" CasePairData)
+    add_codegen_case(parent_size_root_field
+      "{{loop.parent.size}}" CaseParentSizeData)
+    add_codegen_case(scalar_section_parent_meta
+      "{{#items}}{{#on}}T{{else}}{{loop.parent.size}}{{/on}}{{/items}}" CaseScalarParentData)
+    add_codegen_case(optional_section_parent_meta
+      "{{#items}}{{#opt_limit}}{{loop.parent.size}}{{/opt_limit}}{{/items}}" CaseScalarParentData)
+    add_codegen_case(string_section_parent_meta
+      "{{#items}}{{#name}}{{loop.parent.size}}{{/name}}{{/items}}" CaseScalarParentData)
+    add_codegen_case(optional_section_loop_index
+      "{{#items}}{{#opt_limit}}{{loop.index}}{{/opt_limit}}{{/items}}" CaseScalarParentData)
+    add_codegen_case(nested_section_parent_meta
+      "{{#items}}{{#tags}}[{{loop.parent.index}}:{{loop.parent.size}}]{{/tags}}{{/items}}" CaseParentSizeData)
+    add_codegen_case(lps_section_real
+      "{{#loop.parent.size}}X{{else}}E{{/loop.parent.size}}|" CaseParentSizeData)
+    add_codegen_case(lps_inverted_real
+      "{{^loop.parent.size}}X{{else}}Y{{/loop.parent.size}}|" CaseParentSizeData)
+    add_codegen_case(mo_plain
+      "{{#items}}{{name}}{{/items}}" CaseMoveListData)
+    add_codegen_case(mo_join
+      "{{#items | join(\",\")}}{{name}}{{/items}}" CaseMoveListData)
+    add_codegen_case(mo_reverse
+      "{{#items | reverse}}{{name}}{{/items}}" CaseMoveListData)
+    add_codegen_case(mo_take
+      "{{#items | take(1)}}{{name}}{{/items}}" CaseMoveListData)
+    add_codegen_case(mo_stride
+      "{{#items | stride(1,1)}}{{name}}{{/items}}" CaseMoveListData)
+    add_codegen_case(neg_take
+      "{{#items | take(-1)}}{{name}}{{/items}}")
+    add_codegen_case(dbl_stride
+      "{{#items | stride(2,1) | stride(1,1)}}{{name}}{{/items}}")
+    add_codegen_case(fl_indexed
+      "{{#items}}{{loop.index}}:{{name}} {{/items}}" CaseForwardData)
+    add_codegen_case(fl_take
+      "{{#items | take(2)}}{{name}}{{/items}}" CaseForwardData)
+    add_codegen_case(fl_join
+      "{{#items | join(\",\")}}{{name}}{{/items}}" CaseForwardData)
+    add_codegen_case(at_section_index1
+      "{{#items}}{{#loop.index1}}A{{/loop.index1}}{{/items}}")
+    add_codegen_case(at_section_size
+      "{{#items}}{{#loop.size}}S{{/loop.size}}{{/items}}")
+    add_codegen_case(at_section_index1_inverted
+      "{{#items}}{{^loop.index1}}X{{/loop.index1}}{{/items}}")
     add_codegen_case(cmp_string_int      "{{#if numeric == age}}Y{{else}}N{{/if}}")
     add_codegen_case(cmp_invalid_string  "{{#if invalid_numeric == age}}Y{{else}}N{{/if}}")
     add_codegen_case(cmp_string_float    "{{#if numeric == ratio}}Y{{else}}N{{/if}}")
@@ -552,6 +668,8 @@ if(BUILD_UTIL)
       "{{#partialdef inner}}{{#tags}}{{loop.parent.index}}/{{loop.parent.index1}}/{{/tags}}{{/partialdef}}{{#items}}[{{>inner}}]{{/items}}")
     add_codegen_case_partial(partial_sec_else
       "{{#partialdef p}}P{{/partialdef}}{{#active}}A{{else}}{{>p}}{{/active}}")
+    add_codegen_case_partial(partial_error_key
+      "{{#partialdef p}}{{loop.foo | upper}}{{/partialdef}}{{#items}}[{{>p}}]{{/items}}")
 
     function(add_codegen_namespaced_case name tmpl ns prefix)
       set(out ${CG_LIVE_DIR}/case_${name}.hpp)

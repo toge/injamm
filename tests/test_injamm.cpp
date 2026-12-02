@@ -15,6 +15,7 @@
 #include <span>
 #include <sstream>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 // ---- テスト用データ型 ----
@@ -6142,5 +6143,55 @@ TEST_CASE("bc_filter_int64_edges", "[injamm][filter][regression]") {
     auto r  = bc.render(data);
     REQUIRE(r.has_value());
     REQUIRE(*r == "9223372036854775808");
+  }
+}
+
+/** glaze リフレクションは外部リンケージの型を要求するため無名名前空間には置かない */
+struct MoveOnlyValue {
+  std::string          name;
+  std::unique_ptr<int> p;
+};
+inline bool operator==(MoveOnlyValue const& a, MoveOnlyValue const& b) { return a.name == b.name; }
+
+template <>
+struct std::hash<MoveOnlyValue> {
+  std::size_t operator()(MoveOnlyValue const& v) const noexcept { return std::hash<std::string>{}(v.name); }
+};
+
+struct MoveOnlyMapData {
+  std::unordered_map<std::string, MoveOnlyValue> m;
+};
+struct MoveOnlySetData {
+  std::unordered_set<MoveOnlyValue> s;
+};
+
+TEST_CASE("unordered containers with move-only elements", "[injamm]") {
+  MoveOnlyMapData md;
+  md.m.emplace("k1", MoveOnlyValue{"v1", nullptr});
+  md.m.emplace("k2", MoveOnlyValue{"v2", nullptr});
+  MoveOnlySetData sd;
+  sd.s.insert(MoveOnlyValue{"s1", nullptr});
+  sd.s.insert(MoveOnlyValue{"s2", nullptr});
+
+  SECTION("forward map section compiles with move-only mapped value") {
+    auto bc = injamm::engine<MoveOnlyMapData>("{{#m}}[{{name}}]{{/m}}");
+    auto r  = bc.render(md);
+    REQUIRE(r.has_value());
+    REQUIRE(r->find("v1") != std::string::npos);
+    REQUIRE(r->find("v2") != std::string::npos);
+  }
+  SECTION("reverse map section materializes iterators instead of copies") {
+    auto bc = injamm::engine<MoveOnlyMapData>("{{#m | reverse}}[{{name}}]{{/m}}");
+    auto r  = bc.render(md);
+    REQUIRE(r.has_value());
+    REQUIRE(r->find("v1") != std::string::npos);
+    REQUIRE(r->find("v2") != std::string::npos);
+  }
+  SECTION("reverse set section materializes iterators instead of copies") {
+    auto bc = injamm::engine<MoveOnlySetData>("{{#s}}[{{name}}]{{/s}}");
+    auto r  = bc.render(sd);
+    REQUIRE(r.has_value());
+    REQUIRE(r->find("s1") != std::string::npos);
+    REQUIRE(r->find("s2") != std::string::npos);
   }
 }

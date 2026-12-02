@@ -902,12 +902,14 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
               ++r_it;
             }
           } else {
-            using pair_t = std::remove_cvref_t<decltype(*field.begin())>;
-            std::vector<pair_t> temp(field.begin(), field.end());
+            /** move-only 要素をコピーしないため、pair ではなくイテレータを実体化する */
+            std::vector<decltype(field.begin())> temp;
+            for (auto cit = field.begin(); cit != field.end(); ++cit) temp.push_back(cit);
             for (std::uint32_t pos = w.hi; pos > w.lo && map_res && !ls.break_flag && emitted < count;) {
               --pos;
               if (w.has_stride && !kept(w, pos)) continue;
-              map_res = visit(temp[pos].first, temp[pos].second);
+              auto const& kv = *temp[pos];
+              map_res = visit(kv.first, kv.second);
             }
           }
         } else {
@@ -938,6 +940,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
             std::uint32_t skip = (sz > w.hi) ? sz - w.hi : 0;
             for (std::uint32_t i = 0; i < skip && r_it != field.rend(); ++i, ++r_it) {}
             std::uint32_t pos = w.hi;
+            std::uint32_t visited = 0; /**< continue しても loop.index が重複しないよう訪問ごとに進める */
             while (r_it != field.rend() && pos > w.lo && emitted < count) {
               --pos;
               if (w.has_stride && !kept(w, pos)) {
@@ -945,7 +948,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
                 continue;
               }
               auto const& elem = *r_it;
-              ls.index = emitted;
+              ls.index = visited++;
               ls.continue_flag = false;
               ls.binding_name = ref.key;
               ls.binding_elem = &elem;
@@ -964,12 +967,15 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
               ++r_it;
             }
           } else {
-            std::vector<elem_t> temp(field.begin(), field.end());
+            /** move-only 要素をコピーしないため、要素ではなくイテレータを実体化する */
+            std::vector<decltype(field.begin())> temp;
+            for (auto cit = field.begin(); cit != field.end(); ++cit) temp.push_back(cit);
+            std::uint32_t visited = 0; /**< continue しても loop.index が重複しないよう訪問ごとに進める */
             for (std::uint32_t pos = w.hi; pos > w.lo && emitted < count;) {
               --pos;
               if (w.has_stride && !kept(w, pos)) continue;
-              auto const& elem = temp[pos];
-              ls.index = emitted;
+              auto const& elem = *temp[pos];
+              ls.index = visited++;
               ls.continue_flag = false;
               ls.binding_name = ref.key;
               ls.binding_elem = &elem;
@@ -985,12 +991,13 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
           }
         } else {
           std::uint32_t pos = 0;
+          std::uint32_t visited = 0; /**< continue しても loop.index が重複しないよう訪問ごとに進める */
           for (auto const& elem : field) {
             if (pos < w.lo) { ++pos; continue; }
             if (pos >= w.hi) break;
             if (w.has_stride && !kept(w, pos)) { ++pos; continue; }
             ++pos;
-            ls.index = emitted;
+            ls.index = visited++;
             ls.continue_flag = false;
             ls.binding_name = ref.key;
             ls.binding_elem = &elem;
@@ -1025,87 +1032,59 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
         auto end_field = field.end();
         if (!(it != end_field)) return {};
         is_falsy = false;
-        // std::distance が使えない型（end() が nullptr_t を返す等）でも安全に処理するため、
-        // ウィンドウ計算は size() が利用可能な場合のみ行い、それ以外はストリーミング。
-        constexpr bool has_size = requires { field.size(); };
-        if constexpr (has_size) {
-          auto const sz = static_cast<std::uint32_t>(field.size());
-          auto w = fold_section_ops(ref, sz);
-          auto count = kept_count(w);
-          ls.count = count;
-          if (w.bwd && std::bidirectional_iterator<decltype(it)>) {
-            auto rit = field.rbegin();
-            auto rend = field.rend();
-            std::uint32_t emitted = 0;
-            auto pos = sz;
-            for (; rit != rend && emitted < count; ++rit) {
-              --pos;
-              if (w.has_stride && !kept(w, pos)) continue;
-              auto const& elem = *rit;
-              ls.index = emitted;
-              ls.continue_flag = false;
-              ls.binding_name = ref.key;
-              ls.binding_elem = &elem;
-              ls.binding_resolve = &resolve_binding_var<elem_t>;
-              ls.binding_truthy = &eval_binding_truthy<elem_t>;
-              bc_executor<elem_t, RootT, Sink> child_exec(ex.bc_, elem, ex.root_value_, &ls, ex.out_, ex.filtered_shared_ ? ex.filtered_shared_ : &ex.filtered_scratch_);
-              auto r2 = child_exec.execute_impl(pc + 1, body_end - 1);
-              if (!r2) return r2;
-              if (ls.continue_flag) { ls.continue_flag = false; continue; }
-              if (ls.break_flag) break;
-              ++emitted;
-            }
-            ls.count = emitted;
+        /** size() を持たないコンテナ（std::forward_list 等）も AOT と同じウィンドウ計算が
+         * できるよう、begin()/end() で事前走査して要素数を数える（仮サイズ 999999 を使わない）。 */
+        auto const sz = [&]() -> std::uint32_t {
+          if constexpr (requires { field.size(); }) {
+            return static_cast<std::uint32_t>(field.size());
           } else {
-            // forward（bwd 要求だが逆順不可の場合は forward 近似）
-            auto wf = w;
-            wf.bwd = false;
-            std::uint32_t emitted = 0;
-            std::uint32_t pos = 0;
-            for (; it != end_field; ++it, ++ls.index) {
-              if (pos < wf.lo) { ++pos; continue; }
-              if (pos >= wf.hi) break;
-              if (wf.has_stride && !kept(wf, pos)) { ++pos; continue; }
-              ++pos;
-              auto const& elem = *it;
-              ls.continue_flag = false;
-              ls.binding_name = ref.key;
-              ls.binding_elem = &elem;
-              ls.binding_resolve = &resolve_binding_var<elem_t>;
-              ls.binding_truthy = &eval_binding_truthy<elem_t>;
-              bc_executor<elem_t, RootT, Sink> child_exec(ex.bc_, elem, ex.root_value_, &ls, ex.out_, ex.filtered_shared_ ? ex.filtered_shared_ : &ex.filtered_scratch_);
-              auto r2 = child_exec.execute_impl(pc + 1, body_end - 1);
-              if (!r2) return r2;
-              if (ls.continue_flag) { ls.continue_flag = false; continue; }
-              if (ls.break_flag) break;
-              ++emitted;
-            }
-            ls.count = emitted;
+            std::uint32_t n = 0;
+            for (auto cit = field.begin(); cit != field.end(); ++cit) ++n;
+            return n;
           }
-        } else {
-          // size() なし: forward/streaming のみ対応
+        }();
+        auto w = fold_section_ops(ref, sz);
+        auto count = kept_count(w);
+        ls.count = count;
+        if (w.bwd) {
+          /** 後方走査: 双方向イテレータが無いコンテナ（std::forward_list 等）は
+           *  move-only 要素をコピーしないようイテレータを実体化してから逆順に訪問する。 */
+          std::vector<decltype(it)> temp;
+          temp.reserve(sz);
+          for (auto cit = field.begin(); cit != field.end(); ++cit) temp.push_back(cit);
           std::uint32_t emitted = 0;
-          bool const has_ops = ref.section_op_count > 0;
-          section_window w{};
-          if (has_ops) {
-            // size 不明のため、skip/take のストリーミング近似（skip_last/take_last は未対応）
-            auto const sz_approx = static_cast<std::uint32_t>(999999u);
-            w = fold_section_ops(ref, sz_approx);
+          std::uint32_t visited = 0; /**< continue しても loop.index が重複しないよう訪問ごとに進める */
+          auto pos = sz;
+          for (; pos > w.lo && emitted < count;) {
+            --pos;
+            if (w.has_stride && !kept(w, pos)) continue;
+            auto const& elem = *temp[pos];
+            ls.index = visited++;
+            ls.continue_flag = false;
+            ls.binding_name = ref.key;
+            ls.binding_elem = &elem;
+            ls.binding_resolve = &resolve_binding_var<elem_t>;
+            ls.binding_truthy = &eval_binding_truthy<elem_t>;
+            bc_executor<elem_t, RootT, Sink> child_exec(ex.bc_, elem, ex.root_value_, &ls, ex.out_, ex.filtered_shared_ ? ex.filtered_shared_ : &ex.filtered_scratch_);
+            auto r2 = child_exec.execute_impl(pc + 1, body_end - 1);
+            if (!r2) return r2;
+            if (ls.continue_flag) { ls.continue_flag = false; continue; }
+            if (ls.break_flag) break;
+            ++emitted;
           }
-          auto count = has_ops ? kept_count(w) : 999999u;
-          ls.count = count;
-          std::uint32_t skipped = 0;
-          std::uint32_t stride_block_pos = 0; /**< ストリーミング時の stride ブロック内位置 */
-          for (; it != end_field; ++it, ++ls.index) {
-            if (has_ops && skipped < w.lo) { ++skipped; continue; }
-            if (emitted >= count) break;
-            if (has_ops && w.has_stride) {
-              if (w.stride_take == 0) break;
-              auto block = w.stride_take + w.stride_skip;
-              if (stride_block_pos % block >= w.stride_take) { ++stride_block_pos; continue; }
-              ++stride_block_pos;
-            }
+          ls.count = emitted;
+        } else {
+          // forward
+          std::uint32_t emitted = 0;
+          std::uint32_t pos = 0;
+          std::uint32_t visited = 0; /**< continue しても loop.index が重複しないよう訪問ごとに進める */
+          for (; it != end_field; ++it) {
+            if (pos < w.lo) { ++pos; continue; }
+            if (pos >= w.hi) break;
+            if (w.has_stride && !kept(w, pos)) { ++pos; continue; }
+            ++pos;
             auto const& elem = *it;
+            ls.index = visited++;
             ls.continue_flag = false;
             ls.binding_name = ref.key;
             ls.binding_elem = &elem;
@@ -1863,6 +1842,8 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
       if (kind == 0) { cond = ex.loop_->index > 0; }
       else if (kind == 1) { cond = ex.loop_->index == 0; }
       else if (kind == 2) { cond = ex.loop_->index + 1 == ex.loop_->count; }
+      else if (kind == 3) { cond = true; }                            // loop.index1 はループ内で常に真
+      else if (kind == 4) { cond = ex.loop_->count != 0; }            // loop.size
     }
     if (cond) {
       auto body_end = instr.operand;
@@ -1883,6 +1864,8 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
       if (kind == 0) { cond = ex.loop_->index != 0; }
       else if (kind == 1) { cond = ex.loop_->index == 0; }
       else if (kind == 2) { cond = ex.loop_->index + 1 == ex.loop_->count; }
+      else if (kind == 3) { cond = true; }                            // loop.index1
+      else if (kind == 4) { cond = ex.loop_->count != 0; }            // loop.size
     }
     if (cond) {
       pc = instr.operand;

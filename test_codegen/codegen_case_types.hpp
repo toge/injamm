@@ -6,10 +6,16 @@
  *           data.<field> の直接アクセスを行うため、フィールド名は固定。
  *           VM (injamm::engine) と生成コードの両方から使われる。
  */
+#include <list>
+#include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
+
+#include <forward_list>
 
 struct CaseProfile {
   std::string name = "ITEM";
@@ -46,6 +52,94 @@ struct CaseData {
   CaseLevel                  level = ready;
   CaseLevel                  other_level = ready;
   std::vector<std::string>   tags = {"t1", "t2", "t3"};
+};
+
+struct CaseLoopInfo {
+  std::string foo = "REAL";
+  int         n   = 2;
+};
+
+struct CaseLoopItem {
+  std::string  name;
+  CaseLoopInfo loop{"REAL", 2};
+};
+
+/** @brief 要素型とルート型の両方に実在する loop フィールドを持つデータ */
+struct CaseLoopData {
+  std::vector<CaseLoopItem> items{{"a"}, {"b"}};
+  CaseLoopInfo              loop{"ROOT", 1};
+};
+
+struct CaseMapItem {
+  std::string  name = "c";
+  CaseLoopInfo loop{"M", 1};
+};
+
+/** @brief 非ランダムアクセスコンテナ（map）上のセクション用データ */
+struct CaseMapData {
+  std::map<std::string, CaseMapItem> config{{"k1", {"c1"}}, {"k2", {"c2"}}};
+};
+
+struct CaseRootLoopItem {
+  std::string name;
+};
+
+/** @brief loop フィールドがルート型にのみ実在するデータ（emit は VM により無出力、section は root 走査） */
+struct CaseRootLoopData {
+  std::vector<CaseRootLoopItem> items{{"a"}, {"b"}};
+  CaseLoopInfo                  loop{"ROOT", 1};
+};
+
+/** @brief 非ランダムアクセスコンテナ（list）上のセクション用データ */
+struct CaseListData {
+  std::list<CaseMapItem> items{{"l1"}, {"l2"}};
+};
+
+/** @brief vector<pair<...>> 上のセクション用データ（要素は pair のまま渡る） */
+struct CasePairData {
+  std::vector<std::pair<std::string, int>> pairs{{"p1", 1}, {"p2", 2}};
+};
+
+struct CaseParentSize {
+  std::string size = "REALSIZE";
+};
+
+struct CaseParentHolder {
+  CaseParentSize parent;
+};
+
+/** @brief ルート型に実在する loop.parent.size フィールドを持つデータ */
+struct CaseParentSizeData {
+  CaseParentHolder          loop;
+  std::vector<CaseMapItem>  items{{"a"}, {"b"}};
+  std::vector<CaseMapItem>  tags{{"t1"}, {"t2"}, {"t3"}};
+};
+
+struct CaseScalarParentItem {
+  std::string        name;
+  bool               on = false;
+  std::optional<int> opt_limit = 1;
+};
+
+/** @brief scalar/optional/string セクション内の loop 文脈検証用データ */
+struct CaseScalarParentData {
+  CaseParentHolder                  loop;
+  std::vector<CaseScalarParentItem> items{{"a"}, {"b"}};
+};
+
+struct CaseMoveItem {
+  std::string          name;
+  std::unique_ptr<int> p;
+};
+
+/** @brief move-only 要素（list）のフィルタ付きセクション検証用データ */
+struct CaseMoveListData {
+  std::list<CaseMoveItem> items;
+};
+
+/** @brief size() を持たないコンテナ（forward_list）のセクション検証用データ */
+struct CaseForwardData {
+  std::forward_list<CaseMapItem> items{{"f1"}, {"f2"}, {"f3"}};
 };
 
 struct CaseStringViewData {
