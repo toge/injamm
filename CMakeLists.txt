@@ -522,6 +522,16 @@ if(BUILD_UTIL)
       "{{#items | take(1)}}{{name}}{{/items}}" CaseMoveListData)
     add_codegen_case(mo_stride
       "{{#items | stride(1,1)}}{{name}}{{/items}}" CaseMoveListData)
+    add_codegen_case(neg_take
+      "{{#items | take(-1)}}{{name}}{{/items}}")
+    add_codegen_case(dbl_stride
+      "{{#items | stride(2,1) | stride(1,1)}}{{name}}{{/items}}")
+    add_codegen_case(fl_indexed
+      "{{#items}}{{loop.index}}:{{name}} {{/items}}" CaseForwardData)
+    add_codegen_case(fl_take
+      "{{#items | take(2)}}{{name}}{{/items}}" CaseForwardData)
+    add_codegen_case(fl_join
+      "{{#items | join(\",\")}}{{name}}{{/items}}" CaseForwardData)
     add_codegen_case(cmp_string_int      "{{#if numeric == age}}Y{{else}}N{{/if}}")
     add_codegen_case(cmp_invalid_string  "{{#if invalid_numeric == age}}Y{{else}}N{{/if}}")
     add_codegen_case(cmp_string_float    "{{#if numeric == ratio}}Y{{else}}N{{/if}}")

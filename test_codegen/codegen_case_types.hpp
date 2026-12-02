@@ -15,6 +15,8 @@
 #include <utility>
 #include <vector>
 
+#include <forward_list>
+
 struct CaseProfile {
   std::string name = "ITEM";
 };
@@ -133,6 +135,11 @@ struct CaseMoveItem {
 /** @brief move-only 要素（list）のフィルタ付きセクション検証用データ */
 struct CaseMoveListData {
   std::list<CaseMoveItem> items;
+};
+
+/** @brief size() を持たないコンテナ（forward_list）のセクション検証用データ */
+struct CaseForwardData {
+  std::forward_list<CaseMapItem> items{{"f1"}, {"f2"}, {"f3"}};
 };
 
 struct CaseStringViewData {

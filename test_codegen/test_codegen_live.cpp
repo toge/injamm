@@ -118,6 +118,11 @@
 #include "case_mo_reverse.hpp"
 #include "case_mo_take.hpp"
 #include "case_mo_stride.hpp"
+#include "case_neg_take.hpp"
+#include "case_dbl_stride.hpp"
+#include "case_fl_indexed.hpp"
+#include "case_fl_take.hpp"
+#include "case_fl_join.hpp"
 #include "case_cmp_string_int.hpp"
 #include "case_cmp_invalid_string.hpp"
 #include "case_cmp_string_float.hpp"
@@ -256,6 +261,9 @@ int main() {
   CaseParentSizeData parent_size_d;
   CaseParentSizeData parent_size_d2;
   parent_size_d2.items.clear();
+  CaseForwardData fwd_d;
+  CaseForwardData fwd_d2;
+  fwd_d2.items.clear();
   CaseScalarParentData scalar_parent_d;
   CaseScalarParentData scalar_parent_d2;
   scalar_parent_d2.items.clear();
@@ -721,6 +729,28 @@ int main() {
     [](auto const& data) { return generated::case_lps_inverted_real(data); });
   live_generated_check("loop.index on map explicit value", "0:c1 1:c2 ", map_d,
     [](auto const& data) { return generated::case_map_meta_index(data); });
+  live_check("negative take is clamped to zero",
+                       "{{#items | take(-1)}}{{name}}{{/items}}",
+                       d, d2,
+    [](auto const& data) { return generated::case_neg_take(data); });
+  live_check("last stride op wins",
+                       "{{#items | stride(2,1) | stride(1,1)}}{{name}}{{/items}}",
+                       d, d2,
+    [](auto const& data) { return generated::case_dbl_stride(data); });
+  live_check("forward_list indexed section uses pre-scanned size",
+                       "{{#items}}{{loop.index}}:{{name}} {{/items}}",
+                       fwd_d, fwd_d2,
+    [](auto const& data) { return generated::case_fl_indexed(data); });
+  live_check("forward_list filtered section",
+                       "{{#items | take(2)}}{{name}}{{/items}}",
+                       fwd_d, fwd_d2,
+    [](auto const& data) { return generated::case_fl_take(data); });
+  live_check("forward_list join section",
+                       "{{#items | join(\",\")}}{{name}}{{/items}}",
+                       fwd_d, fwd_d2,
+    [](auto const& data) { return generated::case_fl_join(data); });
+  live_generated_check("forward_list indexed explicit value", "0:f1 1:f2 2:f3 ", fwd_d,
+    [](auto const& data) { return generated::case_fl_indexed(data); });
   {
     /** move-only 要素（list）の通常/join/reverse/take/stride セクション（VM・AOT・明示期待値）。
      *  VM の join は vector_like コンテナのみセパレータを出力するため list では期待値に含めない。 */

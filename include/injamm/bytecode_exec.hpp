@@ -902,12 +902,14 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
               ++r_it;
             }
           } else {
-            using pair_t = std::remove_cvref_t<decltype(*field.begin())>;
-            std::vector<pair_t> temp(field.begin(), field.end());
+            /** move-only 要素をコピーしないため、pair ではなくイテレータを実体化する */
+            std::vector<decltype(field.begin())> temp;
+            for (auto cit = field.begin(); cit != field.end(); ++cit) temp.push_back(cit);
             for (std::uint32_t pos = w.hi; pos > w.lo && map_res && !ls.break_flag && emitted < count;) {
               --pos;
               if (w.has_stride && !kept(w, pos)) continue;
-              map_res = visit(temp[pos].first, temp[pos].second);
+              auto const& kv = *temp[pos];
+              map_res = visit(kv.first, kv.second);
             }
           }
         } else {
@@ -964,11 +966,13 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
               ++r_it;
             }
           } else {
-            std::vector<elem_t> temp(field.begin(), field.end());
+            /** move-only 要素をコピーしないため、要素ではなくイテレータを実体化する */
+            std::vector<decltype(field.begin())> temp;
+            for (auto cit = field.begin(); cit != field.end(); ++cit) temp.push_back(cit);
             for (std::uint32_t pos = w.hi; pos > w.lo && emitted < count;) {
               --pos;
               if (w.has_stride && !kept(w, pos)) continue;
-              auto const& elem = temp[pos];
+              auto const& elem = *temp[pos];
               ls.index = emitted;
               ls.continue_flag = false;
               ls.binding_name = ref.key;

@@ -1338,6 +1338,21 @@ class code_generator {
     emit_raw("    return (*it);");
     emit_raw("  }");
     emit_raw("}");
+    emit_raw("/**");
+    emit_raw(" * @brief コンテナの要素数を取得する");
+    emit_raw(" * @details size() を持たないコンテナ（std::forward_list 等）は");
+    emit_raw(" *          begin()/end() で事前走査して数える。");
+    emit_raw(" */");
+    emit_raw("template <class C>");
+    emit_raw("inline std::size_t cg_container_size(C const& c) {");
+    emit_raw("  if constexpr (requires { c.size(); }) {");
+    emit_raw("    return c.size();");
+    emit_raw("  } else {");
+    emit_raw("    std::size_t n = 0;");
+    emit_raw("    for (auto it = c.begin(); it != c.end(); ++it) ++n;");
+    emit_raw("    return n;");
+    emit_raw("  }");
+    emit_raw("}");
     emit_raw("} // namespace " + cgns_name());
     if (two_stage_keys_.empty() && loop_unknown_keys_.empty()) return;
     emit_raw("");
@@ -2084,7 +2099,7 @@ class code_generator {
     auto const container_loop = [&](std::string const& access) {
       emit(control_type + " " + local_slot + ";");
       if (block.indexed) {
-        emit("auto _size" + idx + " = " + access + ".size();");
+        emit("auto _size" + idx + " = " + cgns_name() + "::cg_container_size(" + access + ");");
         emit("if constexpr (requires { " + access + "[std::size_t{}]; }) {");
         ++indent_;
         emit("for (std::size_t _i" + idx + " = 0; _i" + idx + " < _size" + idx + "; ++_i" + idx + ") {");
@@ -2266,14 +2281,17 @@ class code_generator {
     };
     bool has_stride = false;
     std::string join_separator;
+    std::int32_t last_stride_take = 0;
+    std::int32_t last_stride_skip = 0;
     emit("{");
     ++indent_;
-    emit("auto _size" + idx + " = " + access + ".size();");
+    emit("auto _size" + idx + " = " + cgns_name() + "::cg_container_size(" + access + ");");
     emit("std::size_t _lo" + idx + " = 0, _hi" + idx + " = _size" + idx + ";");
     emit("bool _bwd" + idx + " = false;");
     for (std::uint8_t si = 0; si < ref.section_op_count; ++si) {
       auto const& sop = ref.section_ops[si];
-      auto const n = std::to_string(sop.arg);
+      /** VM fold_section_ops と同じく負引数は 0 にクランプする */
+      auto const n = std::to_string(sop.arg < 0 ? 0 : sop.arg);
       switch (sop.kind) {
         case injamm::detail::section_filter_op_kind::reverse:
           emit("_bwd" + idx + " = !_bwd" + idx + ";");
@@ -2299,8 +2317,9 @@ class code_generator {
                "u ? _hi" + idx + " - " + n + "u : _lo" + idx + ");");
           break;
         case injamm::detail::section_filter_op_kind::stride:
-          emit("const std::size_t _st_take" + idx + " = " + std::to_string(std::max(sop.arg, 0)) + "u;");
-          emit("const std::size_t _st_skip" + idx + " = " + std::to_string(std::max(sop.arg2, 0)) + "u;");
+          /** VM は最後の stride が有効なため、状態は 1 定義のみ（複数宣言でコンパイル不能を回避） */
+          last_stride_take = std::max(sop.arg, 0);
+          last_stride_skip = std::max(sop.arg2, 0);
           has_stride = true;
           break;
         case injamm::detail::section_filter_op_kind::join:
@@ -2331,7 +2350,7 @@ class code_generator {
     };
     if (!needs_window) {
       /** join のみ（またはフィルタなし）: begin()/end() を直接反復する（要素コピーなし） */
-      emit("const auto _count" + idx + " = " + access + ".size();");
+      emit("const auto _count" + idx + " = " + cgns_name() + "::cg_container_size(" + access + ");");
       emit("std::size_t _i" + idx + " = 0;");
       emit("for (auto _it" + idx + " = " + access + ".begin(); _it" + idx + " != " + access + ".end(); ++_it" + idx + ", ++_i" + idx + ") {");
       ++indent_;
@@ -2354,6 +2373,9 @@ class code_generator {
       emit("}");
     } else {
       if (has_stride) {
+        /** VM と同じく最後の stride が有効。単一定義で出力する */
+        emit("const std::size_t _st_take" + idx + " = " + std::to_string(last_stride_take) + "u;");
+        emit("const std::size_t _st_skip" + idx + " = " + std::to_string(last_stride_skip) + "u;");
         emit("const auto _block" + idx + " = _st_take" + idx + " + _st_skip" + idx + ";");
         emit("const auto _count" + idx + " = _st_take" + idx + " == 0 ? std::size_t(0) : "
              "((_hi" + idx + " - _lo" + idx + ") / _block" + idx + " * _st_take" + idx +
@@ -2407,7 +2429,7 @@ class code_generator {
       emit("} else {");
       ++indent_;
       emit("std::vector<decltype(" + access + ".begin())> _temp" + idx + ";");
-      emit("_temp" + idx + ".reserve(" + access + ".size());");
+      emit("_temp" + idx + ".reserve(" + cgns_name() + "::cg_container_size(" + access + "));");
       emit("for (auto _cit" + idx + " = " + access + ".begin(); _cit" + idx + " != " + access + ".end(); ++_cit" + idx + ") _temp" + idx + ".push_back(_cit" + idx + ");");
       emit("auto _elem" + idx + " = [&](std::size_t _pos) -> decltype(auto) { return (" +
            cgns_name() + "::cg_elem_of(" + access + ", _temp" + idx + "[_pos])); };");
@@ -3072,10 +3094,21 @@ public:
         if (!ref.key.empty() && ref.key[0] == '@') {
           return "{{" + ref.key + "}} (@ 変数は codegen 未対応)";
         }
-        /** {{loop.parent.key}}: map 反復キーがループ文脈に存在しないため codegen 未対応
-         *  （VM は親ループ状態の key を出力する）。無条件の空文字出力を避けるため明示的に拒否する。 */
-        if (injamm::detail::classify_special_var(ref.key) == injamm::detail::special_var_kind::lp_key) {
+        /** {{loop.key}} / {{loop.parent.key}}: map 反復キーがループ文脈に存在しないため
+         *  codegen 未対応。emit 以外（if / 比較など）でも VM と結果が一致しないため
+         *  全命令種別で拒否する。 */
+        auto const key_special = injamm::detail::classify_special_var(ref.key);
+        if (key_special == injamm::detail::special_var_kind::loop_key ||
+            key_special == injamm::detail::special_var_kind::lp_key) {
           return "{{" + ref.key + "}} (map iteration key)";
+        }
+        /** 比較の右辺が変数で loop キー参照の場合も拒否する */
+        if (ref.compare_rhs_kind == static_cast<std::uint8_t>(injamm::detail::compare_operand_kind::variable)) {
+          auto const rhs_special = injamm::detail::classify_special_var(ref.compare_rhs_text);
+          if (rhs_special == injamm::detail::special_var_kind::loop_key ||
+              rhs_special == injamm::detail::special_var_kind::lp_key) {
+            return "{{" + ref.compare_rhs_text + "}} (map iteration key)";
+          }
         }
       }
       for (auto const& pe : b.partial_entries) {

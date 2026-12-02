@@ -491,6 +491,14 @@ int main(int argc, char** argv) {
     cli,
     "{{#config}}{{loop.key}}{{/config}}",
     "loop.key (map iteration key)");
+  failures += run_reject_case(
+    cli,
+    "{{#m}}{{#if loop.key}}K{{else}}N{{/if}}{{/m}}",
+    "if loop.key (map iteration key)");
+  failures += run_reject_case(
+    cli,
+    "{{#if name == loop.key}}K{{else}}N{{/if}}",
+    "compare rhs loop.key (map iteration key)");
   failures += run_forbidden_case(
     cli,
     "{{#items}}{{{loop.index}}}{{/items}}",
