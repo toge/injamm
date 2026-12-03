@@ -5,6 +5,7 @@
 #include <charconv>
 #include <cmath>
 #include <injamm/bytecode_fwd.hpp>
+#include <injamm/enum_io.hpp>
 #include <injamm/glz_dispatch.hpp>
 #include <limits>
 #include <optional>
@@ -63,6 +64,25 @@ inline void filter_title(std::string& s) {
       new_word = false;
     }
   }
+}
+
+/** @brief RFC 3986 の unreserved 以外を %XX 大文字16進へ（VM filters.hpp と同一規則） */
+inline void filter_urlencode(std::string& s) {
+  std::string result;
+  result.reserve(s.size() + s.size() / 4);
+  constexpr char hex[] = "0123456789ABCDEF";
+  for (char c : s) {
+    auto const uc = static_cast<unsigned char>(c);
+    if ((uc >= 'A' && uc <= 'Z') || (uc >= 'a' && uc <= 'z') || (uc >= '0' && uc <= '9') ||
+        uc == '-' || uc == '_' || uc == '.' || uc == '~') {
+      result.push_back(c);
+    } else {
+      result.push_back('%');
+      result.push_back(hex[uc >> 4]);
+      result.push_back(hex[uc & 0x0F]);
+    }
+  }
+  s = std::move(result);
 }
 
 inline void filter_left(std::string& s, int n) {
@@ -146,7 +166,7 @@ inline void filter_pluralize(std::string& s, std::string_view sg, std::string_vi
   }
 }
 
-inline void filter_format(std::string& s) {
+inline void filter_format([[maybe_unused]] std::string& s) {
   // formatは整形済み文字列をそのまま返す（runtimeではstd::vformat等を使用）
 }
 
@@ -651,6 +671,19 @@ constexpr bool compareArithmeticVariable(bc_opcode op, L lhs, R const& rhs) noex
     } else {
       return compare_values(op, static_cast<long long>(lhs), rhs_value);
     }
+  } else if constexpr (string_value_v<rhs_type>) {
+    /** VM handle_emit_if_cmp と同一規則: 数値文字列 RHS は数値比較する */
+    auto const  sv     = string_view_of(rhs);
+    auto        parsed = 0LL;
+    auto const  result = std::from_chars(sv.data(), sv.data() + sv.size(), parsed);
+    if (result.ec == std::errc{} && result.ptr == sv.data() + sv.size()) {
+      if constexpr (std::floating_point<L>) {
+        return compare_values(op, static_cast<double>(lhs), static_cast<double>(parsed));
+      } else {
+        return compare_values(op, static_cast<long long>(lhs), parsed);
+      }
+    }
+    return op == bc_opcode::emit_if_ne;
   } else {
     return false;
   }
@@ -679,6 +712,13 @@ constexpr bool compareEnumVariable(bc_opcode op, L lhs, R const& rhs) noexcept {
     return compare_values(op, lhs_value, 0LL);
   } else if constexpr (std::is_arithmetic_v<rhs_type>) {
     return compare_values(op, lhs_value, static_cast<long long>(rhs));
+  } else if constexpr (string_value_v<rhs_type>) {
+    /** VM handle_emit_if_cmp と同一規則: 文字列 RHS は列挙子名として解決する */
+    auto const sv = string_view_of(rhs);
+    if (auto ev = injamm::detail::enum_name_to_int<lhs_type>(sv)) {
+      return compare_values(op, lhs_value, *ev);
+    }
+    return op == bc_opcode::emit_if_ne;
   } else {
     return false;
   }
@@ -853,8 +893,14 @@ constexpr std::size_t value_size(V const& v) {
   } else if constexpr (injamm::detail::ct_glz_reflectable<V>) {
     (void)v;
     return 0;
-  } else {
+  } else if constexpr (requires { v.size(); }) {
     return v.size();
+  } else {
+    /** size() を持たない iterable（std::forward_list 等）は begin()/end() で走査して数える
+     *  （VM handle_emit_var_size の forward_iterable フォールバックと同一規則） */
+    std::size_t n = 0;
+    for (auto it = v.begin(), end = v.end(); it != end; ++it) ++n;
+    return n;
   }
 }
 
@@ -1149,6 +1195,70 @@ inline void filter_repeat(std::string& s, int n) {
     for (int i = 1; i < n; ++i)
       s += saved;
   }
+}
+
+/** @brief セクションフィルタ ops の実行時表現（{{#key | op1 | op2}} の各 op） */
+struct cg_section_op {
+  std::uint8_t kind; /**< injamm::detail::section_filter_op_kind の生値 */
+  int arg;
+  int arg2;
+};
+
+/** @brief ops を左から右に畳み込んだとき元シーケンスの abs_idx が最終的に残るか判定する
+ *  @details VM (bytecode_exec.hpp) kept と同一規則。各 op は「現在シーケンス内の位置 i と
+ *           長さ len」を変換するため、stride(1,1)|skip(1) は stride 結果の先頭 1 を捨てる。 */
+inline bool cg_kept(cg_section_op const* ops, std::size_t n, std::size_t abs_idx, std::size_t sz) noexcept {
+  std::size_t i   = abs_idx;
+  std::size_t len = sz;
+  for (std::size_t k = 0; k < n; ++k) {
+    auto nk = ops[k].arg < 0 ? std::size_t{0} : static_cast<std::size_t>(ops[k].arg);
+    switch (static_cast<injamm::detail::section_filter_op_kind>(ops[k].kind)) {
+      case injamm::detail::section_filter_op_kind::reverse:
+        i = len - 1u - i;
+        break;
+      case injamm::detail::section_filter_op_kind::take:
+        if (i >= nk) return false;
+        if (len > nk) len = nk;
+        break;
+      case injamm::detail::section_filter_op_kind::skip:
+        if (i < nk) return false;
+        i -= nk;
+        len = len > nk ? len - nk : 0u;
+        break;
+      case injamm::detail::section_filter_op_kind::take_last:
+        if (i + nk < len) return false;
+        i -= len > nk ? len - nk : 0u;
+        len = len > nk ? nk : len;
+        break;
+      case injamm::detail::section_filter_op_kind::skip_last:
+        if (i + nk >= len) return false;
+        if (len > nk) len -= nk;
+        break;
+      case injamm::detail::section_filter_op_kind::stride: {
+        auto t     = ops[k].arg < 0 ? std::size_t{0} : static_cast<std::size_t>(ops[k].arg);
+        auto s     = ops[k].arg2 < 0 ? std::size_t{0} : static_cast<std::size_t>(ops[k].arg2);
+        auto block = t + s;
+        if (block == 0) return false;
+        if (i % block >= t) return false;
+        i   = (i / block) * t + i % block;
+        len = t == 0 ? 0u : (len / block) * t + (t < len % block ? t : len % block);
+        break;
+      }
+      case injamm::detail::section_filter_op_kind::join:
+        break;
+      default:
+        break;
+    }
+  }
+  return true;
+}
+
+/** @brief kept される要素数（VM kept_count と同一規則） */
+inline std::size_t cg_kept_count(cg_section_op const* ops, std::size_t n, std::size_t sz) noexcept {
+  std::size_t c = 0;
+  for (std::size_t i = 0; i < sz; ++i)
+    if (cg_kept(ops, n, i, sz)) ++c;
+  return c;
 }
 
 #endif // INJAMM_CODEGEN_HELPERS_HPP

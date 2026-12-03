@@ -466,9 +466,9 @@ constexpr std::size_t constexpr_find_section_open(std::string_view haystack, std
 /** @brief セクションフィルタオペコード（{{#key | reverse}} / {{#key | take(n)}} / {{#key | skip(n)}} / ...） */
 struct section_filter_op {
   section_filter_op_kind kind;
-  int arg = 0;  /**< take/skip/take_last/skip_last の引数、stride の取得数 */
-  int arg2 = 0; /**< stride のスキップ数 */
-  std::string_view str_arg1; /**< join の separator 文字列 */
+  int arg = 0;                /**< take/skip/take_last/skip_last の引数、stride の取得数 */
+  int arg2 = 0;               /**< stride のスキップ数 */
+  std::string_view str_arg1 = {}; /**< join の separator 文字列 */
 };
 
 /** @brief セクションフィルタ名を解析する */
@@ -599,16 +599,30 @@ struct pipe_parts {
  */
 [[nodiscard]] constexpr pipe_parts split_by_pipe(std::string_view input) noexcept {
   pipe_parts  result;
-  std::size_t pos = 0;
-  while (pos < input.size() && result.count < pipe_parts::max_parts) {
-    auto pipe = constexpr_find(input, '|', pos);
-    if (pipe == std::string_view::npos) {
-      result.data[result.count++] = trim_sv(input.substr(pos));
-      break;
+  std::size_t start = 0;
+  char        quote = 0; /**< 文字列引数内の '|' を区切りとして扱わないための引用符状態 */
+  for (std::size_t pos = 0; pos < input.size() && result.count < pipe_parts::max_parts; ++pos) {
+    char const c = input[pos];
+    if (quote != 0) {
+      /** エスケープされた引用符は文字列を閉じない */
+      if (c == '\\' && pos + 1 < input.size()) {
+        ++pos;
+      } else if (c == quote) {
+        quote = 0;
+      }
+      continue;
     }
-    result.data[result.count++] = trim_sv(input.substr(pos, pipe - pos));
-    pos                         = pipe + 1;
+    if (c == '"' || c == '\'') {
+      quote = c;
+      continue;
+    }
+    if (c == '|') {
+      result.data[result.count++] = trim_sv(input.substr(start, pos - start));
+      start                       = pos + 1;
+    }
   }
+  if (start < input.size() && result.count < pipe_parts::max_parts)
+    result.data[result.count++] = trim_sv(input.substr(start));
   return result;
 }
 

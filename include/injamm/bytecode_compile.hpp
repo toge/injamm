@@ -401,7 +401,11 @@ class bc_compiler {
       }
       return;
     }
-    if (classify_special_var(key) != special_var_kind::none) {
+    auto const special = classify_special_var(key);
+    /** 未知の loop.* / loop.parent.* は実在フィールドとして value → 束縛 → root の順で解決する
+     *  （handle_emit_var / eval_var_truthy と同一規則）。既知メタデータは実行時解決に任せる。 */
+    if (special != special_var_kind::none && special != special_var_kind::loop_unknown &&
+        special != special_var_kind::lp_unknown) {
       return;
     }
     std::vector<std::uint32_t> out;
@@ -658,7 +662,7 @@ class bc_compiler {
    * @param key 変数名（末尾の .size は除去済み）
    * @param raw 生出力フラグ
    */
-  void emit_var_size(std::string_view key, bool raw) {
+  void emit_var_size(std::string_view key, [[maybe_unused]] bool raw) {
     auto idx = bc_.add_var_ref(key);
     resolve_ref_indices(idx, key);
     bc_.add_instruction(bc_opcode::emit_var_size, idx);
@@ -1103,102 +1107,31 @@ class bc_compiler {
   /**
    * @brief ループ状態を用いた反転セクション（{{^loop.is_first}}）をコンパイルする
    * @param key loop.index / loop.is_first / loop.is_last のいずれか
-   * @details ループ状態の値を用いて真偽判定を行う反転セクションをコンパイルする。
-   *          kind フィールドに index=0 / is_first=1 / is_last=2 をエンコードする。
+   * @details ループ状態の真偽で本体を条件描画する反転セクションをコンパイルする。
+   *          全種別を {{#if !loop.X}} と同一の emit_if_not 命令列へ脱糖する
+   *          （eval_var_truthy が special キーを解決するため {{else}} も既存 if 機構で扱える）。
    */
   void compile_at_inverted(std::string_view key, std::size_t tag_start) {
-    if (nesting_depth_ >= max_nesting_depth) { bc_.error = error_ctx{pos_, error_code::syntax_error, "nesting too deep"}; return; }
-    ++nesting_depth_;
-    struct depth_guard2 { int* p; ~depth_guard2() { --*p; } } guard2{&nesting_depth_};
-    auto k = parse_loop_kind(key);
-    if (!k) return;
-    if (*k == at_var_kind::even || *k == at_var_kind::odd) {
-      /** {{^loop.is_even}} / {{^loop.is_odd}}: emit_if_not（eval_var_truthy 経由）への脱糖。
-       *  do_inverted は special キーを解決できないため emit_at_inverted を使わない。 */
-      auto idx = bc_.add_var_ref(key);
-      resolve_ref_indices(idx, key);
-      bc_.add_instruction(bc_opcode::emit_if_not, 0, idx);
-      auto if_idx = static_cast<std::uint32_t>(bc_.current_offset() - 1);
-
-      bool found_close = compile_body(key);
-      if (bc_.error.ec == error_code::none && !found_close) {
-        bc_.error = error_ctx{tag_start, error_code::unexpected_end, key};
-        return;
-      }
-      if (trim_blocks_ && pos_ < tmpl_.size()) { if (tmpl_[pos_] == '\n') ++pos_; else if (tmpl_[pos_] == '\r') { if (pos_ + 1 < tmpl_.size() && tmpl_[pos_ + 1] == '\n') pos_ += 2; else ++pos_; } }
-
-      auto endif_addr = static_cast<std::uint32_t>(bc_.current_offset());
-      bc_.add_instruction(bc_opcode::emit_endif);
-      bc_.patch_jump(if_idx, endif_addr + 1);
-      return;
-    }
-    /** @brief ループ状態の種類を数値でエンコード（0=index, 1=first, 2=last, 3=index1, 4=size） */
-    std::uint32_t kind;
-    switch (*k) {
-      case at_var_kind::index: kind = 0; break;
-      case at_var_kind::first: kind = 1; break;
-      case at_var_kind::last: kind = 2; break;
-      case at_var_kind::index1: kind = 3; break;
-      case at_var_kind::size: kind = 4; break;
-      default: return;
-    }
-
-    bc_.add_instruction(bc_opcode::emit_at_inverted, 0, kind);
-    auto instr_idx = bc_.current_offset() - 1;
-
-    /** loop.* 逆セクションは {{else}} 非対応（VM/NTTP/AOT で構文エラーとして一貫）。 */
-    bool found_close = compile_body(key);
-    if (bc_.error.ec == error_code::none && !found_close) {
-      bc_.error = error_ctx{tag_start, error_code::unexpected_end, key};
-      return;
-    }
-    if (trim_blocks_ && pos_ < tmpl_.size()) { if (tmpl_[pos_] == '\n') ++pos_; else if (tmpl_[pos_] == '\r') { if (pos_ + 1 < tmpl_.size() && tmpl_[pos_ + 1] == '\n') pos_ += 2; else ++pos_; } }
-
-    bc_.add_instruction(bc_opcode::emit_end);
-    bc_.patch_jump(instr_idx, static_cast<std::uint32_t>(bc_.current_offset()));
+    if (!parse_loop_kind(key)) return;
+    std::string negated;
+    negated.reserve(key.size() + 1);
+    negated.push_back('!');
+    negated.append(key);
+    /** compile_if 内でネスト深度を管理する（二重カウントを避けるためここでは加算しない） */
+    compile_if(negated, tag_start, key);
   }
 
   /**
    * @brief ループ状態を用いたloopセクション（{{#loop.is_first}} 等）をコンパイルする
    * @param key loop.index / loop.is_first / loop.is_last のいずれか
    * @details ループ状態の値に応じて本体を条件描画するセクションをコンパイルする。
-   *          kind フィールドに index=0 / is_first=1 / is_last=2 をエンコードする。
+   *          全種別（loop.key を含む）を {{#if loop.X}} と同一の emit_if 命令列へ脱糖する
+   *          （eval_var_truthy が special キーを解決するため {{else}} も既存 if 機構で扱える）。
    */
   void compile_at_section(std::string_view key, std::size_t tag_start) {
-    if (nesting_depth_ >= max_nesting_depth) { bc_.error = error_ctx{pos_, error_code::syntax_error, "nesting too deep"}; return; }
-    ++nesting_depth_;
-    struct depth_guard { int* p; ~depth_guard() { --*p; } } guard{&nesting_depth_};
-    auto k = parse_loop_kind(key);
-    if (!k) return;
-    if (*k == at_var_kind::even || *k == at_var_kind::odd) {
-      /** {{#loop.is_even}} / {{#loop.is_odd}}: {{#if loop.is_even}} と同一の既存命令列へ脱糖
-       *  （eval_var_truthy が special_var_kind を判定するため emit_if がそのまま使える） */
-      compile_if(key, tag_start, key);
-      return;
-    }
-    std::uint32_t kind;
-    switch (*k) {
-      case at_var_kind::index: kind = 0; break;
-      case at_var_kind::first: kind = 1; break;
-      case at_var_kind::last: kind = 2; break;
-      case at_var_kind::index1: kind = 3; break;
-      case at_var_kind::size: kind = 4; break;
-      default: return;
-    }
-
-    bc_.add_instruction(bc_opcode::emit_at_section, 0, kind);
-    auto instr_idx = bc_.current_offset() - 1;
-
-    /** loop.* セクションは {{else}} 非対応（VM/NTTP/AOT で構文エラーとして一貫）。 */
-    bool found_close = compile_body(key);
-    if (bc_.error.ec == error_code::none && !found_close) {
-      bc_.error = error_ctx{tag_start, error_code::unexpected_end, key};
-      return;
-    }
-    if (trim_blocks_ && pos_ < tmpl_.size()) { if (tmpl_[pos_] == '\n') ++pos_; else if (tmpl_[pos_] == '\r') { if (pos_ + 1 < tmpl_.size() && tmpl_[pos_ + 1] == '\n') pos_ += 2; else ++pos_; } }
-
-    bc_.add_instruction(bc_opcode::emit_end);
-    bc_.patch_jump(instr_idx, static_cast<std::uint32_t>(bc_.current_offset()));
+    if (!parse_loop_kind(key)) return;
+    /** compile_if 内でネスト深度を管理する（二重カウントを避けるためここでは加算しない） */
+    compile_if(key, tag_start, key);
   }
 
   /**

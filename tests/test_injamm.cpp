@@ -7,6 +7,7 @@
 #include <chrono>
 #include <climits>
 #include <cstring>
+#include <forward_list>
 #include <glaze/glaze.hpp>
 #include <limits>
 #include <map>
@@ -3770,6 +3771,87 @@ TEST_CASE("loop_parent_index_in_nested_loop", "[injamm][loop]") {
   CHECK(*r == "(0/0=1)(0/1=2)(1/0=3)");
 }
 
+/** @brief 未知 loop.* メンバー（loop.foo）の実在フィールド解決テスト用データ */
+struct CmpLoopInfo {
+  std::string foo = "REAL";
+};
+
+template <>
+struct glz::meta<CmpLoopInfo> {
+  using T                     = CmpLoopInfo;
+  static constexpr auto value = glz::object("foo", &T::foo);
+};
+
+struct CmpLoopItem {
+  std::string name;
+  CmpLoopInfo loop{"REAL"};
+};
+
+template <>
+struct glz::meta<CmpLoopItem> {
+  using T                     = CmpLoopItem;
+  static constexpr auto value = glz::object("name", &T::name, "loop", &T::loop);
+};
+
+struct CmpLoopData {
+  std::vector<CmpLoopItem> items{{"a"}, {"b"}};
+};
+
+template <>
+struct glz::meta<CmpLoopData> {
+  using T                     = CmpLoopData;
+  static constexpr auto value = glz::object("items", &T::items);
+};
+
+TEST_CASE("compare_loop_parent_index_with_literal", "[injamm][loop][compare]") {
+  /** loop.parent.index == 0 は親ループの index メタ値と比較される */
+  BcNestedLoopData data{.groups = {{.items = {1, 2}}, {.items = {3}}}};
+  auto bc = injamm::engine<BcNestedLoopData>("{{#groups}}{{#items}}{{#if loop.parent.index == 0}}P{{else}}N{{/if}}{{/items}}{{/groups}}");
+  auto r = bc.render(data);
+  REQUIRE(r.has_value());
+  CHECK(*r == "PPN");
+}
+
+TEST_CASE("compare_loop_index_self_is_always_true", "[injamm][loop][compare]") {
+  /** loop.index == loop.index は恒真（両辺とも現在ループの index） */
+  auto bc = injamm::engine<CmpLoopData>("{{#items}}{{#if loop.index == loop.index}}Y{{else}}N{{/if}}{{/items}}");
+  CmpLoopData d;
+  auto r = bc.render(d);
+  REQUIRE(r.has_value());
+  CHECK(*r == "YY");
+}
+
+/** @brief 変数 RHS（要素 score と root target）の比較テスト用データ */
+struct CmpScoreItem {
+  int score = 0;
+};
+
+template <>
+struct glz::meta<CmpScoreItem> {
+  using T                     = CmpScoreItem;
+  static constexpr auto value = glz::object("score", &T::score);
+};
+
+struct CmpScoreData {
+  std::vector<CmpScoreItem> items{{10}, {20}, {30}};
+  int                       target = 20;
+};
+
+template <>
+struct glz::meta<CmpScoreData> {
+  using T                     = CmpScoreData;
+  static constexpr auto value = glz::object("items", &T::items, "target", &T::target);
+};
+
+TEST_CASE("compare_non_root_variable_rhs", "[injamm][compare]") {
+  /** 変数 RHS は value → root の順で実行時解決される（要素 score と root target の比較） */
+  auto bc = injamm::engine<CmpScoreData>("{{#items}}{{#if score == target}}Y{{else}}N{{/if}}{{/items}}");
+  CmpScoreData d;
+  auto r = bc.render(d);
+  REQUIRE(r.has_value());
+  CHECK(*r == "NYN");
+}
+
 TEST_CASE("loop_parent_is_last_in_nested_if", "[injamm][loop]") {
   BcNestedLoopData data{.groups = {{.items = {1}}, {.items = {2}}}};
   auto             bc = injamm::engine<BcNestedLoopData>("{{#groups}}{{#items}}{{#if loop.parent.is_last}}L{{else}}N{{/if}}{{/items}}{{/groups}}");
@@ -5228,6 +5310,74 @@ TEST_CASE("bytecode load: literal_total_size mismatch", "[bytecode_io][error]") 
   }
 }
 
+/** @brief 文字列フィルタ1件（リテラルインデックス指定）を含む手組み v6 バイトコード */
+static std::string make_filter_litidx_fixture(std::uint64_t idx1, std::uint64_t idx2) {
+  std::stringstream ss;
+  constexpr char magic[] = {'I', 'J', 'B', 'C'};
+  ss.write(magic, 4);
+  injamm::detail::write_u32_le(ss, 6);
+  ss.put(0);                                        // is_simple
+  injamm::detail::write_u64_le(ss, 0);              // literal_total_size
+  injamm::detail::write_u64_le(ss, 1);              // instruction count
+  ss.put(static_cast<char>(injamm::detail::bc_opcode::emit_var));
+  injamm::detail::write_u32_le(ss, 0);
+  injamm::detail::write_u32_le(ss, 0);
+  injamm::detail::write_u32_le(ss, 0);
+  injamm::detail::write_u64_le(ss, 0);              // literal count
+  injamm::detail::write_u64_le(ss, 1);              // var_ref count
+  injamm::detail::write_string(ss, "app_name");
+  ss.put(0);                                        // has_dot
+  ss.put(0);                                        // is_loop_parent
+  ss.put(0);                                        // compare_rhs_kind
+  injamm::detail::write_string(ss, "");             // compare_rhs_text
+  ss.put(0);                                        // compare_rhs_has_dot
+  ss.put(0);                                        // filter_flags
+  ss.put(0);                                        // section_op_count
+  injamm::detail::write_u64_le(ss, 1);              // string filter count
+  ss.put(0);                                        // string_filter::upper
+  injamm::detail::write_i32_le(ss, 0);
+  injamm::detail::write_i32_le(ss, 0);
+  injamm::detail::write_u64_le(ss, idx1);
+  injamm::detail::write_u64_le(ss, idx2);
+  injamm::detail::write_u64_le(ss, 0);              // int filter count
+  injamm::detail::write_u64_le(ss, 0);              // float filter count
+  ss.put(0);                                        // root_fallback
+  injamm::detail::write_u64_le(ss, 0);              // partial count
+  return ss.str();
+}
+
+/** @brief 範囲外のリテラルインデックス（UINT64_MAX センチネル以外）を拒否する。
+ *  旧実装は黙って空文字列にしていたため、改竄された .bc が誤動作できた。 */
+TEST_CASE("bytecode load: out-of-range filter literal index", "[bytecode_io][error]") {
+  auto bad = make_filter_litidx_fixture(3, UINT64_MAX);
+  auto bad2 = make_filter_litidx_fixture(UINT64_MAX, 3);
+
+  SECTION("stream") {
+    for (auto const* data : {&bad, &bad2}) {
+      std::stringstream in(*data);
+      auto result = injamm::load_bytecode<BcRootData>(in);
+      REQUIRE_FALSE(result.has_value());
+      REQUIRE(result.error().ec == injamm::error_code::syntax_error);
+    }
+  }
+  SECTION("span") {
+    for (auto const* data : {&bad, &bad2}) {
+      auto bytes = std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(data->data()), data->size());
+      auto result = injamm::load_bytecode<BcRootData>(bytes);
+      REQUIRE_FALSE(result.has_value());
+      REQUIRE(result.error().ec == injamm::error_code::syntax_error);
+    }
+  }
+}
+
+/** @brief UINT64_MAX は「文字列なし」の正規値として受理される（join("") 等が壊れないこと） */
+TEST_CASE("bytecode load: UINT64_MAX literal sentinel accepted", "[bytecode_io]") {
+  auto data = make_filter_litidx_fixture(UINT64_MAX, UINT64_MAX);
+  std::stringstream in(data);
+  auto result = injamm::load_bytecode<BcRootData>(in);
+  REQUIRE(result.has_value());
+}
+
 TEST_CASE("partial_nested_engine_render_named", "[injamm][partial][engine]") {
   BcPartialUser user{"Bob", 25};
   // {{#partialdef row}} が {{#partialdef table}} の内側で定義されている。
@@ -6164,6 +6314,349 @@ struct MoveOnlyMapData {
 struct MoveOnlySetData {
   std::unordered_set<MoveOnlyValue> s;
 };
+
+// ---- loop.* セクション: else 対応 / loop.key / loop.parent.* メタデータ（VM 経路） ----
+
+struct AtSectionElseData {
+  std::vector<std::string> items{"a", "b", "c"};
+};
+template <> struct glz::meta<AtSectionElseData> {
+  static constexpr auto value = glz::object("items", &AtSectionElseData::items);
+};
+
+struct AtSectionElseMapData {
+  std::map<std::string, std::string> config{{"host", "localhost"}, {"port", "8080"}};
+};
+template <> struct glz::meta<AtSectionElseMapData> {
+  static constexpr auto value = glz::object("config", &AtSectionElseMapData::config);
+};
+
+TEST_CASE("at_section supports else", "[injamm][loop]") {
+  AtSectionElseData d;
+  auto out = injamm::engine<AtSectionElseData>("{{#items}}{{#loop.is_first}}F{{else}}N{{/loop.is_first}}{{/items}}").render(d);
+  REQUIRE(out.has_value());
+  CHECK(*out == "FNN");
+
+  auto out2 = injamm::engine<AtSectionElseData>("{{#items}}{{^loop.is_first}}N{{else}}F{{/loop.is_first}}{{/items}}").render(d);
+  REQUIRE(out2.has_value());
+  CHECK(*out2 == "FNN");
+}
+
+TEST_CASE("at_key_section supports else", "[injamm][loop]") {
+  AtSectionElseMapData m;
+  auto out = injamm::engine<AtSectionElseMapData>("{{#config}}{{#loop.key}}K{{else}}E{{/loop.key}}{{/config}}").render(m);
+  REQUIRE(out.has_value());
+  CHECK(*out == "KK");
+
+  AtSectionElseData v;
+  auto out2 = injamm::engine<AtSectionElseData>("{{#items}}{{#loop.key}}K{{else}}E{{/loop.key}}{{/items}}").render(v);
+  REQUIRE(out2.has_value());
+  CHECK(*out2 == "EEE");
+}
+
+struct AtParentMetaItem {
+  std::string name;
+};
+template <> struct glz::meta<AtParentMetaItem> {
+  static constexpr auto value = glz::object("name", &AtParentMetaItem::name);
+};
+struct AtParentMetaGroup {
+  std::vector<AtParentMetaItem> elems{{"x"}, {"y"}};
+};
+template <> struct glz::meta<AtParentMetaGroup> {
+  static constexpr auto value = glz::object("elems", &AtParentMetaGroup::elems);
+};
+struct AtParentMetaData {
+  std::vector<AtParentMetaGroup> tags{
+      AtParentMetaGroup{},
+      AtParentMetaGroup{std::vector<AtParentMetaItem>{AtParentMetaItem{"z"}}},
+  };
+};
+template <> struct glz::meta<AtParentMetaData> {
+  static constexpr auto value = glz::object("tags", &AtParentMetaData::tags);
+};
+
+TEST_CASE("loop.parent metadata section", "[injamm][loop]") {
+  AtParentMetaData d;
+  auto out = injamm::engine<AtParentMetaData>(
+                 "{{#tags}}{{#elems}}{{#loop.parent.is_first}}P{{else}}E{{/loop.parent.is_first}}{{name}}{{/elems}}{{/tags}}")
+                 .render(d);
+  REQUIRE(out.has_value());
+  CHECK(*out == "PxPyEz");
+
+  auto out2 = injamm::engine<AtParentMetaData>(
+                  "{{#tags}}{{#elems}}{{^loop.parent.is_first}}N{{/loop.parent.is_first}}{{name}}{{/elems}}{{/tags}}")
+                  .render(d);
+  REQUIRE(out2.has_value());
+  CHECK(*out2 == "xyNz");
+}
+
+// ---- join + continue: 区切り文字は末尾要素でも二重にならない ----
+
+TEST_CASE("section join with continue", "[section][filter]") {
+  JoinBreakData d;
+  /** 末尾要素が continue しても trailing delimiter は出力されない */
+  auto out = injamm::engine<JoinBreakData>(
+                 R"({{#items | join(", ")}}{{#if loop.is_last}}{{#continue}}{{/if}}{{this}}{{/items}}Z)")
+                 .render(d);
+  REQUIRE(out);
+  CHECK(*out == "a, bZ");
+
+  /** 中間要素の continue でも同様 */
+  auto out2 = injamm::engine<JoinBreakData>(
+                  R"({{#items | join(", ")}}{{#if loop.index == 1}}{{#continue}}{{/if}}{{this}}{{/items}})")
+                  .render(d);
+  REQUIRE(out2);
+  CHECK(*out2 == "a, c");
+}
+
+TEST_CASE("section join empty separator", "[section][filter]") {
+  /** join("") は空区切りでも有効な join（要素連結。区切りなしと区別しない） */
+  auto out = injamm::engine<JoinBreakData>(R"({{#items | join("")}}{{this}}{{/items}})").render(JoinBreakData{});
+  REQUIRE(out);
+  CHECK(*out == "abc");
+
+  auto out2 = injamm::engine<JoinBreakData>(R"({{#items | join("")}}{{this}}{{/items}}Z)").render(JoinBreakData{});
+  REQUIRE(out2);
+  CHECK(*out2 == "abcZ");
+}
+
+TEST_CASE("section stride skip pipeline composes left to right", "[section][filter]") {
+  /** フィルタは左から右に畳み込まれる: stride(1,1) → [1,3,5] → skip(1) → [3,5] */
+  auto out = injamm::engine<SectionFilterData5>("{{#items | stride(1,1) | skip(1)}}{{this}}{{/items}}").render(SectionFilterData5{});
+  REQUIRE(out);
+  CHECK(*out == "35");
+
+  auto out2 = injamm::engine<SectionFilterData5>("{{#items | reverse | stride(1,1) | skip(1)}}{{this}}{{/items}}").render(SectionFilterData5{});
+  REQUIRE(out2);
+  /** reverse → [5,4,3,2,1] → stride(1,1) → [5,3,1] → skip(1) → [3,1] */
+  CHECK(*out2 == "31");
+}
+
+/** @brief join 区切りに '|' を含むケース（引用符内のパイプはフィルタ区切りにしない） */
+TEST_CASE("section join pipe separator", "[section][filter]") {
+  SectionFilterData5 d;
+  auto out = injamm::engine<SectionFilterData5>(R"({{#items | join("|")}}{{this}}{{/items}})").render(d);
+  REQUIRE(out);
+  CHECK(*out == "1|2|3|4|5");
+}
+
+/** @brief 出力後に continue した要素は出力も区切りも破棄される */
+TEST_CASE("section join continue after output", "[section][filter]") {
+  SectionFilterData5 d;
+  auto out = injamm::engine<SectionFilterData5>(
+                 R"({{#items | join(", ")}}<{{this}}>{{#if loop.index == 1}}{{#continue}}{{/if}}{{/items}})")
+                 .render(d);
+  REQUIRE(out);
+  CHECK(*out == "<1>, <3>, <4>, <5>");
+}
+
+/** @brief map セクションの join + 中間 continue（continue フラグの持ち越しで区切りが消えないこと） */
+struct JoinMapData {
+  std::map<std::string, int> m{{"a", 1}, {"b", 2}, {"c", 3}};
+};
+template <> struct glz::meta<JoinMapData> {
+  static constexpr auto value = glz::object("m", &JoinMapData::m);
+};
+
+TEST_CASE("section join on map with continue", "[section][filter]") {
+  JoinMapData d;
+  auto out = injamm::engine<JoinMapData>(
+                 R"({{#m | join(", ")}}{{#if loop.index == 1}}{{#continue}}{{/if}}{{this}}{{/m}})")
+                 .render(d);
+  REQUIRE(out);
+  CHECK(*out == "1, 3");
+}
+
+/** @brief 束縛キー比較（{{#if n == items.n}}）が二重除去でクラッシュしない */
+struct BindCmpItem {
+  int n{0};
+};
+template <> struct glz::meta<BindCmpItem> {
+  static constexpr auto value = glz::object("n", &BindCmpItem::n);
+};
+struct BindCmpData {
+  std::vector<BindCmpItem> items{{1}, {2}};
+  int                      n{2};
+};
+template <> struct glz::meta<BindCmpData> {
+  static constexpr auto value = glz::object("items", &BindCmpData::items, "n", &BindCmpData::n);
+};
+
+TEST_CASE("compare binding key rhs does not double strip", "[injamm][compare]") {
+  /** items.n はループ束縛（現在要素）の n に解決される。旧実装は key を二重に
+   *  除去して範囲外参照（SIGSEGV）していた */
+  BindCmpData d;
+  auto r = injamm::engine<BindCmpData>("{{#items}}{{#if n == items.n}}Y{{else}}N{{/if}}{{/items}}").render(d);
+  REQUIRE(r.has_value());
+  CHECK(*r == "YY");
+}
+
+/** @brief 数値 LHS と数値文字列変数 RHS の比較 */
+struct CmpIntStrVarData {
+  int         target{20};
+  std::string numstr{"20"};
+  std::string word{"abc"};
+};
+template <> struct glz::meta<CmpIntStrVarData> {
+  static constexpr auto value =
+    glz::object("target", &CmpIntStrVarData::target, "numstr", &CmpIntStrVarData::numstr, "word", &CmpIntStrVarData::word);
+};
+
+TEST_CASE("compare numeric lhs with numeric string variable", "[injamm][compare]") {
+  CmpIntStrVarData d;
+  auto r = injamm::engine<CmpIntStrVarData>("{{#if target == numstr}}Y{{else}}N{{/if}}").render(d);
+  REQUIRE(r.has_value());
+  CHECK(*r == "Y");
+
+  /** 非数値文字列との等値比較は常に偽、不等値比較は真 */
+  auto r2 = injamm::engine<CmpIntStrVarData>("{{#if target == word}}Y{{else}}N{{/if}}").render(d);
+  REQUIRE(r2.has_value());
+  CHECK(*r2 == "N");
+
+  auto r3 = injamm::engine<CmpIntStrVarData>("{{#if target != word}}Y{{else}}N{{/if}}").render(d);
+  REQUIRE(r3.has_value());
+  CHECK(*r3 == "Y");
+}
+
+/** @brief 要素型 enum と列挙子名文字列リテラルの比較 */
+enum class BindColor { red = 0, green = 1, blue = 2 };
+struct BindEnumItem {
+  BindColor color{BindColor::red};
+};
+template <> struct glz::meta<BindEnumItem> {
+  static constexpr auto value = glz::object("color", &BindEnumItem::color);
+};
+struct BindEnumData {
+  std::vector<BindEnumItem> items{{BindColor::red}, {BindColor::green}, {BindColor::blue}};
+};
+template <> struct glz::meta<BindEnumData> {
+  static constexpr auto value = glz::object("items", &BindEnumData::items);
+};
+
+TEST_CASE("compare element enum with enumerator name literal", "[injamm][compare]") {
+  BindEnumData d;
+  auto r = injamm::engine<BindEnumData>("{{#items}}{{#if color == \"green\"}}G{{else}}-{{/if}}{{/items}}").render(d);
+  REQUIRE(r.has_value());
+  CHECK(*r == "-G-");
+
+  auto r2 = injamm::engine<BindEnumData>("{{#items}}{{#if color == \"blue\"}}B{{else}}-{{/if}}{{/items}}").render(d);
+  REQUIRE(r2.has_value());
+  CHECK(*r2 == "--B");
+}
+
+/** @brief ドット付き base / フィルタ付きの .size 参照 */
+struct DotSizeInfo {
+  std::vector<std::string> tags{"a", "b"};
+};
+template <> struct glz::meta<DotSizeInfo> {
+  static constexpr auto value = glz::object("tags", &DotSizeInfo::tags);
+};
+struct DotSizeItem {
+  DotSizeInfo info{};
+};
+template <> struct glz::meta<DotSizeItem> {
+  static constexpr auto value = glz::object("info", &DotSizeItem::info);
+};
+struct DotSizeData {
+  std::vector<DotSizeItem> items{{}, {}};
+  DotSizeInfo              info{};
+};
+template <> struct glz::meta<DotSizeData> {
+  static constexpr auto value = glz::object("items", &DotSizeData::items, "info", &DotSizeData::info);
+};
+
+TEST_CASE("dotted and filtered size", "[injamm][size]") {
+  DotSizeData d;
+  /** ドット付き base の .size（ループ内）は値 → ルートの順で解決される */
+  auto r = injamm::engine<DotSizeData>("{{#items}}[{{info.tags.size}}]{{/items}}").render(d);
+  REQUIRE(r.has_value());
+  CHECK(*r == "[2][2]");
+
+  /** フィルタ付き .size はサイズを値としてフィルタに渡す */
+  auto r2 = injamm::engine<DotSizeData>("{{items.size | add(10)}}").render(d);
+  REQUIRE(r2.has_value());
+  CHECK(*r2 == "12");
+
+  auto r3 = injamm::engine<DotSizeData>("{{info.tags.size | add(10)}}").render(d);
+  REQUIRE(r3.has_value());
+  CHECK(*r3 == "12");
+}
+
+/** @brief ルート型にのみ実在する loop.foo の emit / if フォールバック */
+struct RootOnlyLoopHolder {
+  std::string foo{"ROOT"};
+};
+template <> struct glz::meta<RootOnlyLoopHolder> {
+  static constexpr auto value = glz::object("foo", &RootOnlyLoopHolder::foo);
+};
+struct RootOnlyLoopData {
+  std::vector<std::string> items{"a", "b"};
+  RootOnlyLoopHolder       loop{};
+};
+template <> struct glz::meta<RootOnlyLoopData> {
+  static constexpr auto value = glz::object("items", &RootOnlyLoopData::items, "loop", &RootOnlyLoopData::loop);
+};
+
+TEST_CASE("unknown loop member falls back to root field", "[injamm][loop]") {
+  /** 要素に loop フィールドが無くても、ルート型に loop.foo があれば解決される */
+  RootOnlyLoopData d;
+  auto r = injamm::engine<RootOnlyLoopData>("{{#items}}[{{loop.foo}}]{{/items}}").render(d);
+  REQUIRE(r.has_value());
+  CHECK(*r == "[ROOT][ROOT]");
+
+  auto r2 = injamm::engine<RootOnlyLoopData>("{{#items}}{{#if loop.foo}}Y{{else}}N{{/if}}{{/items}}").render(d);
+  REQUIRE(r2.has_value());
+  CHECK(*r2 == "YY");
+}
+
+TEST_CASE("if loop.foo resolves real field", "[injamm][loop][if]") {
+  /** 未知 loop.* メンバーは実在フィールド走査にフォールバックする（要素内 loop.foo） */
+  auto bc = injamm::engine<CmpLoopData>("{{#items}}{{#if loop.foo}}[{{name}}]{{else}}N{{/if}}{{/items}}");
+  CmpLoopData d;
+  auto r = bc.render(d);
+  REQUIRE(r.has_value());
+  CHECK(*r == "[a][b]");
+
+  CmpLoopData d2;
+  d2.items[0].loop.foo.clear();
+  d2.items[1].loop.foo.clear();
+  auto r2 = injamm::engine<CmpLoopData>("{{#items}}{{#if loop.foo}}[{{name}}]{{else}}N{{/if}}{{/items}}").render(d2);
+  REQUIRE(r2.has_value());
+  CHECK(*r2 == "NN");
+}
+
+// ---- forward_list（size() を持たないコンテナ）----
+
+struct FlIntData {
+  std::forward_list<int> fl{1, 2, 3};
+};
+template <> struct glz::meta<FlIntData> {
+  static constexpr auto value = glz::object("fl", &FlIntData::fl);
+};
+
+TEST_CASE("forward_list reverse take_last", "[section][filter]") {
+  FlIntData d;
+  /** reverse した列 (3,2,1) の末尾 2 要素 → 2,1 */
+  auto out = injamm::engine<FlIntData>("{{#fl | reverse | take_last(2)}}{{this}}{{/fl}}").render(d);
+  REQUIRE(out);
+  CHECK(*out == "21");
+
+  auto out2 = injamm::engine<FlIntData>("{{#fl | take_last(2)}}{{this}}{{/fl}}").render(d);
+  REQUIRE(out2);
+  CHECK(*out2 == "23");
+}
+
+TEST_CASE("forward_list size placeholder", "[injamm][size]") {
+  FlIntData d;
+  auto out = injamm::engine<FlIntData>("{{fl.size}}").render(d);
+  REQUIRE(out);
+  CHECK(*out == "3");
+
+  auto out2 = injamm::engine<FlIntData>("{{#fl}}[{{fl.size}}]{{/fl}}").render(d);
+  REQUIRE(out2);
+  CHECK(*out2 == "[3][3][3]");
+}
 
 TEST_CASE("unordered containers with move-only elements", "[injamm]") {
   MoveOnlyMapData md;

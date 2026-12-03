@@ -14,11 +14,11 @@
 namespace injamm::detail {
 
 struct string_filter_entry {
-  string_filter filter;       /**< フィルタの種別 */
-  int arg1 = 0;               /**< 第1引数（left/right/center/truncate/substr の幅/開始位置） */
-  int arg2 = 0;               /**< 第2引数（substr の文字数） */
-  std::string_view str_arg1;  /**< 文字列引数1（replace の old 文字列） */
-  std::string_view str_arg2;  /**< 文字列引数2（replace の new 文字列） */
+  string_filter filter;                 /**< フィルタの種別 */
+  int arg1 = 0;                         /**< 第1引数（left/right/center/truncate/substr の幅/開始位置） */
+  int arg2 = 0;                         /**< 第2引数（substr の文字数） */
+  std::string_view str_arg1 = {};       /**< 文字列引数1（replace の old 文字列） */
+  std::string_view str_arg2 = {};       /**< 文字列引数2（replace の new 文字列） */
 };
 
 struct int_filter_entry {

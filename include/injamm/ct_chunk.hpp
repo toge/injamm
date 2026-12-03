@@ -49,6 +49,7 @@ struct ct_parsed_template {
   std::array<bool, N>                                                   partial_local{};       /**< @brief local partial の場合 true（名前検索では参照不可） */
   std::size_t                                                           partial_total{};       /**< @brief 登録された partial 名の総数（#partialdef + 外部 {{> }} 参照） */
   std::array<std::string_view, N>                                       compare_rhs_strs{};    /**< @brief if_else の文字列比較 RHS（空 = 不使用） */
+  std::array<bool, N>                                                   compare_rhs_is_vars{}; /**< @brief compare_rhs_strs が文字列リテラルではなく変数参照か */
   std::array<std::array<bc_var_ref::section_op, bc_var_ref::max_section_ops>, N> section_ops{}; /**< @brief セクションフィルタパイプライン */
   std::array<std::uint8_t, N>                                           section_op_count{};    /**< @brief セクションフィルタオペコード数 */
   std::size_t                                                           size = 0;              /**< @brief 現在の有効チャンク数 */
@@ -165,26 +166,6 @@ struct ct_parsed_template {
     }
     kinds[size] = ct_chunk_kind::at_var;
     flags[size] = static_cast<std::uint8_t>(var);
-    ++size;
-  }
-
-  /**
-   * @brief @変数セクションチャンクを追加する
-   *
-   * @param var        @変数の種別
-   * @param body_start 本体部分の開始インデックス
-   * @param body_end   本体部分の終了インデックス
-   * @param inverted   true の場合は逆セクション（{{^@last}} 相当）
-   */
-  constexpr void push_at_section(at_var_kind var, std::size_t body_start, std::size_t body_end, bool inverted) {
-    if (size >= N) {
-      INJAMM_THROW(std::overflow_error("ct_parsed_template: chunk buffer overflow"));
-    }
-    kinds[size]       = ct_chunk_kind::at_section;
-    flags[size]       = static_cast<std::uint8_t>(var);
-    body_starts[size] = body_start;
-    body_ends[size]   = body_end;
-    else_starts[size] = inverted ? 1 : 0; /**< else_starts を inverted フラグとして流用 */
     ++size;
   }
 

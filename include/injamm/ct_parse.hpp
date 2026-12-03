@@ -89,21 +89,6 @@ struct ct_parse_context {
   }
 
   /**
-   * @brief @var セクションチャンクを追加する
-   * @param var         @index / @first / @last / @root の種別
-   * @param body_start 本体の開始チャンクインデックス
-   * @param body_end   本体の終了チャンクインデックス
-   * @param inverted   逆セクションの場合に true
-   * @return 追加されたチャンクのインデックス
-   */
-  constexpr std::size_t push_at_section(at_var_kind var, std::size_t body_start, std::size_t body_end,
-                                         bool inverted) {
-    auto idx = tmpl.size;
-    tmpl.push_at_section(var, body_start, body_end, inverted);
-    return idx;
-  }
-
-  /**
    * @brief if/else チャンクを追加する
    * @param expr        条件式
    * @param then_start  then 節の開始チャンクインデックス
@@ -136,7 +121,7 @@ struct ct_parse_context {
    * @param else_end    else 節の終了チャンクインデックス
    */
   constexpr void update_if(std::size_t idx, std::size_t then_start, std::size_t then_end,
-                            std::size_t else_start, std::size_t else_end) {
+                            std::size_t else_start = 0, std::size_t else_end = 0) {
     tmpl.body_starts[idx] = then_start;
     tmpl.body_ends[idx] = then_end;
     tmpl.else_starts[idx] = else_start;
@@ -157,17 +142,6 @@ struct ct_parse_context {
     tmpl.body_ends[idx] = body_end;
     tmpl.else_starts[idx] = else_start;
     tmpl.else_ends[idx] = else_end;
-  }
-
-  /**
-   * @brief 既存の @var セクションチャンクの本体範囲を後から更新する
-   * @param idx         更新対象のチャンクインデックス
-   * @param body_start  本体の開始チャンクインデックス
-   * @param body_end    本体の終了チャンクインデックス
-   */
-  constexpr void update_at_section(std::size_t idx, std::size_t body_start, std::size_t body_end) {
-    tmpl.body_starts[idx] = body_start;
-    tmpl.body_ends[idx] = body_end;
   }
 
   /**
@@ -751,26 +725,48 @@ constexpr void ct_parse_into(ct_parse_context<MaxChunks>& ctx, std::string_view 
        * @brief loop.* 条件セクションの解析
        * @details `{{#loop.is_first}}...{{/loop.is_first}}` のように記述し、
        *          ループの先頭要素などの条件に応じて本体が描画される。
+       *          VM (bc_compile) と同じく if_else チャンク（キー = loop.X、
+       *          eval_var_truthy の special 解決に委譲）へ脱糖し、{{else}} も
+       *          通常の if と同一機構で扱う。
        */
       if (auto k = parse_loop_kind(key); k) {
-        at_var_kind var_kind = *k;
+        (void)k;
         /** @brief 対応する閉じタグ位置（例: "{{/loop.is_first}}"） */
-        auto body_start = pos;
         std::size_t close_end = 0;
         auto close_pos = find_section_close(tmpl, pos, key, tag_start, ctx.tmpl.parse_error, close_end);
         if (close_pos != std::string_view::npos) {
-          auto body = tmpl.substr(body_start, close_pos - body_start);
+          auto body = tmpl.substr(pos, close_pos - pos);
           if (lstrip_blocks) body = trim_tail_whitespace_for_lstrip(body);
           pos = close_end;
           if (trim_blocks && pos < tmpl.size()) { if (tmpl[pos] == '\n') ++pos; else if (tmpl[pos] == '\r') { if (pos + 1 < tmpl.size() && tmpl[pos + 1] == '\n') pos += 2; else ++pos; } }
 
-          /** @brief loop.* セクションチャンクを追加し、本体を再帰パース */
-          auto chunk_idx = ctx.push_at_section(var_kind, 0, 0, false);
-          auto body_start_idx = ctx.tmpl.size;
-          ct_parse_into(ctx, body, trim_blocks, lstrip_blocks, depth + 1);
-          auto body_end_idx = ctx.tmpl.size;
+          /** @brief トップレベルの {{else}} を検出して then / else に分割 */
+          auto else_pos = find_toplevel_else(body);
+          std::string_view main_body, else_body;
+          if (else_pos != std::string_view::npos) {
+            main_body = body.substr(0, else_pos);
+            if (lstrip_blocks) main_body = trim_tail_whitespace_for_lstrip(main_body);
+            auto else_tag_end = constexpr_find(body, "}}", else_pos + 2);
+            else_body = (else_tag_end != std::string_view::npos) ? body.substr(else_tag_end + 2) : std::string_view{};
+            if (lstrip_blocks) else_body = trim_tail_whitespace_for_lstrip(else_body);
+          } else {
+            main_body = body;
+            else_body = {};
+          }
 
-          ctx.update_at_section(chunk_idx, body_start_idx, body_end_idx);
+          /** @brief if_else チャンク（キー = loop.X）として登録し、本体を再帰パース */
+          auto chunk_idx = ctx.push_if(key, 0, 0, 0, 0, {}, {}, {});
+          auto body_start_idx = ctx.tmpl.size;
+          ct_parse_into(ctx, main_body, trim_blocks, lstrip_blocks, depth + 1);
+          auto body_end_idx = ctx.tmpl.size;
+          if (else_pos != std::string_view::npos) {
+            auto else_start_idx = ctx.tmpl.size;
+            ct_parse_into(ctx, else_body, trim_blocks, lstrip_blocks, depth + 1);
+            auto else_end_idx = ctx.tmpl.size;
+            ctx.update_if(chunk_idx, body_start_idx, body_end_idx, else_start_idx, else_end_idx);
+          } else {
+            ctx.update_if(chunk_idx, body_start_idx, body_end_idx);
+          }
         }
         continue;
       }
@@ -803,7 +799,7 @@ constexpr void ct_parse_into(ct_parse_context<MaxChunks>& ctx, std::string_view 
               continue;
             }
             if (sec_ops.size() < bc_var_ref::max_section_ops)
-              sec_ops.push_back({sf->kind, sf->arg, sf->arg2});
+              sec_ops.push_back({sf->kind, sf->arg, sf->arg2, sf->str_arg1});
           }
           if (!exists_transformed)
             key = close_key;  // チャンクにはベースキーを格納（exists 変換時は変換済みキーを使用）
@@ -875,8 +871,9 @@ constexpr void ct_parse_into(ct_parse_context<MaxChunks>& ctx, std::string_view 
       auto key = trim_sv(inner.substr(1));
 
       // -- {{^loop.X}} 逆セクションの処理 --
+      /** @brief VM (bc_compile) と同じく if_else チャンク（否定フラグ付き）へ脱糖 */
       if (auto k = parse_loop_kind(key); k) {
-        at_var_kind var_kind = *k;
+        (void)k;
         auto body_start_pos = pos;
         std::size_t close_end = 0;
         auto close_pos = find_section_close(tmpl, pos, key, tag_start, ctx.tmpl.parse_error, close_end);
@@ -886,12 +883,33 @@ constexpr void ct_parse_into(ct_parse_context<MaxChunks>& ctx, std::string_view 
           pos = close_end;
           if (trim_blocks && pos < tmpl.size()) { if (tmpl[pos] == '\n') ++pos; else if (tmpl[pos] == '\r') { if (pos + 1 < tmpl.size() && tmpl[pos + 1] == '\n') pos += 2; else ++pos; } }
 
-          auto chunk_idx = ctx.push_at_section(var_kind, 0, 0, true);
-          auto body_start_idx = ctx.tmpl.size;
-          ct_parse_into(ctx, body, trim_blocks, lstrip_blocks, depth + 1);
-          auto body_end_idx = ctx.tmpl.size;
+          auto else_pos = find_toplevel_else(body);
+          std::string_view main_body, else_body;
+          if (else_pos != std::string_view::npos) {
+            main_body = body.substr(0, else_pos);
+            if (lstrip_blocks) main_body = trim_tail_whitespace_for_lstrip(main_body);
+            auto else_tag_end = constexpr_find(body, "}}", else_pos + 2);
+            else_body = (else_tag_end != std::string_view::npos) ? body.substr(else_tag_end + 2) : std::string_view{};
+            if (lstrip_blocks) else_body = trim_tail_whitespace_for_lstrip(else_body);
+          } else {
+            main_body = body;
+            else_body = {};
+          }
 
-          ctx.update_at_section(chunk_idx, body_start_idx, body_end_idx);
+          auto chunk_idx = ctx.push_if(key, 0, 0, 0, 0, {}, {}, {});
+          auto body_start_idx = ctx.tmpl.size;
+          ct_parse_into(ctx, main_body, trim_blocks, lstrip_blocks, depth + 1);
+          auto body_end_idx = ctx.tmpl.size;
+          if (else_pos != std::string_view::npos) {
+            auto else_start_idx = ctx.tmpl.size;
+            ct_parse_into(ctx, else_body, trim_blocks, lstrip_blocks, depth + 1);
+            auto else_end_idx = ctx.tmpl.size;
+            ctx.update_if(chunk_idx, body_start_idx, body_end_idx, else_start_idx, else_end_idx);
+          } else {
+            ctx.update_if(chunk_idx, body_start_idx, body_end_idx);
+          }
+          /** 逆セクションは否定フラグで表現する（emit_if_not へ委譲） */
+          ctx.tmpl.flags[chunk_idx] |= 0x80;
         }
         continue;
       }

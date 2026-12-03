@@ -26,7 +26,7 @@ enum CaseLevel : int { none, ready };
 struct CaseItem {
   std::string name;
   bool        on = false;
-  CaseProfile profile;
+  CaseProfile profile{};
   std::string profile_2E_name = "FLAT";
   int         count = 3;
 };
@@ -137,6 +137,30 @@ struct CaseMoveListData {
   std::list<CaseMoveItem> items;
 };
 
+/** @brief 要素の score と root の target の比較（非ルート変数 RHS）検証用データ */
+struct CaseScoreItem {
+  int score = 0;
+};
+
+struct CaseScoreData {
+  std::vector<CaseScoreItem> items{{10}, {20}, {30}};
+  int                        target = 20;
+};
+
+/** @brief stride | skip 等のフィルタ合成（左から右の畳み込み）検証用データ */
+struct CaseStrideData {
+  std::vector<int> items{1, 2, 3, 4, 5, 6};
+};
+
+/** @brief ネストループの loop.parent.index 比較検証用データ */
+struct CaseNestedTagsItem {
+  std::vector<int> tags{1, 2};
+};
+
+struct CaseNestedTagsData {
+  std::vector<CaseNestedTagsItem> items{{}, {}};
+};
+
 /** @brief size() を持たないコンテナ（forward_list）のセクション検証用データ */
 struct CaseForwardData {
   std::forward_list<CaseMapItem> items{{"f1"}, {"f2"}, {"f3"}};
@@ -148,4 +172,20 @@ struct CaseStringViewData {
 
 struct CaseStringPointerData {
   const char* text_ptr = "PTR";
+};
+
+struct CaseNestItem {
+  std::string name;
+};
+
+struct CaseNestGroup {
+  std::vector<CaseNestItem> elems{{"x"}, {"y"}};
+};
+
+/** @brief 二重ネストループ（loop.parent.* メタデータセクション検証用データ） */
+struct CaseNestData {
+  std::vector<CaseNestGroup> tags{
+      CaseNestGroup{{CaseNestItem{"x"}, CaseNestItem{"y"}}},
+      CaseNestGroup{{CaseNestItem{"z"}}},
+  };
 };

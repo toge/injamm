@@ -2,6 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
 #include <climits>
+#include <forward_list>
 #include <glaze/glaze.hpp>
 #include <map>
 #include <optional>
@@ -3180,3 +3181,408 @@ TEST_CASE("ct if_numeric_compare_on_string_field", "[injamm][ct][compare]") {
 }
 
 
+
+// ---- loop.* セクション: else 対応 / loop.key / loop.parent.* メタデータ（NTTP 経路） ----
+
+TEST_CASE("ct_at_section_else", "[injamm][ct][loop]") {
+  auto constexpr tmpl  = injamm::fixed_string("{{#users}}{{#loop.is_first}}F{{else}}N{{/loop.is_first}}{{/users}}");
+  CtUsersData data;
+  data.users.push_back(CtUser{"a", 1});
+  data.users.push_back(CtUser{"b", 2});
+  auto r = injamm::render<tmpl>(data);
+  REQUIRE(r.has_value());
+  CHECK(*r == "FN");
+
+  auto constexpr tmpl_inv = injamm::fixed_string("{{#users}}{{^loop.is_first}}N{{else}}F{{/loop.is_first}}{{/users}}");
+  auto r2 = injamm::render<tmpl_inv>(data);
+  REQUIRE(r2.has_value());
+  CHECK(*r2 == "FN");
+}
+
+TEST_CASE("ct_at_key_section_else", "[injamm][ct][loop]") {
+  auto constexpr tmpl = injamm::fixed_string("{{#config}}{{#loop.key}}K{{else}}E{{/loop.key}}{{/config}}");
+  CtMapWrapper data;
+  auto r = injamm::render<tmpl>(data);
+  REQUIRE(r.has_value());
+  CHECK(*r == "KK");
+
+  auto constexpr tmpl_v = injamm::fixed_string("{{#users}}{{#loop.key}}K{{else}}E{{/loop.key}}{{/users}}");
+  CtUsersData vd;
+  vd.users.push_back(CtUser{"a", 1});
+  auto r2 = injamm::render<tmpl_v>(vd);
+  REQUIRE(r2.has_value());
+  CHECK(*r2 == "E");
+}
+
+struct CtNestItem {
+  std::string name;
+};
+struct CtNestGroup {
+  std::vector<CtNestItem> elems{{"x"}, {"y"}};
+};
+struct CtNestData {
+  std::vector<CtNestGroup> tags{
+      CtNestGroup{},
+      CtNestGroup{std::vector<CtNestItem>{CtNestItem{"z"}}},
+  };
+};
+
+TEST_CASE("ct_loop_parent_metadata_section", "[injamm][ct][loop]") {
+  auto constexpr tmpl = injamm::fixed_string(
+      "{{#tags}}{{#elems}}{{#loop.parent.is_first}}P{{else}}E{{/loop.parent.is_first}}{{name}}{{/elems}}{{/tags}}");
+  CtNestData data;
+  auto r = injamm::render<tmpl>(data);
+  REQUIRE(r.has_value());
+  CHECK(*r == "PxPyEz");
+
+  auto constexpr tmpl_inv = injamm::fixed_string(
+      "{{#tags}}{{#elems}}{{^loop.parent.is_first}}N{{/loop.parent.is_first}}{{name}}{{/elems}}{{/tags}}");
+  auto r2 = injamm::render<tmpl_inv>(data);
+  REQUIRE(r2.has_value());
+  CHECK(*r2 == "xyNz");
+}
+
+// ---- NTTP の比較式: special 左辺（loop.*）でも真偽参照へ脱落しない ----
+
+TEST_CASE("ct_cmp_loop_index", "[injamm][ct][if]") {
+  auto constexpr tmpl = injamm::fixed_string("{{#users}}{{#if loop.index == 1}}M{{else}}-{{/if}}{{/users}}");
+  CtUsersData data;
+  data.users.push_back(CtUser{"a", 1});
+  data.users.push_back(CtUser{"b", 2});
+  data.users.push_back(CtUser{"c", 3});
+  auto r = injamm::render<tmpl>(data);
+  REQUIRE(r.has_value());
+  CHECK(*r == "-M-");
+}
+
+TEST_CASE("ct_cmp_loop_index_gt", "[injamm][ct][if]") {
+  auto constexpr tmpl = injamm::fixed_string("{{#users}}{{#if loop.index > 0}}+{{else}}.{{/if}}{{/users}}");
+  CtUsersData data;
+  data.users.push_back(CtUser{"a", 1});
+  data.users.push_back(CtUser{"b", 2});
+  data.users.push_back(CtUser{"c", 3});
+  auto r = injamm::render<tmpl>(data);
+  REQUIRE(r.has_value());
+  CHECK(*r == ".++");
+}
+
+TEST_CASE("ct_cmp_loop_index1_gte", "[injamm][ct][if]") {
+  auto constexpr tmpl = injamm::fixed_string("{{#users}}{{#if loop.index1 >= 2}}G{{else}}-{{/if}}{{/users}}");
+  CtUsersData data;
+  data.users.push_back(CtUser{"a", 1});
+  data.users.push_back(CtUser{"b", 2});
+  data.users.push_back(CtUser{"c", 3});
+  auto r = injamm::render<tmpl>(data);
+  REQUIRE(r.has_value());
+  CHECK(*r == "-GG");
+}
+
+// ---- NTTP join / forward_list ----
+
+TEST_CASE("ct_section_join", "[injamm][ct][filter]") {
+  auto constexpr tmpl = injamm::fixed_string("{{#items | join(\",\")}}{{this}}{{/items}}");
+  CtSectionFilterData data;
+  auto r = injamm::render<tmpl>(data);
+  REQUIRE(r.has_value());
+  CHECK(*r == "1,2,3,4");
+}
+
+struct CtFwdIntData {
+  std::forward_list<int> fl{1, 2, 3};
+};
+
+TEST_CASE("ct_forward_list_reverse_take_last", "[injamm][ct][filter]") {
+  auto constexpr tmpl = injamm::fixed_string("{{#fl | reverse | take_last(2)}}{{this}}{{/fl}}");
+  CtFwdIntData data;
+  auto r = injamm::render<tmpl>(data);
+  REQUIRE(r.has_value());
+  CHECK(*r == "21");
+}
+
+TEST_CASE("ct_forward_list_size", "[injamm][ct][size]") {
+  auto constexpr tmpl = injamm::fixed_string("{{fl.size}}");
+  CtFwdIntData data;
+  auto r = injamm::render<tmpl>(data);
+  REQUIRE(r.has_value());
+  CHECK(*r == "3");
+}
+
+// ---- NTTP 回帰: フィルタ合成・join("")・未知 loop.*・比較変数 RHS ----
+
+/** @brief 未知 loop.* メンバー（loop.foo）の実在フィールド解決テスト用データ */
+struct CtLoopInfo {
+  std::string foo = "REAL";
+};
+
+template <>
+struct glz::meta<CtLoopInfo> {
+  using T                     = CtLoopInfo;
+  static constexpr auto value = glz::object("foo", &T::foo);
+};
+
+struct CtLoopItem {
+  std::string name;
+  CtLoopInfo  loop{"REAL"};
+};
+
+template <>
+struct glz::meta<CtLoopItem> {
+  using T                     = CtLoopItem;
+  static constexpr auto value = glz::object("name", &T::name, "loop", &T::loop);
+};
+
+struct CtLoopData {
+  std::vector<CtLoopItem> items{{"a"}, {"b"}};
+};
+
+template <>
+struct glz::meta<CtLoopData> {
+  using T                     = CtLoopData;
+  static constexpr auto value = glz::object("items", &T::items);
+};
+
+/** @brief 非ルート変数 RHS（要素 score と root target）比較テスト用データ */
+struct CtScoreItem {
+  int score = 0;
+};
+
+template <>
+struct glz::meta<CtScoreItem> {
+  using T                     = CtScoreItem;
+  static constexpr auto value = glz::object("score", &T::score);
+};
+
+struct CtScoreData {
+  std::vector<CtScoreItem> items{{10}, {20}, {30}};
+  int                      target = 20;
+};
+
+template <>
+struct glz::meta<CtScoreData> {
+  using T                     = CtScoreData;
+  static constexpr auto value = glz::object("items", &T::items, "target", &T::target);
+};
+
+/** @brief loop.parent.index 比較テスト用データ（ネストループ） */
+struct CtTagsItem {
+  std::vector<int> tags{1, 2};
+};
+
+template <>
+struct glz::meta<CtTagsItem> {
+  using T                     = CtTagsItem;
+  static constexpr auto value = glz::object("tags", &T::tags);
+};
+
+struct CtNestedData {
+  std::vector<CtTagsItem> items{{}, {}};
+};
+
+template <>
+struct glz::meta<CtNestedData> {
+  using T                     = CtNestedData;
+  static constexpr auto value = glz::object("items", &T::items);
+};
+
+TEST_CASE("ct_stride_skip_pipeline_left_to_right", "[injamm][ct][filter]") {
+  /** stride(1,1) → [1,3,5] → skip(1) → [3,5]（左から右の畳み込み） */
+  auto constexpr tmpl = injamm::fixed_string("{{#items | stride(1,1) | skip(1)}}{{this}}{{/items}}");
+  CtSectionFilterData5 data;
+  auto r = injamm::render<tmpl>(data);
+  REQUIRE(r.has_value());
+  CHECK(*r == "35");
+
+  auto constexpr tmpl_rev = injamm::fixed_string("{{#items | reverse | stride(1,1) | skip(1)}}{{this}}{{/items}}");
+  auto r2 = injamm::render<tmpl_rev>(data);
+  REQUIRE(r2.has_value());
+  CHECK(*r2 == "31");
+}
+
+TEST_CASE("ct_join_empty_separator", "[injamm][ct][filter]") {
+  auto constexpr tmpl = injamm::fixed_string("{{#items | join(\"\")}}{{this}}{{/items}}");
+  CtSectionFilterData data;
+  auto r = injamm::render<tmpl>(data);
+  REQUIRE(r.has_value());
+  CHECK(*r == "1234");
+}
+
+TEST_CASE("ct_if_loop_foo_real_field", "[injamm][ct][loop][if]") {
+  /** 未知 loop.*（loop.foo）は実在フィールド走査にフォールバックする */
+  auto constexpr tmpl = injamm::fixed_string("{{#items}}{{#if loop.foo}}[{{name}}]{{else}}N{{/if}}{{/items}}");
+  CtLoopData d;
+  auto r = injamm::render<tmpl>(d);
+  REQUIRE(r.has_value());
+  CHECK(*r == "[a][b]");
+}
+
+/** @brief ルート型にのみ実在する loop.foo（NTTP でも root フォールバック） */
+struct CtRootOnlyLoopHolder {
+  std::string foo{"ROOT"};
+};
+template <> struct glz::meta<CtRootOnlyLoopHolder> {
+  using T                     = CtRootOnlyLoopHolder;
+  static constexpr auto value = glz::object("foo", &T::foo);
+};
+struct CtRootOnlyLoopData {
+  std::vector<std::string> items{"a", "b"};
+  CtRootOnlyLoopHolder     loop{};
+};
+template <> struct glz::meta<CtRootOnlyLoopData> {
+  using T                     = CtRootOnlyLoopData;
+  static constexpr auto value = glz::object("items", &T::items, "loop", &T::loop);
+};
+
+TEST_CASE("ct_unknown_loop_member_root_fallback", "[injamm][ct][loop]") {
+  auto constexpr tmpl = injamm::fixed_string("{{#items}}[{{loop.foo}}]{{/items}}");
+  CtRootOnlyLoopData d;
+  auto r = injamm::render<tmpl>(d);
+  REQUIRE(r.has_value());
+  CHECK(*r == "[ROOT][ROOT]");
+
+  auto constexpr tmpl_if = injamm::fixed_string("{{#items}}{{#if loop.foo}}Y{{else}}N{{/if}}{{/items}}");
+  auto r2 = injamm::render<tmpl_if>(d);
+  REQUIRE(r2.has_value());
+  CHECK(*r2 == "YY");
+}
+
+/** @brief 区切りに '|' を含む join（引用符内のパイプはフィルタ区切りにしない） */
+TEST_CASE("ct_join_pipe_separator", "[injamm][ct][filter]") {
+  auto constexpr tmpl = injamm::fixed_string("{{#items | join(\"|\")}}{{this}}{{/items}}");
+  CtSectionFilterData data;
+  auto r = injamm::render<tmpl>(data);
+  REQUIRE(r.has_value());
+  CHECK(*r == "1|2|3|4");
+}
+
+TEST_CASE("ct_join_continue_after_output", "[injamm][ct][filter]") {
+  /** 出力後に continue した要素は出力も区切りも破棄される */
+  auto constexpr tmpl = injamm::fixed_string("{{#items | join(\", \")}}<{{this}}>{{#if loop.index == 1}}{{#continue}}{{/if}}{{/items}}");
+  CtSectionFilterData data;
+  auto r = injamm::render<tmpl>(data);
+  REQUIRE(r.has_value());
+  CHECK(*r == "<1>, <3>, <4>");
+}
+
+/** @brief 数値 LHS と数値文字列変数 RHS の比較（NTTP） */
+struct CtIntStrVarData {
+  int         target{20};
+  std::string numstr{"20"};
+  std::string word{"abc"};
+};
+template <> struct glz::meta<CtIntStrVarData> {
+  using T                     = CtIntStrVarData;
+  static constexpr auto value =
+    glz::object("target", &T::target, "numstr", &T::numstr, "word", &T::word);
+};
+
+TEST_CASE("ct_cmp_numeric_lhs_with_numeric_string_var", "[injamm][ct][compare]") {
+  CtIntStrVarData d;
+  auto constexpr tmpl_eq = injamm::fixed_string("{{#if target == numstr}}Y{{else}}N{{/if}}");
+  auto r = injamm::render<tmpl_eq>(d);
+  REQUIRE(r.has_value());
+  CHECK(*r == "Y");
+
+  auto constexpr tmpl_ne_word = injamm::fixed_string("{{#if target != word}}Y{{else}}N{{/if}}");
+  auto r2 = injamm::render<tmpl_ne_word>(d);
+  REQUIRE(r2.has_value());
+  CHECK(*r2 == "Y");
+}
+
+/** @brief 要素型 enum と列挙子名リテラルの比較（NTTP は実行時の enum 名解決に委ねる） */
+enum class CtColor { red = 0, green = 1, blue = 2 };
+struct CtColorItem {
+  CtColor color{CtColor::red};
+};
+template <> struct glz::meta<CtColorItem> {
+  using T                     = CtColorItem;
+  static constexpr auto value = glz::object("color", &T::color);
+};
+struct CtColorData {
+  std::vector<CtColorItem> items{{CtColor::red}, {CtColor::green}, {CtColor::blue}};
+};
+template <> struct glz::meta<CtColorData> {
+  using T                     = CtColorData;
+  static constexpr auto value = glz::object("items", &T::items);
+};
+
+TEST_CASE("ct_cmp_element_enum_name_literal", "[injamm][ct][compare]") {
+  CtColorData d;
+  auto constexpr tmpl_g = injamm::fixed_string("{{#items}}{{#if color == \"green\"}}G{{else}}-{{/if}}{{/items}}");
+  auto r = injamm::render<tmpl_g>(d);
+  REQUIRE(r.has_value());
+  CHECK(*r == "-G-");
+
+  auto constexpr tmpl_b = injamm::fixed_string("{{#items}}{{#if color == \"blue\"}}B{{else}}-{{/if}}{{/items}}");
+  auto r2 = injamm::render<tmpl_b>(d);
+  REQUIRE(r2.has_value());
+  CHECK(*r2 == "--B");
+}
+
+/** @brief ドット付き base / フィルタ付きの .size（NTTP） */
+struct CtDotSizeInfo {
+  std::vector<std::string> tags{"a", "b"};
+};
+template <> struct glz::meta<CtDotSizeInfo> {
+  using T                     = CtDotSizeInfo;
+  static constexpr auto value = glz::object("tags", &T::tags);
+};
+struct CtDotSizeItem {
+  CtDotSizeInfo info{};
+};
+template <> struct glz::meta<CtDotSizeItem> {
+  using T                     = CtDotSizeItem;
+  static constexpr auto value = glz::object("info", &T::info);
+};
+struct CtDotSizeData {
+  std::vector<CtDotSizeItem> items{{}, {}};
+  CtDotSizeInfo              info{};
+};
+template <> struct glz::meta<CtDotSizeData> {
+  using T                     = CtDotSizeData;
+  static constexpr auto value = glz::object("items", &T::items, "info", &T::info);
+};
+
+TEST_CASE("ct_dotted_and_filtered_size", "[injamm][ct][size]") {
+  CtDotSizeData d;
+  auto constexpr tmpl_loop = injamm::fixed_string("{{#items}}[{{info.tags.size}}]{{/items}}");
+  auto r = injamm::render<tmpl_loop>(d);
+  REQUIRE(r.has_value());
+  CHECK(*r == "[2][2]");
+
+  auto constexpr tmpl_filt = injamm::fixed_string("{{items.size | add(10)}}");
+  auto r2 = injamm::render<tmpl_filt>(d);
+  REQUIRE(r2.has_value());
+  CHECK(*r2 == "12");
+
+  auto constexpr tmpl_filt_dotted = injamm::fixed_string("{{info.tags.size | add(10)}}");
+  auto r3 = injamm::render<tmpl_filt_dotted>(d);
+  REQUIRE(r3.has_value());
+  CHECK(*r3 == "12");
+}
+
+TEST_CASE("ct_cmp_loop_index_self", "[injamm][ct][if]") {
+  /** loop.index == loop.index は恒真（RHS が変数でも比較チャンクに落とす） */
+  auto constexpr tmpl = injamm::fixed_string("{{#items}}{{#if loop.index == loop.index}}Y{{else}}N{{/if}}{{/items}}");
+  CtSectionFilterData5 data;
+  auto r = injamm::render<tmpl>(data);
+  REQUIRE(r.has_value());
+  CHECK(*r == "YYYYY");
+}
+
+TEST_CASE("ct_cmp_score_target_variable_rhs", "[injamm][ct][if]") {
+  /** 非ルート変数 RHS（要素 score == root target）は実行時解決される */
+  auto constexpr tmpl = injamm::fixed_string("{{#items}}{{#if score == target}}Y{{else}}N{{/if}}{{/items}}");
+  CtScoreData d;
+  auto r = injamm::render<tmpl>(d);
+  REQUIRE(r.has_value());
+  CHECK(*r == "NYN");
+}
+
+TEST_CASE("ct_cmp_loop_parent_index_eq_zero", "[injamm][ct][loop][if]") {
+  /** loop.parent.index == 0 は親ループの index メタ値と比較される */
+  auto constexpr tmpl = injamm::fixed_string("{{#items}}{{#tags}}{{#if loop.parent.index == 0}}P{{else}}N{{/if}}{{/tags}}{{/items}}");
+  CtNestedData d;
+  auto r = injamm::render<tmpl>(d);
+  REQUIRE(r.has_value());
+  CHECK(*r == "PPNN");
+}

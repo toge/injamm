@@ -386,6 +386,12 @@ if(BUILD_UTIL)
     add_codegen_case(cmp_lt_literal      "{{#if qty < 4}}Y{{else}}N{{/if}}")
     add_codegen_case(cmp_lte_literal     "{{#if qty <= 3}}Y{{else}}N{{/if}}")
     add_codegen_case(cmp_string_var      "{{#if name == alias}}Y{{else}}N{{/if}}")
+    add_codegen_case(cmp_int_numeric_string "{{#if qty == numeric}}Y{{else}}N{{/if}}")
+    add_codegen_case(join_pipe_sep       "{{#tags | join(\"|\")}}{{this}}{{/tags}}")
+    add_codegen_case(join_continue_after_output
+                                         "{{#tags | join(\", \")}}<{{this}}>{{#if loop.index == 1}}{{#continue}}{{/if}}{{/tags}}")
+    add_codegen_case(size_filtered       "{{tags.size | add(10)}}")
+    add_codegen_case(size_dotted_in_loop "{{#items}}{{profile.name.size}}{{/items}}")
     add_codegen_case(cmp_string_literal  "{{#if name == \"R\"}}Y{{else}}N{{/if}}")
     add_codegen_case(cmp_empty_string    "{{#if name == \"\"}}Y{{else}}N{{/if}}")
     add_codegen_case(cmp_this_string     "{{#tags}}{{#if this == \"t1\"}}Y{{else}}N{{/if}}{{/tags}}")
@@ -532,12 +538,44 @@ if(BUILD_UTIL)
       "{{#items | take(2)}}{{name}}{{/items}}" CaseForwardData)
     add_codegen_case(fl_join
       "{{#items | join(\",\")}}{{name}}{{/items}}" CaseForwardData)
+    add_codegen_case(stride_skip_pipeline
+      "{{#items | stride(1,1) | skip(1)}}{{this}}{{/items}}" CaseStrideData)
+    add_codegen_case(stride_skip_rev_pipeline
+      "{{#items | reverse | stride(1,1) | skip(1)}}{{this}}{{/items}}" CaseStrideData)
+    add_codegen_case(join_empty_sep
+      "{{#items | join(\"\")}}{{name}}{{/items}}")
+    add_codegen_case(if_loop_foo_real_field
+      "{{#items}}{{#if loop.foo}}[{{name}}]{{else}}N{{/if}}{{/items}}" CaseLoopData)
+    add_codegen_case(cmp_loop_index_self
+      "{{#items}}{{#if loop.index == loop.index}}Y{{else}}N{{/if}}{{/items}}" CaseStrideData)
+    add_codegen_case(cmp_score_target_var_rhs
+      "{{#items}}{{#if score == target}}Y{{else}}N{{/if}}{{/items}}" CaseScoreData)
+    add_codegen_case(cmp_parent_index_eq_zero
+      "{{#items}}{{#tags}}{{#if loop.parent.index == 0}}P{{else}}N{{/if}}{{/tags}}{{/items}}" CaseNestedTagsData)
     add_codegen_case(at_section_index1
       "{{#items}}{{#loop.index1}}A{{/loop.index1}}{{/items}}")
     add_codegen_case(at_section_size
       "{{#items}}{{#loop.size}}S{{/loop.size}}{{/items}}")
     add_codegen_case(at_section_index1_inverted
       "{{#items}}{{^loop.index1}}X{{/loop.index1}}{{/items}}")
+    add_codegen_case(at_section_else
+      "{{#items}}{{#loop.is_first}}F{{else}}N{{/loop.is_first}}{{/items}}")
+    add_codegen_case(at_section_inverted_else
+      "{{#items}}{{^loop.is_first}}N{{else}}F{{/loop.is_first}}{{/items}}")
+    add_codegen_case(lp_section_first
+      "{{#tags}}{{#elems}}{{#loop.parent.is_first}}P{{else}}E{{/loop.parent.is_first}}{{name}}{{/elems}}{{/tags}}" CaseNestData)
+    add_codegen_case(lp_inverted_first
+      "{{#tags}}{{#elems}}{{^loop.parent.is_first}}N{{/loop.parent.is_first}}{{name}}{{/elems}}{{/tags}}" CaseNestData)
+    add_codegen_case(fl_rev_take_last
+      "{{#items | reverse | take_last(2)}}{{name}}{{/items}}" CaseForwardData)
+    add_codegen_case(fl_size
+      "{{items.size}}" CaseForwardData)
+    add_codegen_case(fl_size_in_loop
+      "{{#items}}[{{items.size}}]{{/items}}" CaseForwardData)
+    add_codegen_case(stride_zero
+      "{{#items | stride(0,0)}}{{name}}{{/items}}")
+    add_codegen_case(join_continue_last
+      "{{#items | join(\",\")}}{{#if loop.is_last}}{{#continue}}{{/if}}{{name}}{{/items}}Z")
     add_codegen_case(cmp_string_int      "{{#if numeric == age}}Y{{else}}N{{/if}}")
     add_codegen_case(cmp_invalid_string  "{{#if invalid_numeric == age}}Y{{else}}N{{/if}}")
     add_codegen_case(cmp_string_float    "{{#if numeric == ratio}}Y{{else}}N{{/if}}")
@@ -703,6 +741,14 @@ if(BUILD_UTIL)
     target_link_libraries(test_codegen_live PRIVATE injamm)
     target_include_directories(test_codegen_live PRIVATE include test_codegen ${CG_LIVE_DIR})
     target_compile_features(test_codegen_live PRIVATE cxx_std_23)
+    # 生成ヘッダを含むソース全体を -Wall -Wextra -Werror でコンパイルし、
+    # codegen 出力の警告退化を回帰として検出する。
+    # ライブラリヘッダ由来の既存警告（NSDMI 前の部分初期化、NTTP 用ラムダの
+    # set-only 変数等）は既知のため除外対象として明記。
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+      target_compile_options(test_codegen_live PRIVATE -Wall -Wextra -Werror
+        -Wno-unused-parameter -Wno-unused-but-set-variable -Wno-missing-field-initializers)
+    endif()
     add_test(NAME codegen_live_test COMMAND test_codegen_live)
   endif()
 

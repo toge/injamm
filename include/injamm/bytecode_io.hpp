@@ -293,6 +293,21 @@ inline std::string read_string(std::istream& is, read_state& state) {
 }
 #endif // !INJAMM_NO_BYTECODE_IO
 
+/** @brief リテラルインデックスを復元する。UINT64_MAX は「文字列なし」の正規値、
+ *  それ以外で範囲外なら改竄としてエラーにする（@return false で検出） */
+inline bool resolve_literal_index(std::uint64_t idx, std::vector<std::string> const& literals,
+                                  std::string const*& out) noexcept {
+  if (idx == UINT64_MAX) {
+    out = nullptr;
+    return true;
+  }
+  if (idx < literals.size()) {
+    out = &literals[static_cast<std::size_t>(idx)];
+    return true;
+  }
+  return false;
+}
+
 /** @brief オペコードが有効な範囲か確認 */
 inline bool is_valid_opcode(bc_opcode op) noexcept {
   auto const value = static_cast<std::underlying_type_t<bc_opcode>>(op);
@@ -374,10 +389,15 @@ inline string_filter_entry read_string_filter_entry(std::istream& is, read_state
   e.arg2 = read_i32_le(is, state);
   auto idx1 = read_u64_le(is, state);
   auto idx2 = read_u64_le(is, state);
-  if (state.ok) {
-    if (idx1 < literals.size()) e.str_arg1 = literals[static_cast<std::size_t>(idx1)];
-    if (idx2 < literals.size()) e.str_arg2 = literals[static_cast<std::size_t>(idx2)];
+  std::string const* s1 = nullptr;
+  std::string const* s2 = nullptr;
+  if (state.ok && (!resolve_literal_index(idx1, literals, s1) || !resolve_literal_index(idx2, literals, s2))) {
+    state.ok = false;
+    state.ec = error_code::syntax_error;
+    return e;
   }
+  if (s1) e.str_arg1 = *s1;
+  if (s2) e.str_arg2 = *s2;
   return e;
 }
 
@@ -682,10 +702,15 @@ inline string_filter_entry read_string_filter_entry(span_cursor& cur, std::vecto
   e.arg2 = read_i32_le(cur);
   auto idx1 = read_u64_le(cur);
   auto idx2 = read_u64_le(cur);
-  if (cur.ok) {
-    if (idx1 < literals.size()) e.str_arg1 = literals[static_cast<std::size_t>(idx1)];
-    if (idx2 < literals.size()) e.str_arg2 = literals[static_cast<std::size_t>(idx2)];
+  std::string const* s1 = nullptr;
+  std::string const* s2 = nullptr;
+  if (cur.ok && (!resolve_literal_index(idx1, literals, s1) || !resolve_literal_index(idx2, literals, s2))) {
+    cur.ok = false;
+    cur.ec = error_code::syntax_error;
+    return e;
   }
+  if (s1) e.str_arg1 = *s1;
+  if (s2) e.str_arg2 = *s2;
   return e;
 }
 
@@ -909,9 +934,13 @@ bytecode read_bytecode_body(std::istream& is, read_state& state, int depth) {
           ref.section_ops[si].arg2 = static_cast<std::int32_t>(read_u32_le(is, state));
         if (state.version >= 5) {
           auto idx = read_u64_le(is, state);
-          if (state.ok && idx < bc.literals.size()) {
-            ref.section_ops[si].str_arg1 = bc.literals[static_cast<std::size_t>(idx)];
+          std::string const* sep = nullptr;
+          if (state.ok && !resolve_literal_index(idx, bc.literals, sep)) {
+            state.ok = false;
+            state.ec = error_code::syntax_error;
+            return bc;
           }
+          if (sep) ref.section_ops[si].str_arg1 = *sep;
         }
       }
     } else if (state.version >= 2) {
@@ -1181,8 +1210,13 @@ bytecode read_bytecode_body(span_cursor& cur, int depth) {
           ref.section_ops[si].arg2 = static_cast<std::int32_t>(read_u32_le(cur));
         if (cur.version >= 5) {
           auto idx = read_u64_le(cur);
-          if (cur.ok && idx < bc.literals.size())
-            ref.section_ops[si].str_arg1 = bc.literals[static_cast<std::size_t>(idx)];
+          std::string const* sep = nullptr;
+          if (cur.ok && !resolve_literal_index(idx, bc.literals, sep)) {
+            cur.ok = false;
+            cur.ec = error_code::syntax_error;
+            return bc;
+          }
+          if (sep) ref.section_ops[si].str_arg1 = *sep;
         }
       }
     } else if (cur.version >= 2) {
@@ -1302,13 +1336,15 @@ bytecode read_bytecode_body(span_cursor& cur, int depth) {
           if ((inst.op == bc_opcode::emit_if_or || inst.op == bc_opcode::emit_if_and) && inst.operand3 >= n_var) bad = true;
           break;
         case bc_opcode::resolve_filtered:
-          if (inst.operand2 >= n_var) bad = true; break;
+          if (inst.operand2 >= n_var) bad = true;
+          break;
         case bc_opcode::call_partial:
           bad = inst.operand >= n_par; break;
         case bc_opcode::emit_else:
         case bc_opcode::emit_endif:
         case bc_opcode::emit_end:
-          if (inst.operand != 0 && inst.operand > n_ins) bad = true; break;
+          if (inst.operand != 0 && inst.operand > n_ins) bad = true;
+          break;
         case bc_opcode::emit_at_section:
         case bc_opcode::emit_at_inverted:
           if (inst.operand == 0 || inst.operand > n_ins) bad = true;
@@ -1317,7 +1353,8 @@ bytecode read_bytecode_body(span_cursor& cur, int depth) {
         case bc_opcode::filter_string:
         case bc_opcode::filter_int:
         case bc_opcode::filter_float:
-          if (inst.operand2 > 64) bad = true; break;
+          if (inst.operand2 > 64) bad = true;
+          break;
         case bc_opcode::emit_filtered:
         case bc_opcode::emit_filtered_raw:
           break;

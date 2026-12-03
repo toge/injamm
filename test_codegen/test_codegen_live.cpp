@@ -43,6 +43,11 @@
 #include "case_cmp_lt_literal.hpp"
 #include "case_cmp_lte_literal.hpp"
 #include "case_cmp_string_var.hpp"
+#include "case_cmp_int_numeric_string.hpp"
+#include "case_join_pipe_sep.hpp"
+#include "case_join_continue_after_output.hpp"
+#include "case_size_filtered.hpp"
+#include "case_size_dotted_in_loop.hpp"
 #include "case_cmp_string_literal.hpp"
 #include "case_cmp_empty_string.hpp"
 #include "case_cmp_this_string.hpp"
@@ -126,6 +131,15 @@
 #include "case_at_section_index1.hpp"
 #include "case_at_section_size.hpp"
 #include "case_at_section_index1_inverted.hpp"
+#include "case_at_section_else.hpp"
+#include "case_at_section_inverted_else.hpp"
+#include "case_lp_section_first.hpp"
+#include "case_lp_inverted_first.hpp"
+#include "case_fl_rev_take_last.hpp"
+#include "case_fl_size.hpp"
+#include "case_fl_size_in_loop.hpp"
+#include "case_stride_zero.hpp"
+#include "case_join_continue_last.hpp"
 #include "case_cmp_string_int.hpp"
 #include "case_cmp_invalid_string.hpp"
 #include "case_cmp_string_float.hpp"
@@ -208,6 +222,13 @@
 #include "case_string_take_control_guard.hpp"
 #include "case_string_reverse_control_guard.hpp"
 #include "case_string_stride_control_guard.hpp"
+#include "case_stride_skip_pipeline.hpp"
+#include "case_stride_skip_rev_pipeline.hpp"
+#include "case_join_empty_sep.hpp"
+#include "case_if_loop_foo_real_field.hpp"
+#include "case_cmp_loop_index_self.hpp"
+#include "case_cmp_score_target_var_rhs.hpp"
+#include "case_cmp_parent_index_eq_zero.hpp"
 
 /** test_codegen_live_partials.cpp（別 TU）で検証する partial ケースの数 */
 int run_partial_loop_checks(CaseData const& d, CaseData const& d2);
@@ -766,11 +787,90 @@ int main() {
                        "{{#items}}{{^loop.index1}}X{{/loop.index1}}{{/items}}",
                        d, d2,
     [](auto const& data) { return generated::case_at_section_index1_inverted(data); });
+  live_check("loop.is_first section else",
+                       "{{#items}}{{#loop.is_first}}F{{else}}N{{/loop.is_first}}{{/items}}",
+                       d, d2,
+    [](auto const& data) { return generated::case_at_section_else(data); });
+  live_check("loop.is_first inverted section else",
+                       "{{#items}}{{^loop.is_first}}N{{else}}F{{/loop.is_first}}{{/items}}",
+                       d, d2,
+    [](auto const& data) { return generated::case_at_section_inverted_else(data); });
+  {
+    CaseNestData nest_d;
+    CaseNestData nest_d2;
+    nest_d2.tags.clear();
+    live_check("loop.parent metadata section",
+                         "{{#tags}}{{#elems}}{{#loop.parent.is_first}}P{{else}}E{{/loop.parent.is_first}}{{name}}{{/elems}}{{/tags}}",
+                         nest_d, nest_d2,
+      [](auto const& data) { return generated::case_lp_section_first(data); });
+    live_check("loop.parent metadata inverted section",
+                         "{{#tags}}{{#elems}}{{^loop.parent.is_first}}N{{/loop.parent.is_first}}{{name}}{{/elems}}{{/tags}}",
+                         nest_d, nest_d2,
+      [](auto const& data) { return generated::case_lp_inverted_first(data); });
+  }
+  {
+    CaseForwardData fwd_d;
+    CaseForwardData fwd_d2;
+    fwd_d2.items.clear();
+    live_check("forward_list reverse take_last",
+                         "{{#items | reverse | take_last(2)}}{{name}}{{/items}}",
+                         fwd_d, fwd_d2,
+      [](auto const& data) { return generated::case_fl_rev_take_last(data); });
+    live_check("forward_list size",
+                         "{{items.size}}",
+                         fwd_d, fwd_d2,
+      [](auto const& data) { return generated::case_fl_size(data); });
+    live_check("forward_list size in loop",
+                         "{{#items}}[{{items.size}}]{{/items}}",
+                         fwd_d, fwd_d2,
+      [](auto const& data) { return generated::case_fl_size_in_loop(data); });
+  }
+  live_check("stride(0,0) section",
+                       "{{#items | stride(0,0)}}{{name}}{{/items}}",
+                       d, d2,
+    [](auto const& data) { return generated::case_stride_zero(data); });
+  live_check("join continue last",
+                       "{{#items | join(\",\")}}{{#if loop.is_last}}{{#continue}}{{/if}}{{name}}{{/items}}Z",
+                       d, d2,
+    [](auto const& data) { return generated::case_join_continue_last(data); });
   live_generated_check("loop.index1 section explicit value", "AA", d,
     [](auto const& data) { return generated::case_at_section_index1(data); });
   {
+    /** フィルタは左から右に合成される（stride(1,1) で [1,3,5] → skip(1) で [3,5]）。
+     *  VM/AOT が同時に誤る（旧実装の rel 基準 stride）のを明示期待値で検出する。 */
+    CaseStrideData stride_d;
+    live_expect_check("stride|skip pipeline explicit value", "{{#items | stride(1,1) | skip(1)}}{{this}}{{/items}}",
+                      "35", stride_d,
+      [](CaseStrideData const& data) { return generated::case_stride_skip_pipeline(data); });
+    live_expect_check("reverse|stride|skip pipeline explicit value", "{{#items | reverse | stride(1,1) | skip(1)}}{{this}}{{/items}}",
+                      "42", stride_d,
+      [](CaseStrideData const& data) { return generated::case_stride_skip_rev_pipeline(data); });
+    /** join("") 空区切り: 区切りなしだが join パス（VM と同一規則）で連結する */
+    live_expect_check("join empty separator explicit value", "{{#items | join(\"\")}}{{name}}{{/items}}",
+                      "ab", d,
+      [](auto const& data) { return generated::case_join_empty_sep(data); });
+    /** 未知 loop.*（loop.foo）は実在フィールド走査で解決する（要素内 loop.foo = "REAL"） */
+    live_expect_check("if loop.foo real field explicit value", "{{#items}}{{#if loop.foo}}[{{name}}]{{else}}N{{/if}}{{/items}}",
+                      "[a][b]", loop_d,
+      [](CaseLoopData const& data) { return generated::case_if_loop_foo_real_field(data); });
+    /** loop.index == loop.index は恒真（両辺ともループメタ数値化） */
+    live_expect_check("cmp loop.index == loop.index explicit value", "{{#items}}{{#if loop.index == loop.index}}Y{{else}}N{{/if}}{{/items}}",
+                      "YYYYYY", stride_d,
+      [](CaseStrideData const& data) { return generated::case_cmp_loop_index_self(data); });
+    /** 非ルート変数 RHS（要素 score == root target）は実行時解決 */
+    CaseScoreData score_d;
+    live_expect_check("cmp score == target (variable rhs) explicit value", "{{#items}}{{#if score == target}}Y{{else}}N{{/if}}{{/items}}",
+                      "NYN", score_d,
+      [](CaseScoreData const& data) { return generated::case_cmp_score_target_var_rhs(data); });
+    /** loop.parent.index == 0 は親ループの index メタ値と比較 */
+    CaseNestedTagsData nested_tags_d;
+    live_expect_check("cmp loop.parent.index == 0 explicit value", "{{#items}}{{#tags}}{{#if loop.parent.index == 0}}P{{else}}N{{/if}}{{/tags}}{{/items}}",
+                      "PPNN", nested_tags_d,
+      [](CaseNestedTagsData const& data) { return generated::case_cmp_parent_index_eq_zero(data); });
+  }
+  {
     /** move-only 要素（list）の通常/join/reverse/take/stride セクション（VM・AOT・明示期待値）。
-     *  VM の join は vector_like コンテナのみセパレータを出力するため list では期待値に含めない。 */
+     *  join は全反復可能コンテナ（list を含む）で区切りを出力する（VM と同一規則）。 */
     struct mo_check_t {
       const char* name;
       const char* tmpl;
@@ -784,7 +884,7 @@ int main() {
     auto const checks = std::vector<mo_check_t>{
       {"move-only plain  ", "{{#items}}{{name}}{{/items}}", "m1m2m3",
        [](CaseMoveListData const& d) { return generated::case_mo_plain(d); }},
-      {"move-only join   ", "{{#items | join(\",\")}}{{name}}{{/items}}", "m1m2m3",
+      {"move-only join   ", "{{#items | join(\",\")}}{{name}}{{/items}}", "m1,m2,m3",
        [](CaseMoveListData const& d) { return generated::case_mo_join(d); }},
       {"move-only reverse", "{{#items | reverse}}{{name}}{{/items}}", "m3m2m1",
        [](CaseMoveListData const& d) { return generated::case_mo_reverse(d); }},
@@ -874,6 +974,18 @@ int main() {
     [](auto const& data) { return generated::case_cmp_string_float(data); });
   live_check("compare integer and string variable", "{{#if qty == alias}}Y{{else}}N{{/if}}", d, d2,
     [](auto const& data) { return generated::case_cmp_int_string(data); });
+  live_check("compare integer and numeric string variable", "{{#if qty == numeric}}Y{{else}}N{{/if}}", d, d2,
+    [](auto const& data) { return generated::case_cmp_int_numeric_string(data); });
+  live_expect_check("join pipe separator", "{{#tags | join(\"|\")}}{{this}}{{/tags}}", "t1|t2|t3", d,
+    [](auto const& data) { return generated::case_join_pipe_sep(data); });
+  live_expect_check("join continue after output",
+                    "{{#tags | join(\", \")}}<{{this}}>{{#if loop.index == 1}}{{#continue}}{{/if}}{{/tags}}",
+                    "<t1>, <t3>", d,
+    [](auto const& data) { return generated::case_join_continue_after_output(data); });
+  live_expect_check("filtered .size", "{{tags.size | add(10)}}", "13", d,
+    [](auto const& data) { return generated::case_size_filtered(data); });
+  live_expect_check("dotted .size in loop", "{{#items}}{{profile.name.size}}{{/items}}", "44", d,
+    [](auto const& data) { return generated::case_size_dotted_in_loop(data); });
   live_check("compare floating variables", "{{#if ratio >= ceiling}}Y{{else}}N{{/if}}", d, d2,
     [](auto const& data) { return generated::case_cmp_float_vars(data); });
   live_check("compare optional rhs", "{{#if qty == opt_limit}}Y{{else}}N{{/if}}", d, d2,

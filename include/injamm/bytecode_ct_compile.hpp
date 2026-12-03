@@ -35,6 +35,8 @@ struct ct_var_ref {
   bool has_compare_rhs = false;
   /** @brief 文字列比較用 RHS（非空 = 文字列比較） */
   string_ref compare_rhs_str{};
+  /** @brief compare_rhs_str が文字列リテラルではなく変数参照か（to_bytecode で variable 種別に変換） */
+  bool compare_rhs_is_var = false;
   /** @brief セクションフィルタパイプライン */
   bc_var_ref::section_op section_ops[bc_var_ref::max_section_ops]{};
   std::uint8_t section_op_count = 0;
@@ -97,9 +99,10 @@ struct ct_bytecode_builder {
 
   /** @brief 文字列比較 RHS を保持する var_ref を追加する（emit_if_cmp 用） */
   constexpr std::uint32_t add_var_ref_cmp_str(string_ref key, std::uint32_t field_index, string_ref compare_rhs_str,
-                                              std::uint8_t root_fb = root_fb_none) {
+                                              std::uint8_t root_fb = root_fb_none,
+                                              bool is_var = false) {
     auto idx = static_cast<std::uint32_t>(bc.var_ref_count);
-    bc.var_refs[bc.var_ref_count] = {key, field_index, 0, false, compare_rhs_str};
+    bc.var_refs[bc.var_ref_count] = {key, field_index, 0, false, compare_rhs_str, is_var};
     bc.var_refs[bc.var_ref_count].root_fallback = root_fb;
     ++bc.var_ref_count;
     return idx;
@@ -122,7 +125,17 @@ template <std::size_t N>
 bytecode to_bytecode(ct_bytecode<N> const& ct) {
   bytecode bc;
   bc.instructions.assign(ct.instructions.begin(), ct.instructions.begin() + ct.instr_count);
-  bc.literals.reserve(ct.literal_count);
+  /** join 区切りは下のループで literals へ追加される。事前に上限まで reserve しないと
+   *  追加時の再確保で既存 join 区切りの string_view が dangling になる。 */
+  std::size_t join_literal_count = 0;
+  for (std::size_t i = 0; i < ct.var_ref_count; ++i) {
+    for (std::uint8_t j = 0; j < ct.var_refs[i].section_op_count; ++j) {
+      if (ct.var_refs[i].section_ops[j].kind == section_filter_op_kind::join &&
+          !ct.var_refs[i].section_ops[j].str_arg1.empty())
+        ++join_literal_count;
+    }
+  }
+  bc.literals.reserve(ct.literal_count + join_literal_count);
   for (std::size_t i = 0; i < ct.literal_count; ++i)
     bc.literals.emplace_back(ct.string_pool.data() + ct.lit_entries[i].offset, ct.lit_entries[i].size);
   bc.var_refs.reserve(ct.var_ref_count);
@@ -138,14 +151,29 @@ bytecode to_bytecode(ct_bytecode<N> const& ct) {
       ref.compare_rhs_kind = compare_operand_kind::int_literal;
       ref.int_filters.push_back({int_filter::eq, ct.var_refs[i].compare_rhs});
     }
-    /** 文字列比較 RHS（string_literal） */
+    /** 文字列比較 RHS（string_literal）/ 変数比較 RHS（variable） */
     if (ct.var_refs[i].compare_rhs_str.size > 0) {
-      ref.compare_rhs_kind = compare_operand_kind::string_literal;
       ref.compare_rhs_text.assign(ct.var_refs[i].compare_rhs_str.data, ct.var_refs[i].compare_rhs_str.size);
+      if (ct.var_refs[i].compare_rhs_is_var) {
+        ref.compare_rhs_kind = compare_operand_kind::variable;
+        ref.compare_rhs_has_dot = (ref.compare_rhs_text.find('.') != std::string::npos);
+        ref.compare_rhs_field_index = UINT32_MAX;  /**< 変数 RHS は実行時走査（CT はルート型しか知らない） */
+      } else {
+        ref.compare_rhs_kind = compare_operand_kind::string_literal;
+      }
     }
     ref.section_op_count = ct.var_refs[i].section_op_count;
-    for (std::uint8_t j = 0; j < ref.section_op_count; ++j)
+    for (std::uint8_t j = 0; j < ref.section_op_count; ++j) {
       ref.section_ops[j] = ct.var_refs[i].section_ops[j];
+      /** join 区切りは literals に登録して参照を領域内に留める（bc_compile / bytecode_io と同一契約。
+       *  未登録だと CT 起源の bytecode を io で書き出したとき区切りが消失する） */
+      if (ref.section_ops[j].kind == section_filter_op_kind::join && !ref.section_ops[j].str_arg1.empty()) {
+        std::size_t lit = 0;
+        while (lit < bc.literals.size() && std::string_view{bc.literals[lit]} != std::string_view{ref.section_ops[j].str_arg1}) ++lit;
+        if (lit == bc.literals.size()) bc.literals.emplace_back(ref.section_ops[j].str_arg1.data(), ref.section_ops[j].str_arg1.size());
+        ref.section_ops[j].str_arg1 = bc.literals[lit];
+      }
+    }
     ref.root_fallback = ct.var_refs[i].root_fallback;
     bc.var_refs.push_back(std::move(ref));
   }
@@ -198,6 +226,39 @@ bytecode to_bytecode(ct_bytecode<N> const& ct) {
   return bc;
 }
 
+/** @brief 型 V に dotted パス（loop.foo 等）が実在するかをコンパイル時に判定する
+ *  @details 未知 loop.* を実在フィールドとして root フォールバックするかの判定に使う
+ *           （VM compile_ctx_resolve_path と同一の解決規則）。 */
+template <class V>
+consteval bool ct_root_path_exists(std::string_view path) {
+  if constexpr (ct_glz_reflectable<V>) {
+    constexpr auto count = glz::reflect<V>::size;
+    auto const     dot   = path.find('.');
+    auto const     seg   = path.substr(0, dot);
+    int            idx   = -1;
+    [&]<std::size_t... I>(std::index_sequence<I...>) {
+      (([&] {
+         if (std::string_view{glz::reflect<V>::keys[I]} == seg) { idx = static_cast<int>(I); }
+       }()), ...);
+    }(std::make_index_sequence<count>{});
+    if (idx < 0) return false;
+    if (dot == std::string_view::npos) return true;
+    return [&]<std::size_t... I>(std::index_sequence<I...>) {
+      bool found = false;
+      (([&] {
+         if (static_cast<std::size_t>(idx) != I || found) return;
+         using FT = std::remove_cvref_t<decltype(glz::get<I>(glz::to_tie(std::declval<V const&>())))>;
+         if constexpr (ct_glz_reflectable<FT>) {
+           found = ct_root_path_exists<FT>(path.substr(dot + 1));
+         }
+       }()), ...);
+      return found;
+    }(std::make_index_sequence<count>{});
+  } else {
+    return false;
+  }
+}
+
 template <class T, std::size_t N>
 constexpr ct_parsed_template<N> resolve_field_indices(ct_parsed_template<N> tmpl) {
   tmpl.field_indices.fill(-1);
@@ -244,13 +305,14 @@ constexpr ct_parsed_template<N> resolve_field_indices(ct_parsed_template<N> tmpl
              ...);
           }(std::make_index_sequence<count>{});
 
-          if (lhs_idx < 0) break;
+          /** LHS がルート型に実在しなくても比較チャンクに落とす:
+           *  ループ要素 / special（loop.* 等）は実行時 VM が解決する（field_index = -1 は走査） */
 
-          /** RHS が文字列リテラルの場合: enum 解決を試みる */
+          /** RHS が文字列リテラルの場合: enum 解決を試みる（special 左辺は enum 解決スキップ） */
           auto str_lit = parse_string_literal(rhs);
           bool resolved = false;
 #ifndef INJAMM_NO_ENUM_REGISTRY
-          if (str_lit) {
+          if (str_lit && lhs_idx >= 0) {
             [&]<std::size_t... I>(std::index_sequence<I...>) {
               (([&] {
                  if (static_cast<std::size_t>(lhs_idx) != I) return;
@@ -295,19 +357,89 @@ constexpr ct_parsed_template<N> resolve_field_indices(ct_parsed_template<N> tmpl
               break;
             }
           }
+
+          /** 変数 RHS（数値/文字列リテラルでない）: 実行時解決に委ねる。
+           *  VM handle_emit_if_cmp の variable パスと同一規則（loop.* / loop.parent.* /
+           *  this メタ右辺・非ルート変数も実行時に解決される）。 */
+          if (!str_lit) {
+            tmpl.texts[i]             = lhs;
+            tmpl.flags[i]             = static_cast<std::uint8_t>(cmp.op);
+            tmpl.compare_rhs_strs[i]  = rhs;
+            tmpl.compare_rhs_is_vars[i] = true;
+            idx = lhs_idx;
+            break;
+          }
           break;
         }
       }
 
       /** 通常のフィールドインデックス解決 */
       auto key = tmpl.texts[i];
-      if (key.empty() || key.starts_with("loop.") || key == "root" || constexpr_find(key, '.') != std::string_view::npos) {
+      auto const key_special = classify_special_var(key);
+      /** 未知の loop.* / loop.parent.* は実在フィールドとして value → root の順で解決する
+       *  （VM resolve_ref_indices / handle_emit_var と同一規則）。既知メタデータは実行時解決。 */
+      bool const unknown_loop_key = (key_special == special_var_kind::loop_unknown ||
+                                     key_special == special_var_kind::lp_unknown);
+      if (key.empty() || (key.starts_with("loop.") && !unknown_loop_key) || key == "root" ||
+          constexpr_find(key, '.') != std::string_view::npos) {
+        /** X.size 形（コンテナサイズ参照）: base_key をルート型で解決し、セクション内なら
+         *  ルート型フォールバックを設定する（VM resolve_ref_indices のルート型チェーン解決と
+         *  同一規則。未設定だとループ内 NTTP で {{root_field.size}} が unknown_key になる） */
+        if (key.ends_with(".size") && key.size() > 5) {
+          auto base_key = key.substr(0, key.size() - 5);
+          if (!base_key.starts_with("loop.") && !base_key.starts_with("root.")) {
+            /** 単一セグメントの base はルート型から field_index を解決（dotted base は実行時走査） */
+            if (constexpr_find(base_key, '.') == std::string_view::npos) {
+              int base_idx = -1;
+              [&]<std::size_t... I>(std::index_sequence<I...>) {
+                (([&] {
+                   if (std::string_view{glz::reflect<T>::keys[I]} == base_key) { base_idx = static_cast<int>(I); }
+                 }()), ...);
+              }(std::make_index_sequence<count>{});
+              if (base_idx >= 0) idx = base_idx;
+            }
+            bool inside_section = false;
+            for (std::size_t j = 0; j < tmpl.size; ++j) {
+              if (tmpl.kinds[j] != ct_chunk_kind::section) {
+                continue;
+              }
+              if (tmpl.body_starts[j] <= i && i < tmpl.body_ends[j]) {
+                inside_section = true;
+                break;
+              }
+            }
+            /** dotted base / ルート型に実在する base はセクション内で値 → ルートの順に解決する */
+            if (inside_section) {
+              tmpl.root_fallbacks[i] = root_fb_unproven;
+            }
+          }
+        }
+        /** 未知 loop.* / loop.parent.* がルート型に実在するパスなら root フォールバック */
+        else if (unknown_loop_key) {
+          bool inside_section = false;
+          for (std::size_t j = 0; j < tmpl.size; ++j) {
+            if (tmpl.kinds[j] != ct_chunk_kind::section) {
+              continue;
+            }
+            if (tmpl.body_starts[j] <= i && i < tmpl.body_ends[j]) {
+              inside_section = true;
+              break;
+            }
+          }
+          if (inside_section && ct_root_path_exists<T>(key)) {
+            tmpl.root_fallbacks[i] = root_fb_unproven;
+          }
+        }
         continue;
       }
       if (key.starts_with("@") || key.starts_with("&")) {
         continue;
       }
-      if (classify_special_var(key) != special_var_kind::none) {
+      auto const special = classify_special_var(key);
+      /** 未知の loop.* / loop.parent.* は実在フィールドとして value → root の順で解決する
+       *  （VM resolve_ref_indices / handle_emit_var と同一規則）。既知メタデータは実行時解決。 */
+      if (special != special_var_kind::none && special != special_var_kind::loop_unknown &&
+          special != special_var_kind::lp_unknown) {
         continue;
       }
       [&]<std::size_t... I>(std::index_sequence<I...>) {
@@ -627,42 +759,6 @@ consteval void compile_chunk_range(ct_bytecode_builder<N>& b,
       }
       break;
     }
-    case ct_chunk_kind::at_section: {
-      bool inverted = (chunks.else_starts[i] != 0);
-      auto ak = static_cast<at_var_kind>(chunks.flags[i]);
-      if (ak == at_var_kind::even || ak == at_var_kind::odd) {
-        /** {{#loop.is_even}} / {{^loop.is_even}} 等: eval_var_truthy 経由の既存命令列へ脱糖
-         *  （execute_impl のホットパスに新オペコード・新ハンドラを追加しないため） */
-        auto kv = (ak == at_var_kind::even) ? std::string_view{"loop.is_even"} : std::string_view{"loop.is_odd"};
-        auto vridx = b.add_var_ref({kv.data(), kv.size()}, UINT32_MAX);
-        auto if_instr = b.current_offset();
-        b.emit(inverted ? bc_opcode::emit_if_not : bc_opcode::emit_if, 0, vridx);
-        compile_chunk_range(b, chunks, chunks.body_starts[i], chunks.body_ends[i]);
-        auto endif_addr = b.current_offset();
-        b.emit(bc_opcode::emit_endif);
-        b.patch_jump(if_instr, static_cast<std::uint32_t>(endif_addr + 1));
-        i = chunks.body_ends[i] - 1;
-        break;
-      }
-      auto body_op = inverted ? bc_opcode::emit_at_inverted : bc_opcode::emit_at_section;
-      auto sec_instr = b.current_offset();
-      // 実行時の種別エンコード: 0=index, 1=first, 2=last, 3=index1, 4=size
-      std::uint32_t kind;
-      switch (ak) {
-        case at_var_kind::index: kind = 0; break;
-        case at_var_kind::first: kind = 1; break;
-        case at_var_kind::last:  kind = 2; break;
-        case at_var_kind::index1: kind = 3; break;
-        case at_var_kind::size:  kind = 4; break;
-        default: kind = 0; break;
-      }
-      b.emit(body_op, 0, kind);
-      compile_chunk_range(b, chunks, chunks.body_starts[i], chunks.body_ends[i]);
-      b.emit(bc_opcode::emit_end, static_cast<std::uint32_t>(sec_instr));
-      b.patch_jump(sec_instr, static_cast<std::uint32_t>(b.current_offset()));
-      i = chunks.body_ends[i] - 1;
-      break;
-    }
     case ct_chunk_kind::if_else: {
       auto sv = chunks.texts[i];
 
@@ -703,12 +799,13 @@ consteval void compile_chunk_range(ct_bytecode_builder<N>& b,
                                         chunks.root_fallbacks[i]);
         b.emit(cmp_op, 0, vridx);
       } else if (effective_flags != 0 && !chunks.compare_rhs_strs[i].empty()) {
-        /** 文字列比較: emit_if_cmp（runtime で compare_rhs_kind == string_literal として解決） */
+        /** 文字列比較 / 変数比較: emit_if_cmp（runtime で compare_rhs_kind により解決） */
         auto cmp_op = static_cast<bc_opcode>(effective_flags);
         auto rhs_str = chunks.compare_rhs_strs[i];
         auto vridx = b.add_var_ref_cmp_str({sv.data(), sv.size()}, field_idx,
                                            {rhs_str.data(), rhs_str.size()},
-                                           chunks.root_fallbacks[i]);
+                                           chunks.root_fallbacks[i],
+                                           chunks.compare_rhs_is_vars[i]);
         b.emit(cmp_op, 0, vridx);
       } else if (negated) {
         /** 否定: emit_if_not */

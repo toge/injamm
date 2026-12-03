@@ -83,6 +83,71 @@ std::string make_compare_fixture(std::uint8_t compare_kind, std::string_view rhs
   return data;
 }
 
+/** @brief 文字列フィルタ1件（リテラルインデックス指定）を含む v6 バイトコード fixture を組み立てる */
+std::string make_string_filter_fixture(std::uint64_t idx1, std::uint64_t idx2) {
+  std::string data = make_header(0);
+  put_u64(data, 1);
+  data.push_back(1); // emit_var
+  put_u32(data, 0);
+  put_u32(data, 0);
+  put_u32(data, 0);
+  put_u64(data, 0);       // literal count
+  put_u64(data, 1);       // var_ref count
+  put_string(data, "name");
+  data.push_back(0);      // has_dot
+  data.push_back(0);      // is_loop_parent
+  data.push_back(0);      // compare_rhs_kind = none
+  put_string(data, "");   // compare_rhs_text
+  data.push_back(0);      // compare_rhs_has_dot
+  data.push_back(0);      // filter_flags
+  data.push_back(0);      // section_op_count
+  put_u64(data, 1);       // string filter count
+  data.push_back(0);      // string_filter::upper
+  put_i32(data, 0);
+  put_i32(data, 0);
+  put_u64(data, idx1);
+  put_u64(data, idx2);
+  put_u64(data, 0);       // int filter count
+  put_u64(data, 0);       // float filter count
+  data.push_back(0);      // root_fallback
+  put_u64(data, 0);       // partial count
+  return data;
+}
+
+/** @brief join セクションフィルタ（区切りはリテラルインデックス指定）を含む v6 バイトコード fixture */
+std::string make_join_fixture(std::uint64_t sep_idx) {
+  std::string data = make_header(0);
+  put_u64(data, 2);
+  data.push_back(3); // emit_section
+  put_u32(data, 2);  // body_end = 2（自身の次で終端）
+  put_u32(data, 0);
+  put_u32(data, 0);
+  data.push_back(4); // emit_end
+  put_u32(data, 0);
+  put_u32(data, 0);
+  put_u32(data, 0);
+  put_u64(data, 0);       // literal count
+  put_u64(data, 1);       // var_ref count
+  put_string(data, "items");
+  data.push_back(0);      // has_dot
+  data.push_back(0);      // is_loop_parent
+  data.push_back(0);      // compare_rhs_kind
+  put_string(data, "");   // compare_rhs_text
+  data.push_back(0);      // compare_rhs_has_dot
+  data.push_back(0);      // filter_flags
+  data.push_back(1);      // section_op_count
+  data.push_back(7);      // section_filter_op_kind::join
+  put_u32(data, 0);       // arg
+  put_u32(data, 0);       // arg2
+  put_u64(data, sep_idx); // separator literal index
+  put_u64(data, 0);       // string filter count
+  put_u64(data, 0);       // int filter count
+  put_u64(data, 0);       // float filter count
+  data.push_back(0);      // root_fallback
+  put_u64(data, 0);       // partial count
+  return data;
+}
+
 int run_case(std::string const& cli, std::string const& name, std::string const& data) {
   std::string const path     = "codegen_bad_fixture.bc";
   std::string const out_path = "codegen_bad_fixture.hpp";
@@ -403,36 +468,36 @@ int main(int argc, char** argv) {
     cli,
     "{{#items}}{{#tags}}{{#if loop.index == loop.parent.index}}Y{{else}}N{{/if}}{{/tags}}{{/items}}",
     "loop parent rhs index comparison",
-    "codegen_compare(bc_opcode::emit_if_eq, compare_operand_kind::variable, _loop2.index, std::optional<int>{}))",
-    ", _loop1.index))");
+    ", _loopp2.index))",
+    "std::optional<int>{}))");
   failures += run_ok_forbidden_case(
     cli,
     "{{#items}}{{#tags}}{{#if loop.parent.index == loop.index}}Y{{else}}N{{/if}}{{/tags}}{{/items}}",
     "loop parent lhs index comparison",
-    "codegen_compare(bc_opcode::emit_if_eq, compare_operand_kind::variable, std::optional<int>{}, std::optional<int>{}))",
-    ", _loop2.index))");
+    ", _loop2.index))",
+    "std::optional<int>{}))");
   failures += run_ok_forbidden_case(
     cli,
     "{{#items}}{{#tags}}{{#if loop.index1 == loop.parent.index1}}Y{{else}}N{{/if}}{{/tags}}{{/items}}",
     "loop parent rhs index1 comparison",
-    "codegen_compare(bc_opcode::emit_if_eq, compare_operand_kind::variable, _loop2.index + 1, std::optional<int>{}))",
-    "_loop1.index + 1))");
+    ", _loopp2.index + 1))",
+    "std::optional<int>{}))");
   failures += run_ok_case(
     cli,
     "{{#items}}{{#tags}}{{#if loop.parent.size == 2}}Y{{else}}N{{/if}}{{/tags}}{{/items}}",
-    "loop parent lhs size comparison", "codegen_compare(bc_opcode::emit_if_eq, compare_operand_kind::int_literal, std::optional<int>{}, 2))");
+    "loop parent lhs size comparison", "codegen_compare(bc_opcode::emit_if_eq, compare_operand_kind::int_literal, _loopp2.size, 2))");
   failures += run_ok_forbidden_case(
     cli,
     "{{#items}}{{#if qty == loop.index}}Y{{else}}N{{/if}}{{/items}}",
     "loop rhs is unavailable",
-    "std::optional<int>{}))",
-    ", _loop1.index))");
+    ", _loop1.index))",
+    "std::optional<int>{}))");
   failures += run_ok_forbidden_case(
     cli,
     "{{#items}}{{#if name == this}}Y{{else}}N{{/if}}{{/items}}",
     "this rhs is unavailable",
-    "std::optional<int>{}))",
-    ", _item1))");
+    ", _item1))",
+    "std::optional<int>{}))");
   failures += run_forbidden_case(
     cli,
     "{{#items}}{{#tags}}{{loop.parent.index}}/{{loop.parent.index1}}/{{loop.parent.size}}{{/tags}}{{/items}}",
@@ -499,10 +564,13 @@ int main(int argc, char** argv) {
     cli,
     "{{#if name == loop.key}}K{{else}}N{{/if}}",
     "compare rhs loop.key (map iteration key)");
-  failures += run_reject_case(
+  /** loop.* セクションの {{else}} は if 構文への脱糖でサポートされるようになった
+   *  （旧 TLA 反例の「else 非対応で拒否」は仕様変更により解消） */
+  failures += run_ok_case(
     cli,
     "{{#items}}{{#loop.is_first}}F{{else}}N{{/loop.is_first}}{{/items}}",
-    "loop metadata section with else");
+    "loop metadata section with else (desugared to if)",
+    ".index == 0");
   failures += run_forbidden_case(
     cli,
     "{{#items}}{{{loop.index}}}{{/items}}",
@@ -544,6 +612,18 @@ int main(int argc, char** argv) {
                        make_compare_fixture(0, "", 0));
   failures += run_ok_bytecode_case(cli, "legacy integer comparison payload",
                                   make_compare_fixture(0, "", 1, 8, 3));
+
+  // 12. 範囲外のリテラルインデックス（UINT64_MAX センチネル以外）は拒否されること
+  failures += run_case(cli, "string filter literal index out of range",
+                       make_string_filter_fixture(3, UINT64_MAX));
+  failures += run_case(cli, "string filter literal index2 out of range",
+                       make_string_filter_fixture(UINT64_MAX, 3));
+  failures += run_ok_bytecode_case(cli, "string filter UINT64_MAX sentinel is accepted",
+                                   make_string_filter_fixture(UINT64_MAX, UINT64_MAX));
+  failures += run_case(cli, "join separator literal index out of range",
+                       make_join_fixture(9));
+  failures += run_ok_bytecode_case(cli, "join separator UINT64_MAX sentinel is accepted",
+                                   make_join_fixture(UINT64_MAX));
 
   if (failures == 0) {
     std::cout << "codegen bad .bc rejected\n";

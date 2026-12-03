@@ -70,6 +70,7 @@ auto r = bc.render(User{"Alice", 30});
 ### 1.4 コンテナのサイズ (`{{field.size}}`)
 
 ベクトル・マップ・セットなどコンテキストフィールドの要素数を出力します。`std::size_t` として出力されるため、数値フィルターとの組み合わせも可能です。
+`std::forward_list` 等の `size()` を持たない iterable も begin()/end() の走査で要素数を数えます。
 
 ```cpp
 struct Data {
@@ -89,6 +90,23 @@ auto r2 = injamm::render<injamm::fixed_string("Count: {{users.size}}")>(
 // 空コンテナ
 auto r3 = injamm::render<injamm::fixed_string("{{users.size}}")>(Data{});
 // r3 == "0"
+```
+
+ドットパスの末尾にも `.size` を付けられます。また、フィルタ付きの `.size` は
+要素数を値としてフィルタに渡します（VM / NTTP / AOT コード生成の 3 経路で同一挙動）。
+
+```cpp
+struct Info  { std::vector<std::string> tags{"a", "b"}; };
+struct Item  { Info info; };
+struct Data  { std::vector<Item> items{{}, {}}; Info info; };
+
+// ループ内のドットパス .size（要素に無ければルート型を走査）
+auto r4 = injamm::engine<Data>("{{#items}}[{{info.tags.size}}]{{/items}}").render(Data{});
+// r4 == "[2][2]"
+
+// フィルタ付き .size
+auto r5 = injamm::engine<Data>("{{info.tags.size | add(10)}}").render(Data{});
+// r5 == "12"
 ```
 
 ---
@@ -311,7 +329,14 @@ auto bc3 = injamm::engine<Data>("before{{#users}}{{name}}{{else}}empty{{/users}}
 | `take_last(n)` | 末尾 n 個のみを残す | `{{#items \\| take_last(2)}}` |
 | `skip_last(n)` | 末尾 n 個を捨てる | `{{#items \\| skip_last(1)}}` |
 | `stride(n,m)` | n 個取得して m 個飛ばすことを繰り返す | `{{#items \\| stride(2,1)}}` |
-| `join("sep")` | 要素間に区切り文字列を挿入（出力時に結合） | `{{#items \\| join(", ")}}` |
+| `join("sep")` | 要素間に区切り文字列を挿入（出力時に結合。`join("")` は空区切りとして有効。引用符内の `\|` はフィルタ区切りとして扱わないため `join("\|")` も書ける） | `{{#items \| join(", ")}}` |
+
+フィルタは**左から右に畳み込まれます**。各フィルタは直前のフィルタの結果シーケンスに対して適用されるため、`stride(1,1) | skip(1)` は「stride 結果 `[1,3,5]` の先頭 1 を捨てる」=`[3,5]` になります。
+
+```cpp
+// {1,2,3,4,5,6} に対して stride(1,1) → [1,3,5]、その後 skip(1) → [3,5]
+auto rs = injamm::engine<std::vector<int>>("{{#this | stride(1,1) | skip(1)}}{{this}}{{/this}}");
+rs.render(std::vector<int>{1,2,3,4,5,6}); // → "35"
 
 ```cpp
 // reverse + take + loop 変数はフィルタ後の集合に対して計算される
@@ -321,9 +346,27 @@ auto r = injamm::render<injamm::fixed_string(
 // r == "[0:5][1:4]"
 
 // join はセクション内の {{this}} 出力を区切り文字で結合
+// （continue で描画を飛ばした要素の前後にも余分な区切りは出力されない）
 auto r2 = injamm::render<injamm::fixed_string(
   "{{#items | join(\", \")}}{{this}}{{/items}}")>(std::vector<std::string>{"a","b","c"});
 // r2 == "a, b, c"
+
+// 末尾要素を continue しても trailing delimiter は出力されない
+auto r2b = injamm::render<injamm::fixed_string(
+  "{{#items | join(\", \")}}{{#if loop.is_last}}{{#continue}}{{/if}}{{this}}{{/items}}")>(
+  std::vector<std::string>{"a","b","c"});
+// r2b == "a, b"
+
+// 出力後に continue した要素は、その出力も区切りも破棄される
+auto r2c = injamm::render<injamm::fixed_string(
+  "{{#items | join(\", \")}}<{{this}}>{{#if loop.index == 1}}{{#continue}}{{/if}}{{/items}}")>(
+  std::vector<int>{1, 2, 3});
+// r2c == "<1>, <3>"
+
+// 区切りに '|' を含めることもできる（引用符内のパイプはフィルタ区切りとして扱わない）
+auto r2d = injamm::render<injamm::fixed_string(
+  "{{#items | join(\"|\")}}{{this}}{{/items}}")>(std::vector<int>{1, 2, 3});
+// r2d == "1|2|3"
 
 // stride
 auto r3 = injamm::engine<std::vector<int>>("{{#this | stride(2,1)}}{{this}} {{/this}}");
@@ -390,6 +433,39 @@ template <> struct glz::meta<Pair> {
 
 auto bc = injamm::engine<Pair>("{{#if lhs > rhs}}gt{{/if}}");
 bc.render(Pair{10, 3}); // r == "gt"
+```
+
+型が混在する場合の扱い（VM / NTTP / AOT で同じ規則）:
+
+- **数値と数値文字列**: 文字列側が整数として解釈できる場合は数値比較します
+  （`{{#if target == numstr}}`、`numstr == "20"` は真）。
+- **数値と非数値文字列**: 等しくないため `==` は常に偽、`!=` は常に真です。
+- **enum と列挙子名**: 文字列リテラルや文字列変数が列挙子名として解決できる場合は
+  その値と比較します（`{{#if color == "green"}}`）。ループ要素の enum フィールドでも
+  動作します。
+
+```cpp
+enum class Color { red, green, blue };
+struct Elem  { Color color{Color::red}; };
+struct Mixed {
+  std::vector<Elem> items{{Color::red}, {Color::green}, {Color::blue}};
+  int               target{20};
+  std::string       numstr{"20"};
+};
+
+template <> struct glz::meta<Elem> {
+  static constexpr auto value = glz::object("color", &Elem::color);
+};
+template <> struct glz::meta<Mixed> {
+  static constexpr auto value =
+    glz::object("items", &Mixed::items, "target", &Mixed::target, "numstr", &Mixed::numstr);
+};
+
+auto r = injamm::engine<Mixed>("{{#if target == numstr}}Y{{else}}N{{/if}}").render(d);
+// r == "Y"
+
+auto r2 = injamm::engine<Mixed>("{{#items}}{{#if color == \"green\"}}G{{else}}-{{/if}}{{/items}}").render(d);
+// r2 == "-G-"
 ```
 
 ### 6.4 論理演算 (`{{#if a || b}}`, `{{#if a && b}}`, `{{#if !a}}`)
@@ -497,8 +573,28 @@ auto r = injamm::render<injamm::fixed_string(
 // r == "0:Alice, 1:Bob, 2:Charlie."
 ```
 
-ループ変数は `{{#loop.is_first}}...{{/loop.is_first}}` のようにセクションキーとしても使用できます（§8.1-8.4 参照）。
+ループ変数は `{{#loop.is_first}}...{{/loop.is_first}}` のようにセクションキーとしても使用できます（§8.1-8.6 参照）。
 またネストしたループでは `parent` を連結して親ループの変数にアクセスできます。
+
+**比較式でのループ変数**（`{{#if loop.index == 1}}` 等）では、`loop.*` / `loop.parent.*` は数値化されます
+（`is_first` / `is_last` / `is_even` / `is_odd` は真偽値を `0` / `1` として比較）。右辺が変数のとき
+（`{{#if loop.index == loop.parent.index}}`、`{{#if score == target}}` 等）も同様に実行時解決されます。
+
+**未知のメンバー**（`{{#if loop.foo}}` 等の、`loop` の既知メンバー以外）はメタ変数ではなく
+値側の実在フィールドとして解決されます（現在値 → ルートの順で `loop.foo` / ドットパスを走査）。
+ループ内でも要素側に実在しなければルート型のフィールドが使われます。
+
+```cpp
+struct RootLoop { std::string foo{"ROOT"}; };
+struct RootLoopData {
+  std::vector<std::string> items{"a", "b"};
+  RootLoop                 loop;
+};
+
+// 要素に loop フィールドが無い場合はルート型の loop.foo にフォールバック
+auto r = injamm::engine<RootLoopData>("{{#items}}[{{loop.foo}}]{{/items}}").render(d);
+// r == "[ROOT][ROOT]"
+```
 
 ```cpp
 struct Group {
@@ -563,6 +659,46 @@ auto r = injamm::render<injamm::fixed_string(
   "{{#users}}{{name}}{{^loop.is_last}}, {{/^loop.is_last}}{{/users}}")>(
   Data{{{"Alice", 30}, {"Bob", 25}}, ""});
 // r == "Alice, Bob."
+```
+
+loop.* セクションは `{{else}}` 節をサポートします（if 構文と同一機構で処理されます）。
+
+```cpp
+auto r = injamm::render<injamm::fixed_string(
+  "{{#users}}{{#loop.is_first}}F{{else}}N{{/loop.is_first}}{{/users}}")>(
+  Data{{{"Alice", 30}, {"Bob", 25}}, ""});
+// r == "FN"
+```
+
+### 8.5 `{{#loop.key}}...{{/loop.key}}`
+
+現在のキーが空でない（マップ反復中である）場合に本体を描画します。ベクタ反復時は
+キーが空のため else 節側が描画されます。
+
+```cpp
+auto r = injamm::engine<MapData>("{{#config}}{{#loop.key}}K{{else}}E{{/loop.key}}{{/config}}").render(map_data);
+// r == "KK"（マップ反復時は常にキーが存在）
+
+auto r2 = injamm::engine<VecData>("{{#items}}{{#loop.key}}K{{else}}E{{/loop.key}}{{/items}}").render(vec_data);
+// r2 == "EEE"（ベクタ反復時はキーが空）
+```
+
+### 8.6 `{{#loop.parent.is_first}}...{{/loop.parent.is_first}}`
+
+ネストしたループで親ループのメタデータを条件にします。親ループが実在する場合は
+その真偽で本体を 1 回だけ描画し、親が存在しない場合は実在フィールドの走査に
+フォールバックします（`loop.parent.*` という名前の実在フィールドがある場合の扱い）。
+
+```cpp
+auto r = injamm::render<injamm::fixed_string(
+  "{{#groups}}{{#items}}{{#loop.parent.is_first}}P{{else}}E{{/loop.parent.is_first}}{{/items}}{{/groups}}")>(
+  Nested{{{{1, 2}}, {{3}}}});
+// r == "PPEE"（最初のグループの要素は P、それ以降は E）
+
+auto r2 = injamm::render<injamm::fixed_string(
+  "{{#groups}}{{#items}}{{^loop.parent.is_first}}N{{/loop.parent.is_first}}{{/items}}{{/groups}}")>(
+  Nested{{{{1, 2}}, {{3}}}});
+// r2 == "N"（2 番目のグループの要素のみ N）
 ```
 
 ---
