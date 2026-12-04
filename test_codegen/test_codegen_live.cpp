@@ -51,6 +51,7 @@
 #include "case_cmp_string_literal.hpp"
 #include "case_cmp_empty_string.hpp"
 #include "case_cmp_float_rhs.hpp"
+#include "case_cmp_size_rhs.hpp"
 #include "case_size_if.hpp"
 #include "case_size_cmp.hpp"
 #include "case_size_section.hpp"
@@ -488,6 +489,10 @@ int main() {
     [](auto const& data) { return generated::case_cmp_empty_string(data); });
   live_expect_check("compare float literal rhs/true", "{{#if ratio == 1.5}}Y{{else}}N{{/if}}", "Y", d, d,
     [](auto const& data) { return generated::case_cmp_float_rhs(data); });
+  live_expect_check("compare size rhs/true", "{{#if qty == tags.size}}Y{{else}}N{{/if}}", "Y", d, d,
+    [](auto const& data) { return generated::case_cmp_size_rhs(data); });
+  live_expect_check("compare size rhs/false", "{{#if qty == tags.size}}Y{{else}}N{{/if}}", "N", d2, d2,
+    [](auto const& data) { return generated::case_cmp_size_rhs(data); });
   live_expect_check("compare float literal rhs/false", "{{#if ratio == 1.5}}Y{{else}}N{{/if}}", "N", d2, d2,
     [](auto const& data) { return generated::case_cmp_float_rhs(data); });
   live_expect_check("size in if/true", "{{#if items.size}}Y{{else}}N{{/if}}", "Y", d, d,

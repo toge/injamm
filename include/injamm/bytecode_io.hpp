@@ -742,6 +742,7 @@ inline error_code validate_bc_one(bytecode const& b) {
       bool         saw_else = false;
     };
     std::vector<open_block> blocks;
+    int nesting = 0;  // block ネスト深さ（コンパイラ max_nesting_depth と同じ上限で深さ爆発を拒否）
     for (std::size_t i = 0; i < n_ins; ++i) {
       auto const& inst = b.instructions[i];
       // jump target は現在位置より前方の命令のみ（後方/自己ジャンプは無限ループになり得る）
@@ -753,19 +754,25 @@ inline error_code validate_bc_one(bytecode const& b) {
         case bc_opcode::emit_litvar:
         case bc_opcode::emit_litvar_raw:
           if (inst.operand >= n_lit || inst.operand2 >= n_var) return error_code::syntax_error;
+          if (b.var_refs[inst.operand2].is_size_ref) return error_code::syntax_error;  // .size は専用命令経路のみ
           break;
         case bc_opcode::emit_var:
         case bc_opcode::emit_var_raw:
-        case bc_opcode::emit_var_size:
         case bc_opcode::emit_at_root_field:
         case bc_opcode::emit_at_root_field_raw:
           if (inst.operand >= n_var) return error_code::syntax_error;
+          if (b.var_refs[inst.operand].is_size_ref) return error_code::syntax_error;   // emit_var_size 専用
+          break;
+        case bc_opcode::emit_var_size:
+          if (inst.operand >= n_var) return error_code::syntax_error;
+          if (!b.var_refs[inst.operand].is_size_ref) return error_code::syntax_error;  // 逆も不正
           break;
         case bc_opcode::emit_section:
         case bc_opcode::emit_inverted: {
           if (inst.operand2 >= n_var) return error_code::syntax_error;
           if (!jump_ok(inst.operand)) return error_code::syntax_error;
           if (inst.operand3 != 0 && !jump_ok(inst.operand3)) return error_code::syntax_error;
+          if (++nesting > 256) return error_code::syntax_error;  // max_nesting_depth と同一上限
           blocks.push_back({block_kind::section_like, false});
           break;
         }
@@ -777,6 +784,7 @@ inline error_code validate_bc_one(bytecode const& b) {
           if (inst.operand2 >= n_var) return error_code::syntax_error;
           if (!jump_ok(inst.operand)) return error_code::syntax_error;
           if ((inst.op == bc_opcode::emit_if_or || inst.op == bc_opcode::emit_if_and) && inst.operand3 >= n_var) return error_code::syntax_error;
+          if (++nesting > 256) return error_code::syntax_error;
           blocks.push_back({block_kind::condition, false});
           break;
         case bc_opcode::emit_if_eq:
@@ -788,6 +796,7 @@ inline error_code validate_bc_one(bytecode const& b) {
           if (inst.operand2 >= n_var) return error_code::syntax_error;
           if (!jump_ok(inst.operand)) return error_code::syntax_error;
           if (!is_valid_compare_ref(b.var_refs[inst.operand2])) return error_code::syntax_error;
+          if (++nesting > 256) return error_code::syntax_error;
           blocks.push_back({block_kind::condition, false});
           break;
         case bc_opcode::resolve_filtered:
@@ -806,11 +815,13 @@ inline error_code validate_bc_one(bytecode const& b) {
           if (blocks.empty() || blocks.back().kind != block_kind::section_like) return error_code::syntax_error;
           if (inst.operand != 0 && inst.operand > n_ins) return error_code::syntax_error;
           blocks.pop_back();
+          --nesting;
           break;
         case bc_opcode::emit_endif:
           if (blocks.empty() || blocks.back().kind != block_kind::condition) return error_code::syntax_error;
           if (inst.operand != 0 && inst.operand > n_ins) return error_code::syntax_error;
           blocks.pop_back();
+          --nesting;
           break;
         case bc_opcode::emit_at_section:
         case bc_opcode::emit_at_inverted:
@@ -819,9 +830,13 @@ inline error_code validate_bc_one(bytecode const& b) {
           blocks.push_back({block_kind::section_like, false});
           break;
         case bc_opcode::filter_string:
+          if (inst.operand2 > 64 || !is_valid_string_filter(static_cast<string_filter>(inst.operand2))) return error_code::syntax_error;
+          break;
         case bc_opcode::filter_int:
+          if (inst.operand2 > 64 || !is_valid_int_filter(static_cast<int_filter>(inst.operand2))) return error_code::syntax_error;
+          break;
         case bc_opcode::filter_float:
-          if (inst.operand2 > 64) return error_code::syntax_error;
+          if (inst.operand2 > 64 || !is_valid_float_filter(static_cast<float_filter>(inst.operand2))) return error_code::syntax_error;
           break;
         case bc_opcode::emit_filtered:
         case bc_opcode::emit_filtered_raw:

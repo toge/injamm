@@ -7094,3 +7094,91 @@ TEST_CASE("loop metadata wins over user field collision", "[injamm][loop][v7]") 
   REQUIRE(r.has_value());
   CHECK(*r == "[0:0:USER][0:1:USER][1:0:A]");
 }
+
+/** @brief 比較右辺の .size（{{#if qty == tags.size}}）— AOT 生成コードの ill-formed 回帰 */
+struct CmpSizeRhsData {
+  int                      qty{3};
+  std::vector<std::string> tags{"a", "b", "c"};
+};
+template <> struct glz::meta<CmpSizeRhsData> {
+  static constexpr auto value = glz::object("qty", &CmpSizeRhsData::qty, "tags", &CmpSizeRhsData::tags);
+};
+
+TEST_CASE("compare with size rhs", "[injamm][compare][size][v7]") {
+  CmpSizeRhsData d;
+  auto r = injamm::engine<CmpSizeRhsData>("{{#if qty == tags.size}}Y{{else}}N{{/if}}").render(d);
+  REQUIRE(r.has_value());
+  CHECK(*r == "Y");
+
+  CmpSizeRhsData d2{2};
+  auto r2 = injamm::engine<CmpSizeRhsData>("{{#if qty == tags.size}}Y{{else}}N{{/if}}").render(d2);
+  REQUIRE(r2.has_value());
+  CHECK(*r2 == "N");
+
+  auto r3 = injamm::engine<CmpSizeRhsData>("{{#if qty != tags.size}}Y{{else}}N{{/if}}").render(d2);
+  REQUIRE(r3.has_value());
+  CHECK(*r3 == "Y");
+}
+
+/** @brief 文字列 LHS と浮動小数リテラル RHS（VM/AOT 同一規則） */
+TEST_CASE("compare string lhs with float literal rhs", "[injamm][compare][v7]") {
+  CmpFloatStrData d;  // price=1.5, text="1.5"
+  auto r = injamm::engine<CmpFloatStrData>("{{#if text != 2.5}}Y{{else}}N{{/if}}").render(d);
+  REQUIRE(r.has_value());
+  CHECK(*r == "Y");
+
+  auto r2 = injamm::engine<CmpFloatStrData>("{{#if text == 1.5}}Y{{else}}N{{/if}}").render(d);
+  REQUIRE(r2.has_value());
+  CHECK(*r2 == "Y");
+}
+
+/** @brief 256 を超える block ネスト（深さ爆発 DoS）は拒否する */
+TEST_CASE("bytecode v7 deep block nesting rejected", "[bytecode_io][v7][error]") {
+  constexpr int         n = 300;
+  std::stringstream     ss;
+  constexpr char        magic[] = {'I', 'J', 'B', 'C'};
+  ss.write(magic, 4);
+  injamm::detail::write_u32_le(ss, injamm::detail::bytecode_version);
+  ss.put(0);                            // is_simple
+  injamm::detail::write_u64_le(ss, 0);  // literal_total_size
+  injamm::detail::write_u64_le(ss, 2 * n + 1);  // instruction count
+  for (int i = 0; i < n; ++i) {
+    ss.put(static_cast<char>(injamm::detail::bc_opcode::emit_section));
+    injamm::detail::write_u32_le(ss, static_cast<std::uint32_t>(2 * n));  // 前方ジャンプ（halt へ）
+    injamm::detail::write_u32_le(ss, 0);                                  // var index 0
+    injamm::detail::write_u32_le(ss, 0);
+  }
+  for (int i = 0; i < n; ++i) {
+    ss.put(static_cast<char>(injamm::detail::bc_opcode::emit_end));
+    injamm::detail::write_u32_le(ss, 0);
+    injamm::detail::write_u32_le(ss, 0);
+    injamm::detail::write_u32_le(ss, 0);
+  }
+  ss.put(static_cast<char>(injamm::detail::bc_opcode::halt));
+  injamm::detail::write_u32_le(ss, 0);
+  injamm::detail::write_u32_le(ss, 0);
+  injamm::detail::write_u32_le(ss, 0);
+  injamm::detail::write_u64_le(ss, 0);  // literal count
+  injamm::detail::write_u64_le(ss, 1);  // var_ref count
+  injamm::detail::write_string(ss, "items");
+  ss.put(0);  // has_dot
+  ss.put(0);  // is_loop_parent
+  ss.put(0);  // compare_rhs_kind
+  injamm::detail::write_string(ss, "");
+  ss.put(0);  // compare_rhs_has_dot
+  injamm::detail::write_u64_le(ss, 0);  // compare_rhs_float
+  ss.put(0);  // filter_flags
+  ss.put(0);  // is_size_ref
+  ss.put(0);  // section_op_count
+  injamm::detail::write_u64_le(ss, 0);  // string filters
+  injamm::detail::write_u64_le(ss, 0);  // int filters
+  injamm::detail::write_u64_le(ss, 0);  // float filters
+  ss.put(0);                            // root_fallback
+  injamm::detail::write_u64_le(ss, 0);  // partial count
+  auto data = ss.str();
+
+  auto bytes = std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(data.data()), data.size());
+  auto result = injamm::load_bytecode<BcRootData>(bytes);
+  REQUIRE_FALSE(result.has_value());
+  REQUIRE(result.error().ec == injamm::error_code::syntax_error);
+}

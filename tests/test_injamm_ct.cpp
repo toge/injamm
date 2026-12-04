@@ -3673,3 +3673,25 @@ TEST_CASE("ct_size_in_section", "[injamm][ct][size][v7]") {
   REQUIRE(r.has_value());
   CHECK(*r == "Y");
 }
+
+/** @brief 比較右辺の .size（AOT 生成コードの ill-formed 回帰） */
+struct CtCmpSizeRhsData {
+  int                      qty{3};
+  std::vector<std::string> tags{"a", "b", "c"};
+};
+template <> struct glz::meta<CtCmpSizeRhsData> {
+  static constexpr auto value = glz::object("qty", &CtCmpSizeRhsData::qty, "tags", &CtCmpSizeRhsData::tags);
+};
+
+TEST_CASE("ct_cmp_size_rhs", "[injamm][ct][compare][size][v7]") {
+  auto constexpr tmpl = injamm::fixed_string("{{#if qty == tags.size}}Y{{else}}N{{/if}}");
+  CtCmpSizeRhsData d;
+  auto r = injamm::render<tmpl>(d);
+  REQUIRE(r.has_value());
+  CHECK(*r == "Y");
+
+  CtCmpSizeRhsData d2{2};
+  auto r2 = injamm::render<tmpl>(d2);
+  REQUIRE(r2.has_value());
+  CHECK(*r2 == "N");
+}

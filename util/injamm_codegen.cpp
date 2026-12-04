@@ -819,6 +819,24 @@ class code_generator {
     return !comparison_guard(ref).empty();
   }
 
+  /** @brief 比較のループ文脈依存（LHS / RHS の両方）を判定する
+   *  @details RHS が this / loop.* メタの場合も inactive 時は未解決（VM と同一）なので
+   *  active ガードを要求する。ガードが付いた RHS は inactive 時にガードで偽になるため
+   *  codegen_loop_context{} の既定値（0）と比較されることがない。 */
+  std::string comparison_guard_full(bc::var_ref const& ref) const {
+    auto guard = comparison_guard(ref);
+    if (!guard.empty()) return guard;
+    auto const rhs_kind = static_cast<injamm::detail::compare_operand_kind>(ref.compare_rhs_kind);
+    if (rhs_kind == injamm::detail::compare_operand_kind::this_ ||
+        rhs_kind == injamm::detail::compare_operand_kind::loop_special) {
+      return loop_context_expr() + ".active && ";
+    }
+    if (rhs_kind == injamm::detail::compare_operand_kind::parent_loop_special) {
+      return parent_loop_context_expr() + ".active && ";
+    }
+    return {};
+  }
+
   /** @brief 比較命令の左辺を C++ 式へ変換する */
   std::string resolve_compare_lhs(bc::var_ref const& ref) const {
     /** .size 左辺（{{#if items.size == 2}}）: サイズ値との数値比較（VM handle_emit_if_cmp と同一） */
@@ -899,6 +917,19 @@ class code_generator {
       case injamm::detail::compare_operand_kind::this_:
       case injamm::detail::compare_operand_kind::loop_special:
       case injamm::detail::compare_operand_kind::parent_loop_special: {
+        auto const rhs_text = std::string_view{ref.compare_rhs_text};
+        /** .size 右辺（{{#if id == children.size}}）: base のサイズ値との比較
+         *  （VM handle_emit_if_cmp の .size 右辺と同一規則。素のメンバーアクセスを
+         *  生成すると ill-formed になるため value_size へ正規化する） */
+        if ((kind == injamm::detail::compare_operand_kind::variable ||
+             kind == injamm::detail::compare_operand_kind::field) &&
+            rhs_text.size() > 5 && rhs_text.ends_with(".size") &&
+            injamm::detail::classify_special_var(rhs_text) == injamm::detail::special_var_kind::none) {
+          auto base_ref       = make_compare_rhs_ref(ref);
+          base_ref.key        = std::string{rhs_text.substr(0, rhs_text.size() - 5)};
+          base_ref.has_dot    = base_ref.key.find('.') != std::string::npos;
+          return "static_cast<long long>(value_size(" + resolve_value_access(base_ref) + "))";
+        }
         auto const rhs_ref = make_compare_rhs_ref(ref);
         auto const special = injamm::detail::classify_special_var(rhs_ref.key);
         if (special != injamm::detail::special_var_kind::none) {
@@ -943,7 +974,8 @@ class code_generator {
         return resolve_value_access(rhs_ref);
       }
       case injamm::detail::compare_operand_kind::none: {
-        return std::to_string(ref.int_filters[0].arg);
+        // is_valid_compare_ref が none を拒否するため通常到達しない（防御的に 0）
+        return ref.int_filters.empty() ? "0" : std::to_string(ref.int_filters[0].arg);
       }
       default: {
         return "std::optional<int>{}";
@@ -2626,7 +2658,7 @@ class code_generator {
       auto const lhs = resolve_compare_lhs(ref);
       auto const rhs = get_compare_rhs_expression(ref);
       auto const rhs_kind = compare_rhs_kind_expression(ref);
-      auto const guard = comparison_guard(ref);
+      auto const guard = comparison_guard_full(ref);
       emit("if (" + guard + "codegen_compare(" + compare_opcode_expression(op) + ", " +
            rhs_kind + ", " + lhs + ", " + rhs + ")) {");
       ++indent_;

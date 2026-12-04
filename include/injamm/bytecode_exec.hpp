@@ -2077,6 +2077,17 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
           } else if (instr.op == bc_opcode::emit_if_ne) {
             cond = true;
           }
+        } else if (rhs_is_float) {
+          /** RHS が浮動小数リテラル（{{#if s != 1.5}}）: LHS を数値として解釈して比較
+           *  （AOT compareString の float_literal 経路と同一規則） */
+          long long lv{};
+          if (parse_int_strict(sv, lv)) {
+            cond = compare_values<double>(instr.op, static_cast<double>(lv), rhs_dbl);
+          } else if (double dv{}; parse_float_strict(sv, dv)) {
+            cond = compare_values<double>(instr.op, dv, rhs_dbl);
+          } else if (instr.op == bc_opcode::emit_if_ne) {
+            cond = true;
+          }
         }
       }
     };

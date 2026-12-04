@@ -669,6 +669,8 @@ class bc_compiler {
    */
   void emit_var_size(std::string_view key, [[maybe_unused]] bool raw) {
     auto idx = add_resolved_var_ref(key);
+    /** emit 経路は既に .size を剥がした base キーで来るため、ここで確定させる */
+    bc_.var_refs[idx].is_size_ref = true;
     bc_.add_instruction(bc_opcode::emit_var_size, idx);
   }
 

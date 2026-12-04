@@ -718,8 +718,8 @@ constexpr bool compareEnumVariable(bc_opcode op, L lhs, R const& rhs) noexcept {
     auto const rhs_value = static_cast<long long>(static_cast<std::underlying_type_t<rhs_type>>(rhs));
     return compare_values(op, lhs_value, rhs_value);
   } else if constexpr (std::floating_point<rhs_type>) {
-    (void)rhs;
-    return compare_values(op, lhs_value, 0LL);
+    /** enum と浮動小数: VM handle_emit_if_cmp と同一（long long へ切り捨てて比較） */
+    return compare_values(op, lhs_value, static_cast<long long>(rhs));
   } else if constexpr (std::is_arithmetic_v<rhs_type>) {
     return compare_values(op, lhs_value, static_cast<long long>(rhs));
   } else if constexpr (string_value_v<rhs_type>) {

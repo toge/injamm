@@ -64,14 +64,16 @@ std::string make_compare_fixture(std::uint8_t compare_kind, std::string_view rhs
   put_u64(data, 0);
   put_u64(data, 1);
   put_string(data, "age");
-  data.push_back(0);
-  data.push_back(0);
-  data.push_back(static_cast<char>(compare_kind));
-  put_string(data, rhs_text);
-  data.push_back(0);
-  data.push_back(0);
-  data.push_back(0);
-  put_u64(data, 0);
+  data.push_back(0);      // has_dot
+  data.push_back(0);      // is_loop_parent
+  data.push_back(static_cast<char>(compare_kind));  // compare_rhs_kind
+  put_string(data, rhs_text);                       // compare_rhs_text
+  data.push_back(0);      // compare_rhs_has_dot
+  for (int i = 0; i < 8; ++i) data.push_back(0);  // compare_rhs_float
+  data.push_back(0);      // filter_flags
+  data.push_back(0);      // is_size_ref
+  data.push_back(0);      // section_op_count
+  put_u64(data, 0);       // string filter count
   put_u64(data, int_filter_count);
   for (std::uint64_t i = 0; i < int_filter_count; ++i) {
     data.push_back(static_cast<char>(int_filter));
