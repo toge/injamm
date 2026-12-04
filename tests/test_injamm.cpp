@@ -5280,7 +5280,7 @@ TEST_CASE("bytecode load: truncated data", "[bytecode_io][error]") {
   std::stringstream ss;
   constexpr char    magic[] = {'I', 'J', 'B', 'C'};
   ss.write(magic, 4);
-  injamm::detail::write_u32_le(ss, 1);
+  injamm::detail::write_u32_le(ss, injamm::detail::bytecode_version);
   auto result = injamm::load_bytecode<BcRootData>(ss);
   REQUIRE_FALSE(result.has_value());
   REQUIRE(result.error().ec == injamm::error_code::no_read_input);
@@ -5310,12 +5310,12 @@ TEST_CASE("bytecode load: literal_total_size mismatch", "[bytecode_io][error]") 
   }
 }
 
-/** @brief 文字列フィルタ1件（リテラルインデックス指定）を含む手組み v6 バイトコード */
+/** @brief 文字列フィルタ1件（リテラルインデックス指定）を含む手組み v7 バイトコード */
 static std::string make_filter_litidx_fixture(std::uint64_t idx1, std::uint64_t idx2) {
   std::stringstream ss;
   constexpr char magic[] = {'I', 'J', 'B', 'C'};
   ss.write(magic, 4);
-  injamm::detail::write_u32_le(ss, 6);
+  injamm::detail::write_u32_le(ss, injamm::detail::bytecode_version);
   ss.put(0);                                        // is_simple
   injamm::detail::write_u64_le(ss, 0);              // literal_total_size
   injamm::detail::write_u64_le(ss, 1);              // instruction count
@@ -5376,6 +5376,183 @@ TEST_CASE("bytecode load: UINT64_MAX literal sentinel accepted", "[bytecode_io]"
   std::stringstream in(data);
   auto result = injamm::load_bytecode<BcRootData>(in);
   REQUIRE(result.has_value());
+}
+
+// ---- v7 バージョン統一テスト ----
+
+/** @brief v7 ラウンドトリップ: writer は 7 を出力し、stream/span の両経路で保存→読込→描画が一致する */
+TEST_CASE("bytecode v7 round-trip stream and span", "[bytecode_io][v7]") {
+  auto        eng = injamm::engine<BcUsersData>("{{#users}}{{name}}{{#if age > 20}}(old){{/if}} {{/users}}END");
+  BcUsersData data{{{"Alice", 20}, {"Bob", 25}}};
+  auto        expected = eng.render(data);
+  REQUIRE(expected.has_value());
+
+  std::vector<std::uint8_t> buf;
+  REQUIRE(injamm::save_bytecode(eng.get_bytecode(), buf) == injamm::error_code::none);
+  REQUIRE(buf.size() > 8);
+  std::uint32_t version = 0;
+  std::memcpy(&version, buf.data() + 4, 4);
+  REQUIRE(version == 7);  // writer は常に 7 を出力する
+
+  auto render_of = [&](injamm::expected<injamm::detail::bytecode> loaded) {
+    REQUIRE(loaded.has_value());
+    injamm::engine<BcUsersData> e2(std::move(*loaded));
+    auto                        r = e2.render(data);
+    REQUIRE(r.has_value());
+    REQUIRE(*r == *expected);
+  };
+
+  SECTION("span") {
+    render_of(injamm::load_bytecode<BcUsersData>(std::span<const std::uint8_t>(buf)));
+  }
+  SECTION("stream") {
+    std::stringstream in(std::string(reinterpret_cast<char const*>(buf.data()), buf.size()));
+    render_of(injamm::load_bytecode<BcUsersData>(in));
+  }
+}
+
+/** @brief v6 以下のバイトコードは即拒否される（v7-only。旧 .bc はテンプレートから再生成する） */
+TEST_CASE("bytecode v6 and older rejected", "[bytecode_io][v7][error]") {
+  auto              eng = injamm::engine<BcRootData>("hello");
+  std::stringstream ss;
+  REQUIRE(injamm::save_bytecode(eng.get_bytecode(), ss) == injamm::error_code::none);
+  std::string data = ss.str();
+
+  auto expect_reject = [&](std::uint32_t version) {
+    std::string tam = data;
+    std::memcpy(tam.data() + 4, &version, 4);
+    SECTION("stream") {
+      std::stringstream in(tam);
+      auto              result = injamm::load_bytecode<BcRootData>(in);
+      REQUIRE_FALSE(result.has_value());
+      REQUIRE(result.error().ec == injamm::error_code::type_mismatch);
+    }
+    SECTION("span") {
+      auto bytes = std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(tam.data()), tam.size());
+      auto result = injamm::load_bytecode<BcRootData>(bytes);
+      REQUIRE_FALSE(result.has_value());
+      REQUIRE(result.error().ec == injamm::error_code::type_mismatch);
+    }
+  };
+  expect_reject(1);
+  expect_reject(6);
+  expect_reject(8);
+}
+
+/** @brief emit_if が自分自身（後方）へジャンプする命令グラフは無限ループになるため拒否する */
+TEST_CASE("bytecode v7 backward jump rejected", "[bytecode_io][v7][error]") {
+  std::stringstream ss;
+  constexpr char    magic[] = {'I', 'J', 'B', 'C'};
+  ss.write(magic, 4);
+  injamm::detail::write_u32_le(ss, 7);
+  ss.put(0);                            // is_simple
+  injamm::detail::write_u64_le(ss, 0);  // literal_total_size
+  injamm::detail::write_u64_le(ss, 3);  // instruction count
+  ss.put(static_cast<char>(injamm::detail::bc_opcode::emit_var));
+  injamm::detail::write_u32_le(ss, 0);
+  injamm::detail::write_u32_le(ss, 0);
+  injamm::detail::write_u32_le(ss, 0);
+  ss.put(static_cast<char>(injamm::detail::bc_opcode::emit_if));
+  injamm::detail::write_u32_le(ss, 1);  // operand: 自分自身（pc=1）へジャンプ → 無限ループ
+  injamm::detail::write_u32_le(ss, 0);  // operand2: var index 0
+  injamm::detail::write_u32_le(ss, 0);
+  ss.put(static_cast<char>(injamm::detail::bc_opcode::halt));
+  injamm::detail::write_u32_le(ss, 0);
+  injamm::detail::write_u32_le(ss, 0);
+  injamm::detail::write_u32_le(ss, 0);
+  injamm::detail::write_u64_le(ss, 0);  // literal count
+  injamm::detail::write_u64_le(ss, 1);  // var_ref count
+  injamm::detail::write_string(ss, "app_name");
+  ss.put(0);  // has_dot
+  ss.put(0);  // is_loop_parent
+  ss.put(0);  // compare_rhs_kind
+  injamm::detail::write_string(ss, "");
+  ss.put(0);  // compare_rhs_has_dot
+  ss.put(0);  // filter_flags
+  ss.put(0);  // section_op_count
+  injamm::detail::write_u64_le(ss, 0);  // string filters
+  injamm::detail::write_u64_le(ss, 0);  // int filters
+  injamm::detail::write_u64_le(ss, 0);  // float filters
+  ss.put(0);                            // root_fallback
+  injamm::detail::write_u64_le(ss, 0);  // partial count
+  auto data = ss.str();
+
+  SECTION("span") {
+    auto bytes = std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(data.data()), data.size());
+    auto result = injamm::load_bytecode<BcRootData>(bytes);
+    REQUIRE_FALSE(result.has_value());
+    REQUIRE(result.error().ec == injamm::error_code::syntax_error);
+  }
+  SECTION("stream") {
+    std::stringstream in(data);
+    auto        result = injamm::load_bytecode<BcRootData>(in);
+    REQUIRE_FALSE(result.has_value());
+    REQUIRE(result.error().ec == injamm::error_code::syntax_error);
+  }
+}
+
+/** @brief 対応しない block 構造（endif 単独 / else 単独）は拒否する */
+TEST_CASE("bytecode v7 unmatched block structure rejected", "[bytecode_io][v7][error]") {
+  auto build = [](injamm::detail::bc_opcode op) {
+    std::stringstream ss;
+    constexpr char    magic[] = {'I', 'J', 'B', 'C'};
+    ss.write(magic, 4);
+    injamm::detail::write_u32_le(ss, 7);
+    ss.put(0);                            // is_simple
+    injamm::detail::write_u64_le(ss, 0);  // literal_total_size
+    injamm::detail::write_u64_le(ss, 1);  // instruction count
+    ss.put(static_cast<char>(op));
+    injamm::detail::write_u32_le(ss, 0);
+    injamm::detail::write_u32_le(ss, 0);
+    injamm::detail::write_u32_le(ss, 0);
+    injamm::detail::write_u64_le(ss, 0);  // literal count
+    injamm::detail::write_u64_le(ss, 0);  // var_ref count
+    injamm::detail::write_u64_le(ss, 0);  // partial count
+    return ss.str();
+  };
+
+  auto expect_reject = [](std::string const& data) {
+    auto bytes = std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(data.data()), data.size());
+    auto result = injamm::load_bytecode<BcRootData>(bytes);
+    REQUIRE_FALSE(result.has_value());
+    REQUIRE(result.error().ec == injamm::error_code::syntax_error);
+  };
+  expect_reject(build(injamm::detail::bc_opcode::emit_endif));  // if 無しの endif
+  expect_reject(build(injamm::detail::bc_opcode::emit_else));   // if 無しの else
+}
+
+/** @brief root_fallback が値域外（0..2 以外）の var_ref は拒否する */
+TEST_CASE("bytecode v7 invalid root_fallback rejected", "[bytecode_io][v7][error]") {
+  injamm::detail::bytecode bc;
+  injamm::detail::bc_var_ref ref;
+  ref.key          = "app_name";
+  ref.root_fallback = 3;  // 値域外（0..2）
+  bc.var_refs.push_back(ref);
+  injamm::detail::bc_instruction instr{};
+  instr.op      = injamm::detail::bc_opcode::emit_var;
+  instr.operand = 0;
+  bc.instructions.push_back(instr);
+
+  std::stringstream ss;
+  REQUIRE(injamm::save_bytecode(bc, ss) == injamm::error_code::none);
+
+  auto result = injamm::load_bytecode<BcRootData>(ss);
+  REQUIRE_FALSE(result.has_value());
+  REQUIRE(result.error().ec == injamm::error_code::syntax_error);
+}
+
+/** @brief v7 ファイル末尾に未消費バイトがある場合は拒否する */
+TEST_CASE("bytecode v7 trailing bytes rejected", "[bytecode_io][v7][error]") {
+  auto              eng = injamm::engine<BcRootData>("hello");
+  std::stringstream ss;
+  REQUIRE(injamm::save_bytecode(eng.get_bytecode(), ss) == injamm::error_code::none);
+  std::string data = ss.str();
+  data.push_back('\0');
+
+  auto bytes = std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(data.data()), data.size());
+  auto result = injamm::load_bytecode<BcRootData>(bytes);
+  REQUIRE_FALSE(result.has_value());
+  REQUIRE(result.error().ec == injamm::error_code::syntax_error);
 }
 
 TEST_CASE("partial_nested_engine_render_named", "[injamm][partial][engine]") {

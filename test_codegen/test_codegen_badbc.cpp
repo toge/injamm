@@ -41,13 +41,13 @@ void put_string(std::string& s, std::string_view v) {
 /** @brief ヘッダ + 本体の先頭を組み立てる */
 std::string make_header(std::uint64_t literal_total_size) {
   std::string data = "IJBC";
-  put_u32(data, 6);  // version
+  put_u32(data, 7);  // version（v7-only）
   data.push_back(0); // is_simple
   put_u64(data, literal_total_size);
   return data;
 }
 
-/** @brief 比較命令1件だけを含む v6 バイトコード fixture を組み立てる */
+/** @brief 比較命令1件だけを含む v7 バイトコード fixture を組み立てる */
 std::string make_compare_fixture(std::uint8_t compare_kind, std::string_view rhs_text,
                                  std::uint64_t int_filter_count, std::uint8_t int_filter = 8,
                                  std::int32_t int_arg = 0) {
@@ -83,7 +83,7 @@ std::string make_compare_fixture(std::uint8_t compare_kind, std::string_view rhs
   return data;
 }
 
-/** @brief 文字列フィルタ1件（リテラルインデックス指定）を含む v6 バイトコード fixture を組み立てる */
+/** @brief 文字列フィルタ1件（リテラルインデックス指定）を含む v7 バイトコード fixture を組み立てる */
 std::string make_string_filter_fixture(std::uint64_t idx1, std::uint64_t idx2) {
   std::string data = make_header(0);
   put_u64(data, 1);
@@ -114,7 +114,7 @@ std::string make_string_filter_fixture(std::uint64_t idx1, std::uint64_t idx2) {
   return data;
 }
 
-/** @brief join セクションフィルタ（区切りはリテラルインデックス指定）を含む v6 バイトコード fixture */
+/** @brief join セクションフィルタ（区切りはリテラルインデックス指定）を含む v7 バイトコード fixture */
 std::string make_join_fixture(std::uint64_t sep_idx) {
   std::string data = make_header(0);
   put_u64(data, 2);

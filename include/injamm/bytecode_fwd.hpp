@@ -127,6 +127,11 @@ enum class section_filter_op_kind : std::uint8_t {
   join = 7         /**< 要素間に separator (str_arg1) を挿入。arg1=separator 文字列ID */
 };
 
+/** @brief バイトコード形式のバージョン（v7-only）。
+ *  writer は常にこの値を出力し、全 reader は一致しない入力を即座に拒否する。
+ *  v1–v6 の .bc には互換読み込み・自動変換を提供しない（テンプレートから再生成する）。 */
+inline constexpr std::uint32_t bytecode_version = 7;
+
 struct bytecode;
 
 template <class T>

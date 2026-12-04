@@ -144,470 +144,10 @@ struct bytecode {
 // ============================================================
 // バイナリパーサー
 // ============================================================
-
-/**
- * @brief バイトコードのバイナリ形式を読み込むパーサー
- * @details injamm::detail::read_bytecode_body と同一のフォーマットを
- *          glaze に依存せずに読み込む。リトルエンディアン形式。
- */
-class reader {
-  const char* data_;  /**< 入力バッファへのポインタ */
-  std::size_t pos_ = 0;  /**< 現在の読み込み位置 */
-  std::size_t size_;  /**< バッファサイズ */
-  int version_ = 1;  /**< バイトコードバージョン（v2 以降はセクションフィルタを読み込む） */
-  bool failed_ = false;  /**< 境界違反・上限超過などで読み込みを中断した */
-  static constexpr std::uint64_t max_string_len = 16 * 1024 * 1024;
-  static constexpr std::uint64_t max_instructions = 1 << 20;
-  static constexpr std::uint64_t max_literals = 1 << 20;
-  static constexpr std::uint64_t max_var_refs = 1 << 20;
-  static constexpr std::uint64_t max_partials = 1024;
-  static constexpr std::uint64_t max_filters = 64;
-  static constexpr int max_partial_depth = 64;
-
-public:
-  /**
-   * @brief コンストラクタ
-   * @param data 入力バッファ
-   * @param size バッファサイズ（バイト）
-   */
-  reader(const char* data, std::size_t size) : data_(data), size_(size) {}
-
-  /** @brief 読み込み状態が正常か */
-  bool ok() const { return !failed_ && pos_ <= size_; }
-  /** @brief 現在の読み込み位置 */
-  std::size_t pos() const { return pos_; }
-
-  /** @brief 読み込み失敗を記録する */
-  void fail() { failed_ = true; }
-
-  /** @brief 残りバイト数 */
-  std::size_t remaining() const { return pos_ <= size_ ? size_ - pos_ : 0; }
-
-  /** @brief 1 バイト読み込み */
-  std::uint8_t read_u8() {
-    if (remaining() < 1) { fail(); return 0; }
-    return static_cast<std::uint8_t>(data_[pos_++]);
-  }
-
-  /** @brief 32 ビット符号なし整数をリトルエンディアンで読み込み */
-  std::uint32_t read_u32_le() {
-    if (remaining() < 4) { fail(); return 0; }
-    std::uint32_t v = 0;
-    std::memcpy(&v, data_ + pos_, 4);
-    pos_ += 4;
-    return v;
-  }
-
-  /** @brief 64 ビット符号なし整数をリトルエンディアンで読み込み */
-  std::uint64_t read_u64_le() {
-    if (remaining() < 8) { fail(); return 0; }
-    std::uint64_t v = 0;
-    std::memcpy(&v, data_ + pos_, 8);
-    pos_ += 8;
-    return v;
-  }
-
-  /** @brief 32 ビット符号あり整数をリトルエンディアンで読み込み */
-  std::int32_t read_i32_le() {
-    return static_cast<std::int32_t>(read_u32_le());
-  }
-
-  /** @brief 文字列を長さ前置形式で読み込み（サイズ(64bit) + 実データ） */
-  std::string read_string() {
-    auto len = read_u64_le();
-    // 16MiB 上限 + 減算によるオーバーフロー回避
-    if (failed_ || len > max_string_len || len > remaining()) {
-      fail();
-      return {};
-    }
-    std::string s(data_ + pos_, static_cast<std::size_t>(len));
-    pos_ += static_cast<std::size_t>(len);
-    return s;
-  }
-
-  /** @brief bc_instruction を読み込み */
-  bc::instruction read_instruction() {
-    bc::instruction inst;
-    inst.op = static_cast<bc::opcode>(read_u8());
-    inst.operand = read_u32_le();
-    inst.operand2 = read_u32_le();
-    inst.operand3 = read_u32_le();
-    return inst;
-  }
-
-  /** @brief string_filter_entry を読み込み（文字列引数はリテラルインデックスから復元） */
-  bc::string_filter_entry read_string_filter_entry(std::vector<std::string> const& literals) {
-    bc::string_filter_entry e;
-    e.filter = read_u8();
-    if (!failed_ && !injamm::detail::is_valid_string_filter(static_cast<injamm::detail::string_filter>(e.filter))) {
-      fail();
-      return e;
-    }
-    e.arg1 = read_i32_le();
-    e.arg2 = read_i32_le();
-    auto idx1 = read_u64_le();
-    auto idx2 = read_u64_le();
-    // UINT64_MAX は「文字列なし」の正規値、それ以外の範囲外は改竄として拒否する
-    if (!failed_ && ((idx1 != UINT64_MAX && idx1 >= literals.size()) ||
-                     (idx2 != UINT64_MAX && idx2 >= literals.size()))) {
-      fail();
-      return e;
-    }
-    if (idx1 < literals.size()) e.str_arg1 = literals[static_cast<std::size_t>(idx1)];
-    if (idx2 < literals.size()) e.str_arg2 = literals[static_cast<std::size_t>(idx2)];
-    return e;
-  }
-
-  /** @brief int_filter_entry を読み込み */
-  bc::int_filter_entry read_int_filter_entry() {
-    bc::int_filter_entry e;
-    e.filter = read_u8();
-    if (!failed_ && !injamm::detail::is_valid_int_filter(static_cast<injamm::detail::int_filter>(e.filter))) {
-      fail();
-      return e;
-    }
-    e.arg = read_i32_le();
-    return e;
-  }
-
-  /** @brief float_filter_entry を読み込み */
-  bc::float_filter_entry read_float_filter_entry() {
-    bc::float_filter_entry e;
-    e.filter = read_u8();
-    if (!failed_ && !injamm::detail::is_valid_float_filter(static_cast<injamm::detail::float_filter>(e.filter))) {
-      fail();
-      return e;
-    }
-    e.arg = read_i32_le();
-    return e;
-  }
-
-  /**
-   * @brief bc_var_ref を読み込み
-   * @param literals リテラルテーブル（文字列引数の復元に使用）
-   */
-  bc::var_ref read_var_ref(std::vector<std::string> const& literals) {
-    bc::var_ref ref;
-    ref.key = read_string();
-    ref.has_dot = read_u8() != 0;
-    ref.is_loop_parent = read_u8() != 0;
-    ref.compare_rhs_kind = read_u8();
-    ref.compare_rhs_text = read_string();
-    ref.compare_rhs_has_dot = read_u8() != 0;
-    ref.filter_flags = read_u8();
-    // library bytecode_io と同一の検証（比較種別・特殊フラグ・セクションフィルタ種別）
-    if (!failed_ && !injamm::detail::is_valid_compare_operand_kind(
-                        static_cast<injamm::detail::compare_operand_kind>(ref.compare_rhs_kind))) {
-      fail();
-      return ref;
-    }
-    if (!failed_ && ref.filter_flags > 3) { fail(); return ref; }
-    if (version_ >= 3) {
-      ref.section_op_count = read_u8();
-      for (std::uint8_t si = 0; si < ref.section_op_count && si < bc::var_ref::max_section_ops; ++si) {
-        ref.section_ops[si].kind = static_cast<injamm::detail::section_filter_op_kind>(read_u8());
-        if (!failed_ && !injamm::detail::is_valid_section_filter_op_kind(ref.section_ops[si].kind)) {
-          fail();
-          return ref;
-        }
-        ref.section_ops[si].arg  = static_cast<std::int32_t>(read_u32_le());
-        if (version_ >= 4)
-          ref.section_ops[si].arg2 = static_cast<std::int32_t>(read_u32_le());
-        if (version_ >= 5) {
-          auto idx = read_u64_le();
-          // UINT64_MAX は「区切りなし」の正規値、それ以外の範囲外は改竄として拒否する
-          if (!failed_ && idx != UINT64_MAX && idx >= literals.size()) { fail(); return ref; }
-          if (idx < literals.size()) ref.section_ops[si].str_arg1 = literals[static_cast<std::size_t>(idx)];
-        }
-      }
-    } else if (version_ >= 2) {
-      auto sec_rev = read_u8() != 0;
-      auto sec_take_raw = read_u32_le();
-      if (sec_rev) {
-        ref.section_ops[0] = {injamm::detail::section_filter_op_kind::reverse, 0};
-        ref.section_op_count = 1;
-      }
-      if (sec_take_raw > 0) {
-        auto idx = ref.section_op_count;
-        if (idx < bc::var_ref::max_section_ops) {
-          ref.section_ops[idx] = {injamm::detail::section_filter_op_kind::take, static_cast<std::int32_t>(sec_take_raw - 1u)};
-          ref.section_op_count = idx + 1;
-        }
-      }
-    }
-
-    if (ref.section_op_count > bc::var_ref::max_section_ops) { fail(); return ref; }
-
-    auto fc = read_u64_le();
-    if (failed_ || fc > max_filters) { fail(); return ref; }
-    ref.filters.reserve(static_cast<std::size_t>(fc));
-    for (std::uint64_t i = 0; i < fc && !failed_; ++i)
-      ref.filters.push_back(read_string_filter_entry(literals));
-
-    auto ifc = read_u64_le();
-    if (failed_ || ifc > max_filters) { fail(); return ref; }
-    ref.int_filters.reserve(static_cast<std::size_t>(ifc));
-    for (std::uint64_t i = 0; i < ifc && !failed_; ++i)
-      ref.int_filters.push_back(read_int_filter_entry());
-
-    auto ffc = read_u64_le();
-    if (failed_ || ffc > max_filters) { fail(); return ref; }
-    ref.float_filters.reserve(static_cast<std::size_t>(ffc));
-    for (std::uint64_t i = 0; i < ffc && !failed_; ++i)
-      ref.float_filters.push_back(read_float_filter_entry());
-
-    if (version_ >= 6) {
-      ref.root_fallback = read_u8();
-    }
-
-    return ref;
-  }
-
-  /**
-   * @brief バイトコード本体を読み込み
-   * @details 命令列・リテラルテーブル・変数参照テーブル・partial を再帰的に読み込む。
-   */
-  bc::bytecode read_bytecode_body(int depth = 0) {
-    if (depth > max_partial_depth) { fail(); return {}; }
-    bc::bytecode out;
-    out.is_simple = read_u8() != 0;
-    out.literal_total_size = read_u64_le();
-    if (failed_) return out;
-
-    auto ic = read_u64_le();
-    if (failed_ || ic > max_instructions) { fail(); return out; }
-    out.instructions.reserve(static_cast<std::size_t>(ic));
-    for (std::uint64_t i = 0; i < ic && !failed_; ++i)
-      out.instructions.push_back(read_instruction());
-    if (failed_) return out;
-
-    auto lc = read_u64_le();
-    if (failed_ || lc > max_literals) { fail(); return out; }
-    out.literals.reserve(static_cast<std::size_t>(lc));
-    std::uint64_t literal_bytes = 0;
-    for (std::uint64_t i = 0; i < lc && !failed_; ++i) {
-      out.literals.push_back(read_string());
-      literal_bytes += out.literals.back().size();
-    }
-    if (failed_) return out;
-    // 宣言された literal_total_size と実データの合計が一致しない .bc を拒否する
-    if (out.literal_total_size != literal_bytes) { fail(); return out; }
-
-    auto vc = read_u64_le();
-    if (failed_ || vc > max_var_refs) { fail(); return out; }
-    out.var_refs.reserve(static_cast<std::size_t>(vc));
-    for (std::uint64_t i = 0; i < vc && !failed_; ++i)
-      out.var_refs.push_back(read_var_ref(out.literals));
-    if (failed_) return out;
-
-    auto pc = read_u64_le();
-    if (failed_ || pc > max_partials) { fail(); return out; }
-    out.partial_entries.reserve(static_cast<std::size_t>(pc));
-    for (std::uint64_t i = 0; i < pc && !failed_; ++i) {
-      auto name = read_string();
-      auto local = read_u8() != 0;
-      if (failed_) break;
-      auto partial_bc = new bc::bytecode(read_bytecode_body(depth + 1));
-      out.partial_entries.push_back({std::move(name), local, partial_bc});
-    }
-
-    return out;
-  }
-
-  /** @brief opcode と operand の境界を検証する（library の bytecode_io と同基準） */
-  static bool validate_compare_ref(bc::var_ref const& ref) {
-    if (ref.key.empty() || ref.section_op_count != 0 ||
-        ref.filter_flags != 0 || !ref.filters.empty() || !ref.float_filters.empty()) {
-      return false;
-    }
-    auto const kind = static_cast<injamm::detail::compare_operand_kind>(ref.compare_rhs_kind);
-    auto const eq_kind = static_cast<std::uint8_t>(injamm::detail::int_filter::eq);
-    switch (kind) {
-      case injamm::detail::compare_operand_kind::none:
-      case injamm::detail::compare_operand_kind::int_literal:
-        return ref.compare_rhs_text.empty() && !ref.compare_rhs_has_dot &&
-               ref.int_filters.size() == 1 && ref.int_filters[0].filter == eq_kind;
-      case injamm::detail::compare_operand_kind::string_literal:
-        return ref.int_filters.empty() && !ref.compare_rhs_has_dot;
-      case injamm::detail::compare_operand_kind::variable:
-        return !ref.compare_rhs_text.empty() && ref.int_filters.empty();
-      default:
-        return false;
-    }
-  }
-
-  bool validate_bytecode(bc::bytecode const& bc) {
-    auto const n_lit = bc.literals.size();
-    auto const n_var = bc.var_refs.size();
-    auto const n_ins = bc.instructions.size();
-    auto const n_par = bc.partial_entries.size();
-    for (auto const& inst : bc.instructions) {
-      bool bad = false;
-      if (static_cast<unsigned>(inst.op) > static_cast<unsigned>(bc::opcode::halt)) { fail(); return false; }
-      switch (inst.op) {
-      case bc::opcode::emit_literal:
-        bad = inst.operand >= n_lit;
-        break;
-      case bc::opcode::emit_litvar:
-      case bc::opcode::emit_litvar_raw:
-        bad = inst.operand >= n_lit || inst.operand2 >= n_var;
-        break;
-      case bc::opcode::emit_var:
-      case bc::opcode::emit_var_raw:
-      case bc::opcode::emit_var_size:
-      case bc::opcode::emit_at_root_field:
-      case bc::opcode::emit_at_root_field_raw:
-        bad = inst.operand >= n_var;
-        break;
-      case bc::opcode::emit_section:
-      case bc::opcode::emit_inverted:
-        if (inst.operand2 >= n_var) bad = true;
-        else if (inst.operand == 0 || inst.operand > n_ins) bad = true;
-        else if (inst.operand3 != 0 && inst.operand3 > n_ins) bad = true;
-        break;
-      case bc::opcode::emit_if:
-      case bc::opcode::emit_if_or:
-      case bc::opcode::emit_if_and:
-      case bc::opcode::emit_if_not:
-      case bc::opcode::emit_if_filtered:
-        if (inst.operand2 >= n_var) bad = true;
-        else if (inst.operand == 0 || inst.operand > n_ins) bad = true;
-        else if ((inst.op == bc::opcode::emit_if_or || inst.op == bc::opcode::emit_if_and) && inst.operand3 >= n_var) bad = true;
-        break;
-      case bc::opcode::emit_if_eq:
-      case bc::opcode::emit_if_ne:
-      case bc::opcode::emit_if_gt:
-      case bc::opcode::emit_if_gte:
-      case bc::opcode::emit_if_lt:
-      case bc::opcode::emit_if_lte:
-        if (inst.operand2 >= n_var) bad = true;
-        else if (inst.operand == 0 || inst.operand > n_ins) bad = true;
-        else if (!validate_compare_ref(bc.var_refs[inst.operand2])) bad = true;
-        break;
-      case bc::opcode::resolve_filtered:
-        bad = inst.operand2 >= n_var;
-        break;
-      case bc::opcode::call_partial:
-        bad = inst.operand >= n_par;
-        break;
-      case bc::opcode::emit_else:
-      case bc::opcode::emit_endif:
-      case bc::opcode::emit_end:
-        bad = inst.operand != 0 && inst.operand > n_ins;
-        break;
-      case bc::opcode::emit_at_section:
-      case bc::opcode::emit_at_inverted:
-        bad = inst.operand == 0 || inst.operand > n_ins || inst.operand2 > 4;
-        break;
-      case bc::opcode::filter_string:
-      case bc::opcode::filter_int:
-      case bc::opcode::filter_float:
-        bad = inst.operand2 > 64;
-        break;
-      default:
-        break;
-      }
-      if (bad) { fail(); return false; }
-    }
-    for (auto const& pe : bc.partial_entries) {
-      if (pe.bc && !validate_bytecode(*pe.bc)) return false;
-    }
-    enum class structural_kind { section_like, condition };
-    struct structural_block {
-      structural_kind kind;
-      bool saw_else = false;
-    };
-    std::vector<structural_block> blocks;
-    for (auto const& inst : bc.instructions) {
-      switch (inst.op) {
-        case bc::opcode::emit_section:
-        case bc::opcode::emit_inverted:
-        case bc::opcode::emit_at_section:
-        case bc::opcode::emit_at_inverted:
-          blocks.push_back({structural_kind::section_like, false});
-          break;
-        case bc::opcode::emit_if:
-        case bc::opcode::emit_if_not:
-        case bc::opcode::emit_if_or:
-        case bc::opcode::emit_if_and:
-        case bc::opcode::emit_if_eq:
-        case bc::opcode::emit_if_ne:
-        case bc::opcode::emit_if_gt:
-        case bc::opcode::emit_if_gte:
-        case bc::opcode::emit_if_lt:
-        case bc::opcode::emit_if_lte:
-        case bc::opcode::emit_if_filtered:
-          blocks.push_back({structural_kind::condition, false});
-          break;
-        case bc::opcode::emit_else:
-          if (blocks.empty() || blocks.back().saw_else) {
-            fail();
-            return false;
-          }
-          blocks.back().saw_else = true;
-          break;
-        case bc::opcode::emit_end:
-          if (blocks.empty() || blocks.back().kind != structural_kind::section_like) {
-            fail();
-            return false;
-          }
-          blocks.pop_back();
-          break;
-        case bc::opcode::emit_endif:
-          if (blocks.empty() || blocks.back().kind != structural_kind::condition) {
-            fail();
-            return false;
-          }
-          blocks.pop_back();
-          break;
-        default:
-          break;
-      }
-    }
-    if (!blocks.empty()) {
-      fail();
-      return false;
-    }
-    return true;
-  }
-
-  /**
-   * @brief バイトコードを読み込み
-   * @details マジック "IJBC" + バージョン 1/2/3 のヘッダを検証し、
-   *          バイトコード本体を読み込む。バージョン 1 はセクションフィルタを
-   *          含まない。バージョン 3 からパイプラインモデルを採用。
-   * @return 正常に読み込まれた場合の bytecode、解析失敗時は nullopt
-   */
-  std::optional<bc::bytecode> read_bytecode() {
-    char magic[4]{};
-    if (pos_ + 4 > size_) return std::nullopt;
-    std::memcpy(magic, data_ + pos_, 4);
-    pos_ += 4;
-    if (magic[0] != 'I' || magic[1] != 'J' || magic[2] != 'B' || magic[3] != 'C')
-      return std::nullopt;
-
-    auto version = read_u32_le();
-    if (version == 1) {
-      version_ = 1;
-    } else if (version == 2) {
-      version_ = 2;
-    } else if (version == 3) {
-      version_ = 3;
-    } else if (version == 4) {
-      version_ = 4;
-    } else if (version == 5) {
-      version_ = 5;
-    } else if (version == 6) {
-      version_ = 6;
-    } else {
-      return std::nullopt;
-    }
-
-    auto bc = read_bytecode_body();
-    if (failed_ || !validate_bytecode(bc)) return std::nullopt;
-    return bc;
-  }
-};
+// バイトコード読み込み（v7: ライブラリの load_bytecode に委譲し、
+// stream/span/codegen CLI の 3 reader が同一の検証規則を共有する。
+// 旧 CLI 独立リーダ（bc:: ミラー型への直接パース + validate_bytecode）は削除）
+// ============================================================
 
 // ============================================================
 // C++ コードジェネレーター
@@ -3545,6 +3085,62 @@ struct glz::meta<DummyCtx> {
   static constexpr auto value = glz::object("_dummy", &DummyCtx::_dummy);
 };
 
+/** @brief ライブラリの bytecode をコードジェネレータ入力の bc::bytecode へ変換する。
+ *  検証は load_bytecode 側で完了しているため、ここでは機械的なフィールド複製のみ行う。 */
+bc::bytecode to_bc_bytecode(injamm::detail::bytecode const& src) {
+  bc::bytecode out;
+  out.is_simple          = src.is_simple;
+  out.literal_total_size = src.literal_total_size;
+  out.literals           = src.literals;
+  out.instructions.reserve(src.instructions.size());
+  for (auto const& inst : src.instructions) {
+    out.instructions.push_back(bc::instruction{inst.op, inst.operand, inst.operand2, inst.operand3});
+  }
+  out.var_refs.reserve(src.var_refs.size());
+  for (auto const& ref : src.var_refs) {
+    bc::var_ref r;
+    r.key                  = ref.key;
+    r.has_dot              = ref.has_dot;
+    r.is_loop_parent       = ref.is_loop_parent;
+    r.root_fallback        = ref.root_fallback;
+    r.compare_rhs_kind     = static_cast<std::uint8_t>(ref.compare_rhs_kind);
+    r.compare_rhs_text     = ref.compare_rhs_text;
+    r.compare_rhs_has_dot  = ref.compare_rhs_has_dot;
+    r.filter_flags         = ref.filter_flags;
+    r.section_op_count     = ref.section_op_count;
+    for (std::uint8_t i = 0; i < ref.section_op_count; ++i) {
+      r.section_ops[i].kind     = ref.section_ops[i].kind;
+      r.section_ops[i].arg      = ref.section_ops[i].arg;
+      r.section_ops[i].arg2     = ref.section_ops[i].arg2;
+      r.section_ops[i].str_arg1 = ref.section_ops[i].str_arg1;
+    }
+    r.filters.reserve(ref.filters.size());
+    for (auto const& f : ref.filters) {
+      r.filters.push_back(bc::string_filter_entry{static_cast<std::uint8_t>(f.filter), f.arg1, f.arg2,
+                                                  std::string{f.str_arg1}, std::string{f.str_arg2}});
+    }
+    r.int_filters.reserve(ref.int_filters.size());
+    for (auto const& f : ref.int_filters) {
+      r.int_filters.push_back(bc::int_filter_entry{static_cast<std::uint8_t>(f.filter), f.arg});
+    }
+    r.float_filters.reserve(ref.float_filters.size());
+    for (auto const& f : ref.float_filters) {
+      r.float_filters.push_back(bc::float_filter_entry{static_cast<std::uint8_t>(f.filter), f.arg});
+    }
+    out.var_refs.push_back(std::move(r));
+  }
+  out.partial_entries.reserve(src.partial_entries.size());
+  for (auto const& pe : src.partial_entries) {
+    bc::partial_entry e;
+    e.name  = pe.name;
+    e.local = pe.local;
+    // CLI プロセスは生成後に即終了するため意図的に解放しない
+    e.bc = new bc::bytecode(to_bc_bytecode(*pe.bc));
+    out.partial_entries.push_back(std::move(e));
+  }
+  return out;
+}
+
 /** @brief 使用方法を表示 */
 void print_usage() {
   std::cerr << "用法: injamm_codegen (-i|--input <input.bc> | -e|--expr <template>) "
@@ -3566,8 +3162,9 @@ void print_usage() {
  *
  * @details コマンド引数を解析し、テンプレート文字列またはバイトコードファイルから
  *          C++ レンダリング関数を生成する。-e が指定された場合は engine でテンプレートを
- *          コンパイル後、save_bytecode でバイナリシリアライズして既存の reader に
- *          受け渡す。-i が指定された場合は従来通り .bc ファイルを直接読み込む。
+ *          コンパイル後、save_bytecode でバイナリシリアライズしてライブラリの
+ *          load_bytecode に受け渡す。-i が指定された場合は .bc ファイルを
+ *          load_bytecode<DummyCtx>（v7 専用・共通検証付き）で読み込む。
  *
  * @param argc 引数の個数
  * @param argv 引数の配列
@@ -3608,7 +3205,7 @@ int main(int argc, char* argv[]) {
   if (!expr_tmpl.empty()) {
     /* ---- パス A: テンプレート文字列から直接生成 ---- */
     /* engine でテンプレートをコンパイルし、バイトコードをバイナリ形式にシリアライズする。
-       シリアライズ後は既存の reader で読み込むことで、code_generator とのインタフェースを統一する。 */
+       シリアライズ後は load_bytecode で読み込むことで、code_generator とのインタフェースを統一する。 */
     injamm::engine<DummyCtx> eng(expr_tmpl);
     auto const& real_bc = eng.get_bytecode();
     if (real_bc.error.has_error()) {
@@ -3635,17 +3232,19 @@ int main(int argc, char* argv[]) {
     file.read(binary_data.data(), size);
   }
 
-  /* バイトコードとして解析 */
-  reader r(binary_data.data(), binary_data.size());
-  auto bc = r.read_bytecode();
-  if (!bc) {
-    std::cerr << "エラー: バイトコードの解析に失敗しました\n";
+  /* バイトコードとして解析（v7: ライブラリローダに委譲し、3 reader 共通の検証規則を適用） */
+  auto loaded = injamm::load_bytecode<DummyCtx>(std::span<const std::uint8_t>(
+      reinterpret_cast<const std::uint8_t*>(binary_data.data()), binary_data.size()));
+  if (!loaded) {
+    std::cerr << "エラー: バイトコードの解析に失敗しました: " << loaded.error().message() << "\n";
     return 1;
   }
+  /* 生成器入力型へ変換（loaded は str_arg1 の寿命を担保するため main の間生存） */
+  auto bc = to_bc_bytecode(*loaded);
 
   /* C++ コード生成 */
   code_generator gen(type_name, ns, prefix, no_simd);
-  auto code = gen.generate(*bc);
+  auto code = gen.generate(bc);
   if (!code) {
     std::cerr << "エラー: このテンプレートはコード生成に対応していない機能を含みます: "
               << gen.unsupported_feature() << "\n";

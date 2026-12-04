@@ -1,0 +1,76 @@
+#pragma once
+
+/** @file compare_ops.hpp
+ *  @brief 比較オペランドの共通パース・比較関数（VM / NTTP / AOT で同一規則）
+ *
+ *  @details 文字列 → 数値の変換は整数・浮動小数で分離し、数値比較は単一の
+ *           compare_values に集約する。codegen_helpers.hpp（AOT 生成コード）と
+ *           bytecode_exec.hpp（VM）の双方から include される。
+ */
+
+#include <charconv>
+#include <cstdint>
+#include <optional>
+#include <string_view>
+#include <system_error>
+
+#include "bytecode_fwd.hpp"
+
+namespace injamm::detail {
+
+/** @brief 文字列 → 整数（厳格: 全体が整数として解釈できる場合のみ成功）。
+ *  std::from_chars の整数版は C++23 で constexpr。 */
+constexpr bool parse_int_strict(std::string_view s, long long& out) noexcept {
+  if (s.empty()) return false;
+  auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), out);
+  return ec == std::errc{} && p == s.data() + s.size();
+}
+
+/** @brief 文字列 → 浮動小数（厳格: 全体が十進実数として解釈できる場合のみ成功）。
+ *  std::from_chars の浮動小数版は constexpr ではないため、NTTP からも使える
+ *  自前実装（符号 + 整数部 + 任意の小数部。指数表記は対応しない）。 */
+constexpr bool parse_float_strict(std::string_view s, double& out) noexcept {
+  if (s.empty()) return false;
+  std::size_t i    = 0;
+  bool        neg  = false;
+  if (s[0] == '+' || s[0] == '-') {
+    neg = (s[0] == '-');
+    i   = 1;
+  }
+  std::size_t int_digits = 0;
+  double      value      = 0.0;
+  for (; i < s.size() && s[i] >= '0' && s[i] <= '9'; ++i) {
+    value = value * 10.0 + static_cast<double>(s[i] - '0');
+    ++int_digits;
+  }
+  std::size_t frac_digits = 0;
+  double      frac_scale  = 1.0;
+  if (i < s.size() && s[i] == '.') {
+    ++i;
+    for (; i < s.size() && s[i] >= '0' && s[i] <= '9'; ++i) {
+      frac_scale /= 10.0;
+      value += static_cast<double>(s[i] - '0') * frac_scale;
+      ++frac_digits;
+    }
+  }
+  if (int_digits == 0 && frac_digits == 0) return false;  // 数字を一切含まない
+  if (i != s.size()) return false;                        // 末尾に非数字が残る
+  out = neg ? -value : value;
+  return true;
+}
+
+/** @brief 数値比較の共通ヘルパ（emit_if_eq/ne/gt/gte/lt/lte）。整数・実数共用。 */
+template <class U>
+constexpr bool compare_values(bc_opcode op, U lv, U rv) noexcept {
+  switch (op) {
+  case bc_opcode::emit_if_eq:  return lv == rv;
+  case bc_opcode::emit_if_ne:  return lv != rv;
+  case bc_opcode::emit_if_gt:  return lv > rv;
+  case bc_opcode::emit_if_gte: return lv >= rv;
+  case bc_opcode::emit_if_lt:  return lv < rv;
+  case bc_opcode::emit_if_lte: return lv <= rv;
+  default: return false;
+  }
+}
+
+}  // namespace injamm::detail
