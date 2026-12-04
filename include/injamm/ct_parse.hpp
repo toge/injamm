@@ -43,9 +43,10 @@ struct ct_parse_context {
   push_placeholder(std::string_view key, bool raw,
                    std::span<string_filter_entry const> filter_list = {},
                    std::span<int_filter_entry const> int_filter_list = {},
-                   std::span<float_filter_entry const> float_filter_list = {}) {
+                   std::span<float_filter_entry const> float_filter_list = {},
+                   std::span<std::uint8_t const> filter_order = {}) {
     auto idx = tmpl.size;
-    tmpl.push_placeholder(key, raw, filter_list, int_filter_list, float_filter_list);
+    tmpl.push_placeholder(key, raw, filter_list, int_filter_list, float_filter_list, filter_order);
     return idx;
   }
 
@@ -105,10 +106,11 @@ struct ct_parse_context {
           std::size_t else_start, std::size_t else_end,
           std::span<string_filter_entry const> filter_list = {},
           std::span<int_filter_entry const> int_filter_list = {},
-          std::span<float_filter_entry const> float_filter_list = {}) {
+          std::span<float_filter_entry const> float_filter_list = {},
+          std::span<std::uint8_t const> filter_order = {}) {
     auto idx = tmpl.size;
     tmpl.push_if(expr, then_start, then_end, else_start, else_end,
-                 filter_list, int_filter_list, float_filter_list);
+                 filter_list, int_filter_list, float_filter_list, filter_order);
     return idx;
   }
 
@@ -402,27 +404,31 @@ constexpr void ct_parse_into(ct_parse_context<MaxChunks>& ctx, std::string_view 
       std::vector<string_filter_entry> filter_list;
       std::vector<int_filter_entry> int_filter_list;
       std::vector<float_filter_entry> float_filter_list;
+      std::vector<std::uint8_t> filter_order;
       for (std::size_t fi = 1; fi < parts.size(); ++fi) {
         auto sf = parse_string_filter(parts[fi]);
         if (sf) {
           filter_list.push_back(*sf);
+          filter_order.push_back(0);
           continue;
         }
         auto ifl = parse_int_filter(parts[fi]);
         if (ifl) {
           int_filter_list.push_back(*ifl);
+          filter_order.push_back(1);
           continue;
         }
         auto ffl = parse_float_filter(parts[fi]);
         if (ffl) {
           float_filter_list.push_back(*ffl);
+          filter_order.push_back(2);
           continue;
         }
         /** 未知のフィルタは VM (bc_compile) と同じ unknown_filter エラーにする（旧実装は黙って無視していた） */
         if (ctx.tmpl.parse_error.ec == error_code::none)
           ctx.tmpl.parse_error = error_ctx{tag_start, error_code::unknown_filter, parts[fi]};
       }
-      ctx.push_placeholder(actual_key, true, filter_list, int_filter_list, float_filter_list);
+      ctx.push_placeholder(actual_key, true, filter_list, int_filter_list, float_filter_list, filter_order);
       pos = end + 3;
       if (trim_blocks && pos < tmpl.size()) { if (tmpl[pos] == '\n') ++pos; else if (tmpl[pos] == '\r') { if (pos + 1 < tmpl.size() && tmpl[pos + 1] == '\n') pos += 2; else ++pos; } }
       continue;
@@ -622,20 +628,24 @@ constexpr void ct_parse_into(ct_parse_context<MaxChunks>& ctx, std::string_view 
         std::vector<string_filter_entry> if_filters;
         std::vector<int_filter_entry> if_int_filters;
         std::vector<float_filter_entry> if_float_filters;
+        std::vector<std::uint8_t> if_filter_order;
         for (std::size_t fi = 1; fi < parts.size(); ++fi) {
           auto sf = parse_string_filter(parts[fi]);
           if (sf) {
             if_filters.push_back(*sf);
+            if_filter_order.push_back(0);
             continue;
           }
           auto ifl = parse_int_filter(parts[fi]);
           if (ifl) {
             if_int_filters.push_back(*ifl);
+            if_filter_order.push_back(1);
             continue;
           }
           auto ffl = parse_float_filter(parts[fi]);
           if (ffl) {
             if_float_filters.push_back(*ffl);
+            if_filter_order.push_back(2);
             continue;
           }
           /** 未知のフィルタは VM (bc_compile) と同じ unknown_filter エラーにする（旧実装は黙って無視していた） */
@@ -678,7 +688,7 @@ constexpr void ct_parse_into(ct_parse_context<MaxChunks>& ctx, std::string_view 
 
         /** @brief if チャンクを仮追加（範囲は後で更新） */
         auto chunk_idx = ctx.push_if(expr, 0, 0, 0, 0,
-                                         if_filters, if_int_filters, if_float_filters);
+                                         if_filters, if_int_filters, if_float_filters, if_filter_order);
 
         /** 定数条件の最適化: リテラル整数はコンパイル時に真偽判定し、到達不可能な分岐のパースを省略 */
         bool constant_folded = false;
@@ -1012,27 +1022,31 @@ constexpr void ct_parse_into(ct_parse_context<MaxChunks>& ctx, std::string_view 
       std::vector<string_filter_entry> filter_list;
       std::vector<int_filter_entry> int_filter_list;
       std::vector<float_filter_entry> float_filter_list;
+      std::vector<std::uint8_t> filter_order;
       for (std::size_t fi = 1; fi < parts.size(); ++fi) {
         auto sf = parse_string_filter(parts[fi]);
         if (sf) {
           filter_list.push_back(*sf);
+          filter_order.push_back(0);
           continue;
         }
         auto ifl = parse_int_filter(parts[fi]);
         if (ifl) {
           int_filter_list.push_back(*ifl);
+          filter_order.push_back(1);
           continue;
         }
         auto ffl = parse_float_filter(parts[fi]);
         if (ffl) {
           float_filter_list.push_back(*ffl);
+          filter_order.push_back(2);
           continue;
         }
         /** 未知のフィルタは VM (bc_compile) と同じ unknown_filter エラーにする（旧実装は黙って無視していた） */
         if (ctx.tmpl.parse_error.ec == error_code::none)
           ctx.tmpl.parse_error = error_ctx{tag_start, error_code::unknown_filter, parts[fi]};
       }
-      ctx.push_placeholder(key, raw_via_ampersand, filter_list, int_filter_list, float_filter_list);
+      ctx.push_placeholder(key, raw_via_ampersand, filter_list, int_filter_list, float_filter_list, filter_order);
     }
   }
 }

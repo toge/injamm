@@ -672,11 +672,16 @@ constexpr bool compareArithmeticVariable(bc_opcode op, L lhs, R const& rhs) noex
   } else if constexpr (std::floating_point<rhs_type>) {
     return compare_values(op, static_cast<double>(lhs), static_cast<double>(rhs));
   } else if constexpr (std::is_arithmetic_v<rhs_type>) {
-    auto const rhs_value = static_cast<long long>(rhs);
-    if constexpr (std::floating_point<L>) {
-      return compare_values(op, static_cast<double>(lhs), static_cast<double>(rhs_value));
+    if constexpr (std::is_unsigned_v<rhs_type> && sizeof(rhs_type) == 8 && !std::floating_point<L>) {
+      /** unsigned 64bit RHS は桁落ちしないよう混在比較（VM と同一規則） */
+      return injamm::detail::compare_unsigned_vs_ll(op, static_cast<long long>(lhs), rhs);
     } else {
-      return compare_values(op, static_cast<long long>(lhs), rhs_value);
+      auto const rhs_value = static_cast<long long>(rhs);
+      if constexpr (std::floating_point<L>) {
+        return compare_values(op, static_cast<double>(lhs), static_cast<double>(rhs_value));
+      } else {
+        return compare_values(op, static_cast<long long>(lhs), rhs_value);
+      }
     }
   } else if constexpr (string_value_v<rhs_type>) {
     /** VM handle_emit_if_cmp と同一規則: 数値文字列 RHS は数値比較する（整数・浮動小数を分離） */
@@ -741,9 +746,11 @@ constexpr bool codegen_compare(bc_opcode op, compare_operand_kind rhs_kind, L co
   using lhs_type = std::remove_cvref_t<L>;
   using rhs_type = std::remove_cvref_t<R>;
   if constexpr (injamm::detail::is_std_optional_v<lhs_type>) {
-    (void)lhs;
-    (void)rhs;
-    return false;
+    /** optional LHS は有効値を展開して比較する（VM handle_emit_if_cmp と同一。無効値は偽） */
+    if (!lhs.has_value()) {
+      return false;
+    }
+    return codegen_compare(op, rhs_kind, *lhs, rhs);
   } else if constexpr (codegen_compare_detail::string_value_v<lhs_type>) {
     return codegen_compare_detail::compareString(op, rhs_kind, lhs, rhs);
   } else if constexpr (std::is_enum_v<lhs_type>) {
@@ -799,6 +806,9 @@ constexpr bool codegen_compare(bc_opcode op, compare_operand_kind rhs_kind, L co
       if (rhs_kind == compare_operand_kind::int_literal || rhs_kind == compare_operand_kind::none) {
         if constexpr (std::floating_point<lhs_type>) {
           return codegen_compare_detail::compare_values(op, static_cast<double>(lhs), static_cast<double>(rhs));
+        } else if constexpr (std::is_unsigned_v<lhs_type> && sizeof(lhs_type) == 8) {
+          /** unsigned 64bit は桁落ちしないよう混在比較（VM と同一規則） */
+          return injamm::detail::compare_unsigned_vs_ll(op, lhs, static_cast<long long>(rhs));
         } else {
           return codegen_compare_detail::compare_values(op, static_cast<long long>(lhs), static_cast<long long>(rhs));
         }

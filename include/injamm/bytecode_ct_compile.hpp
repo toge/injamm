@@ -44,6 +44,8 @@ struct ct_var_ref {
   bool has_compare_rhs_str = false;
   /** @brief compare_rhs_str が文字列リテラルではなく変数参照か（to_bytecode で variable 種別に変換） */
   bool compare_rhs_is_var = false;
+  /** @brief 文字列リテラル RHS にエスケープを含むか（to_bytecode で unescape_string_literal を適用） */
+  bool has_compare_rhs_str_escapes = false;
   /** @brief セクションフィルタパイプライン */
   bc_var_ref::section_op section_ops[bc_var_ref::max_section_ops]{};
   std::uint8_t section_op_count = 0;
@@ -123,7 +125,7 @@ struct ct_bytecode_builder {
   /** @brief 文字列比較 RHS を保持する var_ref を追加する（emit_if_cmp 用。空文字リテラルも有効） */
   constexpr std::uint32_t add_var_ref_cmp_str(string_ref key, std::uint32_t field_index, string_ref compare_rhs_str,
                                               std::uint8_t root_fb = root_fb_none,
-                                              bool is_var = false) {
+                                              bool is_var = false, bool str_escapes = false) {
     auto idx = static_cast<std::uint32_t>(bc.var_ref_count);
     auto& r  = bc.var_refs[bc.var_ref_count];
     r.key = key;
@@ -131,6 +133,7 @@ struct ct_bytecode_builder {
     r.compare_rhs_str = compare_rhs_str;
     r.has_compare_rhs_str = true;
     r.compare_rhs_is_var = is_var;
+    r.has_compare_rhs_str_escapes = str_escapes;
     r.root_fallback = root_fb;
     ++bc.var_ref_count;
     return idx;
@@ -187,6 +190,10 @@ bytecode to_bytecode(ct_bytecode<N> const& ct) {
     }
     if (ct.var_refs[i].has_compare_rhs_str) {
       ref.compare_rhs_text.assign(ct.var_refs[i].compare_rhs_str.data, ct.var_refs[i].compare_rhs_str.size);
+      if (ct.var_refs[i].has_compare_rhs_str_escapes && ct.var_refs[i].compare_rhs_is_var == false) {
+        /** VM compile（parse_string_literal）と同一の固定長エスケープ展開 */
+        ref.compare_rhs_text = unescape_string_literal(ref.compare_rhs_text);
+      }
       if (ct.var_refs[i].compare_rhs_is_var) {
         ref.compare_rhs_has_dot = (ref.compare_rhs_text.find('.') != std::string::npos);
         auto const sp = classify_special_var(ref.compare_rhs_text);
@@ -271,6 +278,13 @@ bytecode to_bytecode(ct_bytecode<N> const& ct) {
         else if (f.filter == string_filter::format) flags |= 2;
       }
       ref.filter_flags = flags;
+      /** 命令ストリームの順 = テンプレート記述順。混在チェーンの適用順を保存する */
+      for (std::size_t k = i + 1; k < j; ++k) {
+        auto const op2 = bc.instructions[k].op;
+        if (op2 == bc_opcode::filter_string) ref.filter_order.push_back(0);
+        else if (op2 == bc_opcode::filter_int) ref.filter_order.push_back(1);
+        else if (op2 == bc_opcode::filter_float) ref.filter_order.push_back(2);
+      }
     }
   }
   bc.error = ct.error;
@@ -385,13 +399,16 @@ constexpr ct_parsed_template<N> resolve_field_indices(ct_parsed_template<N> tmpl
 #endif
           if (resolved) break;
 
-          /** 非 enum で == / != の場合: 文字列比較として扱う（空文字リテラルも has_value で区別する） */
+          /** 非 enum で == / != の場合: 文字列比較として扱う（空文字リテラルも has_value で区別する）。
+           *  エスケープ（\n \t \0 等）を含む場合は to_bytecode で展開する（string_view は
+           *  テンプレートを指すため、ここではフラグのみ立てる） */
           if (!resolved && (cmp.op == bc_opcode::emit_if_eq || cmp.op == bc_opcode::emit_if_ne) && str_lit) {
             auto rhs_unescaped = rhs.substr(1, rhs.size() - 2);
             tmpl.texts[i] = lhs;
             tmpl.flags[i] = static_cast<std::uint8_t>(cmp.op);
             tmpl.compare_rhs_strs[i] = rhs_unescaped;
             tmpl.compare_rhs_has_value[i] = 1;
+            tmpl.compare_rhs_str_escapes[i] = (rhs_unescaped.find('\\') != std::string_view::npos) ? 1 : 0;
             idx = lhs_idx;
             break;
           }
@@ -457,11 +474,17 @@ constexpr ct_parsed_template<N> resolve_field_indices(ct_parsed_template<N> tmpl
          *  同一規則。未設定だとループ内 NTTP で {{root_field.size}} が unknown_key になる） */
         if (key.ends_with(".size") && key.size() > 5) {
           auto base_key = key.substr(0, key.size() - 5);
+          /** root.X.size は root 強制の .size（X から root. を剥がす） */
+          bool root_forced = false;
+          if (base_key.starts_with("root.") && base_key.size() > 5) {
+            base_key = base_key.substr(5);
+            root_forced = true;
+          }
           /** 既知 loop メタ（loop.size / loop.parent.size）はメタ参照のまま対象外 */
           auto const key_sp = classify_special_var(key);
           if ((key_sp == special_var_kind::none || key_sp == special_var_kind::loop_unknown ||
                key_sp == special_var_kind::lp_unknown) &&
-              !base_key.starts_with("loop.") && !base_key.starts_with("root.")) {
+              !base_key.starts_with("loop.")) {
             /** .size 専用オペランドへ正規化（VM add_resolved_var_ref と同一規則） */
             tmpl.is_size_refs[i] = 1;
             /** 単一セグメントの base はルート型から field_index を解決（dotted base は実行時走査） */
@@ -484,8 +507,11 @@ constexpr ct_parsed_template<N> resolve_field_indices(ct_parsed_template<N> tmpl
                 break;
               }
             }
-            /** dotted base / ルート型に実在する base はセクション内で値 → ルートの順に解決する */
-            if (inside_section) {
+            /** dotted base / ルート型に実在する base はセクション内で値 → ルートの順に解決する。
+             *  root. 明示は root のみ（値側走査を skip するため proven） */
+            if (root_forced) {
+              tmpl.root_fallbacks[i] = root_fb_proven;
+            } else if (inside_section) {
               tmpl.root_fallbacks[i] = root_fb_unproven;
             }
           }
@@ -564,9 +590,8 @@ template <std::size_t N>
 consteval void compile_chunk_range(ct_bytecode_builder<N>& b,
                                    ct_parsed_template<N> const& chunks,
                                    std::size_t start, std::size_t end) {
-   auto emit_filter_chain = [&](std::size_t idx) {
-     for (std::uint8_t f = 0; f < chunks.filter_count[idx]; ++f) {
-       auto const& sf = chunks.filters[idx][f];
+   /** 文字列フィルタ 1 件を発行する（種別 switch は従来どおり。文字列引数は literals へ登録） */
+   auto emit_ct_string_filter = [&](string_filter_entry const& sf) {
        switch (sf.filter) {
         case string_filter::upper:
         case string_filter::lower:
@@ -630,7 +655,37 @@ consteval void compile_chunk_range(ct_bytecode_builder<N>& b,
           b.emit(bc_opcode::filter_string, 0, static_cast<std::uint32_t>(string_filter::urlencode), UINT32_MAX);
           break;
         }
-      }
+   };
+   auto emit_filter_chain = [&](std::size_t idx) {
+     /** 混在チェーンはテンプレート記述順で発行する（filter_order が空なら従来のグループ順） */
+     if (chunks.filter_order_count[idx] != 0) {
+       std::uint8_t si = 0, ii = 0, fi = 0;
+       for (std::uint8_t t = 0; t < chunks.filter_order_count[idx]; ++t) {
+         switch (chunks.filter_order[idx][t]) {
+           case 0: {
+             auto const& sf = chunks.filters[idx][si++];
+             emit_ct_string_filter(sf);
+             break;
+           }
+           case 1: {
+             auto const& intf = chunks.int_filters[idx][ii++];
+             b.emit(bc_opcode::filter_int, static_cast<std::uint32_t>(intf.arg), static_cast<std::uint32_t>(intf.filter), 0);
+             break;
+           }
+           case 2: {
+             auto const& ff = chunks.float_filters[idx][fi++];
+             b.emit(bc_opcode::filter_float, static_cast<std::uint32_t>(ff.arg), static_cast<std::uint32_t>(ff.filter), 0);
+             break;
+           }
+           default: break;
+         }
+       }
+       return;
+     }
+     for (std::uint8_t f = 0; f < chunks.filter_count[idx]; ++f) {
+       auto const& sf = chunks.filters[idx][f];
+       emit_ct_string_filter(sf);
+     }
      for (std::uint8_t f = 0; f < chunks.int_filter_count[idx]; ++f) {
        auto const& intf = chunks.int_filters[idx][f];
        b.emit(bc_opcode::filter_int, static_cast<std::uint32_t>(intf.arg), static_cast<std::uint32_t>(intf.filter), 0);
@@ -675,6 +730,18 @@ consteval void compile_chunk_range(ct_bytecode_builder<N>& b,
 
         // root.field → resolve_filtered または emit_at_root_field
         if (sv.starts_with("root.")) {
+         /** root.X.size は .size 専用オペランド（root 強制）として emit_var_size 経路へ */
+         auto const rest_for_size = sv.substr(5);
+         if (rest_for_size.size() > 5 && rest_for_size.ends_with(".size") &&
+             chunks.is_size_refs[i]) {
+           auto base_key = rest_for_size.substr(0, rest_for_size.size() - 5);
+           auto vridx = b.add_var_ref({base_key.data(), base_key.size()},
+                                       static_cast<std::uint32_t>(chunks.field_indices[i]),
+                                       root_fb_proven);
+           b.bc.var_refs[vridx].is_size_ref = true;
+           b.emit(bc_opcode::emit_var_size, vridx);
+           break;
+         }
          auto rest = sv.substr(5);
          auto vridx = b.add_var_ref({rest.data(), rest.size()},
                                      static_cast<std::uint32_t>(chunks.field_indices[i]));
@@ -922,7 +989,8 @@ consteval void compile_chunk_range(ct_bytecode_builder<N>& b,
         auto vridx = b.add_var_ref_cmp_str({lhs_key.data(), lhs_key.size()}, field_idx,
                                            {rhs_str.data(), rhs_str.size()},
                                            chunks.root_fallbacks[i],
-                                           chunks.compare_rhs_is_vars[i]);
+                                           chunks.compare_rhs_is_vars[i],
+                                           chunks.compare_rhs_str_escapes[i]);
         mark_lhs_size(vridx);
         b.emit(cmp_op, 0, vridx);
       } else if (negated) {

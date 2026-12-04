@@ -331,7 +331,7 @@ auto r = eng.render(User{"Alice", 30});
 > **[破壊的変更]** バイトコード形式は **v7 のみ** をサポートします。
 > - writer は常に 7 を出力し、loader（stream / span / `injamm_codegen` CLI）は 7 以外を即座に拒否します
 > - v1–v6 の `.bc` に対する互換読み込み・自動変換は提供しません。**既存の `.bc` はテンプレートから再生成してください**
-> - 検証は 3 reader 共通（命令グラフ構造・ジャンプ前方性・block 対応・比較 payload・`root_fallback` 値域・literal/命令数上限・`literal_total_size` 一致・末尾未消費バイト）で、改竄や不正な .bc は `syntax_error` / `type_mismatch` で拒否されます
+> - 検証は 3 reader 共通（命令グラフ構造・ジャンプ前方性・block 対応・**到達可能性と単一 halt**・比較 payload・`root_fallback` 値域・`binding_first` 復元・filter 適用順整合・literal/命令数上限・`literal_total_size` 一致・末尾未消費バイト）で、改竄や不正な .bc は `syntax_error` / `type_mismatch` で拒否されます
 > - C++ API・テンプレート構文は v6 から変更ありません
 
 ### 10. CLI ツール（`injamm_bc` / `injamm_codegen`）

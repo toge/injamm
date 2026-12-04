@@ -84,4 +84,22 @@ constexpr bool compare_values(bc_opcode op, U lv, U rv) noexcept {
   }
 }
 
+/** @brief 符号なし 64bit LHS と long long RHS の混在比較（桁落ちを避ける）。
+ *  unsigned > LLONG_MAX の値を long long へキャストすると負になるため、
+ *  RHS が負なら「非負 LHS > 負 RHS」として判定し、それ以外は unsigned で比較する。 */
+constexpr bool compare_unsigned_vs_ll(bc_opcode op, unsigned long long lv, long long rv) noexcept {
+  if (rv < 0) {
+    switch (op) {
+    case bc_opcode::emit_if_eq:  return false;
+    case bc_opcode::emit_if_ne:  return true;
+    case bc_opcode::emit_if_gt:  return true;
+    case bc_opcode::emit_if_gte: return true;
+    case bc_opcode::emit_if_lt:  return false;
+    case bc_opcode::emit_if_lte: return false;
+    default: return false;
+    }
+  }
+  return compare_values(op, lv, static_cast<unsigned long long>(rv));
+}
+
 }  // namespace injamm::detail

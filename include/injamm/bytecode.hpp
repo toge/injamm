@@ -141,6 +141,9 @@ struct bc_var_ref {
   std::vector<string_filter_entry> filters; /**< 文字列フィルタチェーン */
   std::vector<int_filter_entry> int_filters; /**< 整数フィルタチェーン */
   std::vector<float_filter_entry> float_filters; /**< 実数フィルタチェーン */
+  /** @brief フィルタ適用順（テンプレート記述順）。0=string / 1=int / 2=float。
+   *  混在チェーン（例: add(1) | repeat(2)）を記述どおり左から右に適用するために使用する。 */
+  std::vector<std::uint8_t> filter_order;
 };
 
 /**

@@ -134,6 +134,7 @@ inline void write_var_ref(std::ostream& os, std::vector<std::string> const& lite
   write_u64_le(os, std::bit_cast<std::uint64_t>(ref.compare_rhs_float));
   write_u8(os, ref.filter_flags);
   write_u8(os, ref.is_size_ref ? 1 : 0);
+  write_u8(os, ref.binding_first ? 1 : 0);
   write_u8(os, ref.section_op_count);
   for (std::uint8_t i = 0; i < ref.section_op_count; ++i) {
     write_u8(os, static_cast<std::uint8_t>(ref.section_ops[i].kind));
@@ -155,6 +156,10 @@ inline void write_var_ref(std::ostream& os, std::vector<std::string> const& lite
 
   write_u64_le(os, ref.float_filters.size());
   for (auto const& f : ref.float_filters) write_float_filter_entry(os, f);
+
+  // フィルタ適用順（テンプレート記述順。混在チェーンの順序保持用）
+  write_u64_le(os, ref.filter_order.size());
+  for (auto tag : ref.filter_order) write_u8(os, tag);
 
   /** v6: ルート型フォールバックフラグ（root_fb_*） */
   write_u8(os, ref.root_fallback);
@@ -377,6 +382,7 @@ inline void write_var_ref(std::vector<std::uint8_t>& buf, std::vector<std::strin
   write_u64_le(buf, std::bit_cast<std::uint64_t>(ref.compare_rhs_float));
   write_u8(buf, ref.filter_flags);
   write_u8(buf, ref.is_size_ref ? 1 : 0);
+  write_u8(buf, ref.binding_first ? 1 : 0);
   write_u8(buf, ref.section_op_count);
   for (std::uint8_t i = 0; i < ref.section_op_count; ++i) {
     write_u8(buf, static_cast<std::uint8_t>(ref.section_ops[i].kind));
@@ -394,6 +400,8 @@ inline void write_var_ref(std::vector<std::uint8_t>& buf, std::vector<std::strin
   for (auto const& f : ref.int_filters) write_int_filter_entry(buf, f);
   write_u64_le(buf, ref.float_filters.size());
   for (auto const& f : ref.float_filters) write_float_filter_entry(buf, f);
+  write_u64_le(buf, ref.filter_order.size());
+  for (auto tag : ref.filter_order) write_u8(buf, tag);
   write_u8(buf, ref.root_fallback);
 }
 
@@ -857,6 +865,59 @@ inline error_code validate_bc_one(bytecode const& b) {
       }
     }
     if (!blocks.empty()) return error_code::syntax_error;  // 未閉鎖 block
+
+    // halt はちょうど 1 つで最終命令（複数 halt や halt 後の命令は VM と AOT で出力が分岐する）
+    std::size_t halt_count = 0;
+    for (auto const& inst : b.instructions) {
+      if (inst.op == bc_opcode::halt) ++halt_count;
+    }
+    if (n_ins == 0) {
+      if (halt_count != 0) return error_code::syntax_error;
+    } else if (halt_count != 1 || b.instructions[n_ins - 1].op != bc_opcode::halt) {
+      return error_code::syntax_error;
+    }
+
+    // 到達可能性: pc=0 から順方向フロー（fallthrough + jump target）で辿り、
+    // どの命令にも到達しない命令列は拒否する（VM は到達不能命令を無視するが
+    // AOT は全命令を生成するため出力が分岐する）
+    if (n_ins > 0) {
+      std::vector<std::uint8_t> reach(n_ins, 0);
+      reach[0] = 1;
+      for (std::size_t i = 0; i < n_ins; ++i) {
+        if (!reach[i]) continue;
+        auto const& inst = b.instructions[i];
+        if (inst.op == bc_opcode::halt) continue;         // fallthrough なし
+        if (i + 1 < n_ins) reach[i + 1] = 1;              // 順方向 fallthrough
+        switch (inst.op) {
+          case bc_opcode::emit_if:
+          case bc_opcode::emit_if_or:
+          case bc_opcode::emit_if_and:
+          case bc_opcode::emit_if_not:
+          case bc_opcode::emit_if_eq:
+          case bc_opcode::emit_if_ne:
+          case bc_opcode::emit_if_gt:
+          case bc_opcode::emit_if_gte:
+          case bc_opcode::emit_if_lt:
+          case bc_opcode::emit_if_lte:
+          case bc_opcode::emit_if_filtered:
+          case bc_opcode::emit_else:
+          case bc_opcode::emit_at_section:
+          case bc_opcode::emit_at_inverted:
+            if (inst.operand != 0 && inst.operand <= n_ins) reach[inst.operand] = 1;
+            break;
+          case bc_opcode::emit_section:
+          case bc_opcode::emit_inverted:
+            if (inst.operand <= n_ins) reach[inst.operand] = 1;
+            if (inst.operand3 != 0 && inst.operand3 <= n_ins) reach[inst.operand3] = 1;
+            break;
+          default:
+            break;
+        }
+      }
+      for (std::size_t i = 0; i < n_ins; ++i) {
+        if (!reach[i]) return error_code::syntax_error;
+      }
+    }
     return error_code::none;
 }
 
@@ -933,6 +994,7 @@ bytecode read_bytecode_body(span_cursor& cur, int depth) {
     auto cmp_float    = std::bit_cast<double>(read_u64_le(cur));
     auto filter_flags = read_u8(cur);
     auto is_size_ref  = read_u8(cur) != 0;
+    auto binding_first = read_u8(cur) != 0;
     if (cur.ok && (!is_valid_compare_operand_kind(cmp_kind) || filter_flags > 3)) { cur.ok = false; cur.ec = error_code::syntax_error; return bc; }
     if (!cur.ok) return bc;
 
@@ -946,6 +1008,8 @@ bytecode read_bytecode_body(span_cursor& cur, int depth) {
     ref.compare_rhs_float = cmp_float;
     ref.filter_flags = filter_flags;
     ref.is_size_ref = is_size_ref;
+    /** コンパイル時の束縛実証は文脈型なしには再計算できないため保存する */
+    ref.binding_first = binding_first;
     // セクションフィルタパイプライン
     ref.section_op_count = read_u8(cur);
     if (cur.ok && ref.section_op_count > bc_var_ref::max_section_ops) { cur.ok = false; cur.ec = error_code::syntax_error; return bc; }
@@ -998,6 +1062,29 @@ bytecode read_bytecode_body(span_cursor& cur, int depth) {
       ref.float_filters.push_back(read_float_filter_entry(cur));
     }
     if (!cur.ok) return bc;
+
+    // フィルタ適用順（記述順）。要素数は 3 種の合計と一致しなければならない
+    auto oc = read_u64_le(cur);
+    if (!cur.ok) return bc;
+    if (oc > 192) { cur.ok = false; cur.ec = error_code::syntax_error; return bc; }
+    if (!try_reserve(ref.filter_order, static_cast<std::size_t>(oc), cur)) return bc;
+    for (std::uint64_t j = 0; j < oc; ++j) {
+      if (!cur.ok) break;
+      auto tag = read_u8(cur);
+      if (cur.ok && tag > 2) { cur.ok = false; cur.ec = error_code::syntax_error; return bc; }
+      ref.filter_order.push_back(tag);
+    }
+    if (!cur.ok) return bc;
+    /** 比較 payload（int_filters[0] = {eq, 値}）はフィルタではないため order と合致しない。
+     *  それ以外は order 数 = 3 種のフィルタ合計でなければならない */
+    bool const cmp_payload = (ref.compare_rhs_kind != compare_operand_kind::none &&
+                              ref.filters.empty() && ref.float_filters.empty() &&
+                              ref.int_filters.size() == 1 &&
+                              ref.int_filters[0].filter == int_filter::eq);
+    if (!cmp_payload &&
+        ref.filter_order.size() != ref.filters.size() + ref.int_filters.size() + ref.float_filters.size()) {
+      cur.ok = false; cur.ec = error_code::syntax_error; return bc;
+    }
 
     // ルート型フォールバックフラグ（root_fb_*）
     ref.root_fallback = read_u8(cur);

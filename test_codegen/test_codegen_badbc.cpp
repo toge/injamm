@@ -72,6 +72,7 @@ std::string make_compare_fixture(std::uint8_t compare_kind, std::string_view rhs
   for (int i = 0; i < 8; ++i) data.push_back(0);  // compare_rhs_float
   data.push_back(0);      // filter_flags
   data.push_back(0);      // is_size_ref
+  data.push_back(0);      // binding_first
   data.push_back(0);      // section_op_count
   put_u64(data, 0);       // string filter count
   put_u64(data, int_filter_count);
@@ -79,17 +80,22 @@ std::string make_compare_fixture(std::uint8_t compare_kind, std::string_view rhs
     data.push_back(static_cast<char>(int_filter));
     put_i32(data, int_arg);
   }
-  put_u64(data, 0);
-  data.push_back(0);
-  put_u64(data, 0);
+  put_u64(data, 0);       // float filter count
+  put_u64(data, 0);       // filter order count
+  data.push_back(0);      // root_fallback
+  put_u64(data, 0);       // partial count
   return data;
 }
 
 /** @brief 文字列フィルタ1件（リテラルインデックス指定）を含む v7 バイトコード fixture を組み立てる */
 std::string make_string_filter_fixture(std::uint64_t idx1, std::uint64_t idx2) {
   std::string data = make_header(0);
-  put_u64(data, 1);
+  put_u64(data, 2);
   data.push_back(1); // emit_var
+  put_u32(data, 0);
+  put_u32(data, 0);
+  put_u32(data, 0);
+  data.push_back(43); // halt
   put_u32(data, 0);
   put_u32(data, 0);
   put_u32(data, 0);
@@ -104,6 +110,7 @@ std::string make_string_filter_fixture(std::uint64_t idx1, std::uint64_t idx2) {
   for (int i = 0; i < 8; ++i) data.push_back(0);  // compare_rhs_float
   data.push_back(0);      // filter_flags
   data.push_back(0);      // is_size_ref
+  data.push_back(0);      // binding_first
   data.push_back(0);      // section_op_count
   put_u64(data, 1);       // string filter count
   data.push_back(0);      // string_filter::upper
@@ -113,6 +120,8 @@ std::string make_string_filter_fixture(std::uint64_t idx1, std::uint64_t idx2) {
   put_u64(data, idx2);
   put_u64(data, 0);       // int filter count
   put_u64(data, 0);       // float filter count
+  put_u64(data, 1);       // filter order count
+  data.push_back(0);      // filter_order[0] = string
   data.push_back(0);      // root_fallback
   put_u64(data, 0);       // partial count
   return data;
@@ -121,12 +130,16 @@ std::string make_string_filter_fixture(std::uint64_t idx1, std::uint64_t idx2) {
 /** @brief join セクションフィルタ（区切りはリテラルインデックス指定）を含む v7 バイトコード fixture */
 std::string make_join_fixture(std::uint64_t sep_idx) {
   std::string data = make_header(0);
-  put_u64(data, 2);
+  put_u64(data, 3);
   data.push_back(3); // emit_section
-  put_u32(data, 2);  // body_end = 2（自身の次で終端）
+  put_u32(data, 2);  // body_end = 2（emit_end の次）
   put_u32(data, 0);
   put_u32(data, 0);
   data.push_back(4); // emit_end
+  put_u32(data, 0);
+  put_u32(data, 0);
+  put_u32(data, 0);
+  data.push_back(43); // halt
   put_u32(data, 0);
   put_u32(data, 0);
   put_u32(data, 0);
@@ -141,6 +154,7 @@ std::string make_join_fixture(std::uint64_t sep_idx) {
   for (int i = 0; i < 8; ++i) data.push_back(0);  // compare_rhs_float
   data.push_back(0);      // filter_flags
   data.push_back(0);      // is_size_ref
+  data.push_back(0);      // binding_first
   data.push_back(1);      // section_op_count
   data.push_back(7);      // section_filter_op_kind::join
   put_u32(data, 0);       // arg
@@ -149,6 +163,7 @@ std::string make_join_fixture(std::uint64_t sep_idx) {
   put_u64(data, 0);       // string filter count
   put_u64(data, 0);       // int filter count
   put_u64(data, 0);       // float filter count
+  put_u64(data, 0);       // filter order count
   data.push_back(0);      // root_fallback
   put_u64(data, 0);       // partial count
   return data;
@@ -220,9 +235,14 @@ int run_compare_helper_checks() {
   check(!codegen_compare(bc_opcode::emit_if_eq, compare_operand_kind::variable,
                          helper_level::ready, nested_optional_one),
         "nested optional enum rhs is false");
+  /** optional LHS は有効値を展開して比較する（VM handle_emit_if_cmp と同一）。
+   *  ネスト optional も再帰で展開するため、有効値は最終値で比較される */
+  check(codegen_compare(bc_opcode::emit_if_eq, compare_operand_kind::variable,
+                        nested_optional_int, 3),
+        "nested optional engaged lhs unwraps to the value");
   check(!codegen_compare(bc_opcode::emit_if_eq, compare_operand_kind::variable,
-                         nested_optional_int, 3),
-        "nested optional lhs is false");
+                         std::optional<std::optional<int>>{}, 3),
+        "empty nested optional lhs is false");
   char unterminated_chars[4] = {'t', 'e', 's', 't'};
   static_assert(!codegen_compare_detail::string_value_v<decltype(unterminated_chars)>);
   static_assert(codegen_unsupported_string_v<decltype(unterminated_chars)>);

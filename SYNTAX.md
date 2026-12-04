@@ -366,6 +366,16 @@ auto bc3 = injamm::engine<Data>("before{{#users}}{{name}}{{else}}empty{{/users}}
 
 フィルタは**左から右に畳み込まれます**。各フィルタは直前のフィルタの結果シーケンスに対して適用されるため、`stride(1,1) | skip(1)` は「stride 結果 `[1,3,5]` の先頭 1 を捨てる」=`[3,5]` になります。
 
+**種別が混在するフィルタチェーン**（数値フィルタと文字列フィルタの混合）も
+記述どおり左から右に適用されます（v7）。
+
+```cpp
+struct Data { int qty{3}; };
+// add(1) → "4" → repeat(2) → "44"（逆順 repeat → add なら "33"）
+auto r = injamm::engine<Data>("{{qty | add(1) | repeat(2)}}").render(Data{});
+// r == "44"
+```
+
 ```cpp
 // {1,2,3,4,5,6} に対して stride(1,1) → [1,3,5]、その後 skip(1) → [3,5]
 auto rs = injamm::engine<std::vector<int>>("{{#this | stride(1,1) | skip(1)}}{{this}}{{/this}}");

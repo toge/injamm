@@ -668,7 +668,16 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
     auto const& e = *static_cast<ElemT const*>(elem);
     if constexpr (ct_glz_reflectable<ElemT>) {
       if (sub.empty()) {
-        if constexpr (serializable_v<ElemT>) serialize_value(out, e);
+        /** 現在要素そのもの（{{#items}}{{items}}）。emit_this と同一規則:
+         *  スカラーは serialize_value、reflectable 構造体は JSON で描画する */
+        if constexpr (serializable_v<ElemT>) {
+          serialize_value(out, e);
+        } else if constexpr (ct_glz_reflectable<ElemT> && glz::write_supported<ElemT, glz::JSON>) {
+          /** {{this}} と同一規則: JSON 描画は HTML エスケープする */
+          std::string scratch;
+          (void)glz::write_json(e, scratch);
+          (void)html_escape_into(out, scratch);
+        }
         return true;
       }
       bool found = false;
@@ -1488,13 +1497,10 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
       }
     }
     }
-    for (auto const& f : var_ref.filters) { auto r = apply_string_filter(filtered, f); if (!r) return std::unexpected(r.error()); }
-    for (auto const& f : var_ref.int_filters) {
-      if (auto err = apply_int_filter(filtered, f); !err) return std::unexpected(err.error());
-    }
-    for (auto const& f : var_ref.float_filters) { auto r = apply_float_filter(filtered, f); if (!r) return std::unexpected(r.error()); }
+    /** フィルタの適用は後続の filter_* 命令を 1 件ずつ実行する（テンプレート記述順。
+     *  旧実装は種別ごとのグループ順で適用していたため、add(1) | repeat(2) のような
+     *  混在チェーンで順序が失われていた）。operand は旧互換のスキップ数として保持。 */
     ++pc;
-    pc += instr.operand;
     return {};
   }
 
@@ -2025,7 +2031,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
         break;
     }
 
-    auto do_cmp = [&](auto const& field) {
+    auto do_cmp_field = [&](auto const& field) {
       using FT = std::remove_cvref_t<decltype(field)>;
       if constexpr (std::is_arithmetic_v<FT>) {
         if (rhs_is_float) {
@@ -2034,6 +2040,9 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
         } else if (rhs_num_ok) {
           if constexpr (std::floating_point<FT>) {
             cond = compare_values<double>(instr.op, static_cast<double>(field), static_cast<double>(rhs_num));
+          } else if constexpr (std::is_unsigned_v<FT> && sizeof(FT) == 8) {
+            /** unsigned 64bit は long long へのキャストで桁落ちするため混在比較 */
+            cond = compare_unsigned_vs_ll(instr.op, field, rhs_num);
           } else {
             cond = compare_values<long long>(instr.op, static_cast<long long>(field), rhs_num);
           }
@@ -2089,6 +2098,17 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
             cond = true;
           }
         }
+      }
+    };
+    auto do_cmp = [&](auto const& field) {
+      using FT = std::remove_cvref_t<decltype(field)>;
+      if constexpr (is_std_optional_v<FT>) {
+        /** optional LHS は有効値を展開して比較する（無効値は未解決 = 偽） */
+        if (field.has_value()) {
+          do_cmp_field(*field);
+        }
+      } else {
+        do_cmp_field(field);
       }
     };
     if (ref.special == special_var_kind::this_ && ex.loop_) {

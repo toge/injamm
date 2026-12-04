@@ -5318,8 +5318,12 @@ static std::string make_filter_litidx_fixture(std::uint64_t idx1, std::uint64_t 
   injamm::detail::write_u32_le(ss, injamm::detail::bytecode_version);
   ss.put(0);                                        // is_simple
   injamm::detail::write_u64_le(ss, 0);              // literal_total_size
-  injamm::detail::write_u64_le(ss, 1);              // instruction count
+  injamm::detail::write_u64_le(ss, 2);              // instruction count
   ss.put(static_cast<char>(injamm::detail::bc_opcode::emit_var));
+  injamm::detail::write_u32_le(ss, 0);
+  injamm::detail::write_u32_le(ss, 0);
+  injamm::detail::write_u32_le(ss, 0);
+  ss.put(static_cast<char>(injamm::detail::bc_opcode::halt));
   injamm::detail::write_u32_le(ss, 0);
   injamm::detail::write_u32_le(ss, 0);
   injamm::detail::write_u32_le(ss, 0);
@@ -5334,6 +5338,7 @@ static std::string make_filter_litidx_fixture(std::uint64_t idx1, std::uint64_t 
   injamm::detail::write_u64_le(ss, 0);              // compare_rhs_float
   ss.put(0);                                        // filter_flags
   ss.put(0);                                        // is_size_ref
+  ss.put(0);                                        // binding_first
   ss.put(0);                                        // section_op_count
   injamm::detail::write_u64_le(ss, 1);              // string filter count
   ss.put(0);                                        // string_filter::upper
@@ -5343,6 +5348,8 @@ static std::string make_filter_litidx_fixture(std::uint64_t idx1, std::uint64_t 
   injamm::detail::write_u64_le(ss, idx2);
   injamm::detail::write_u64_le(ss, 0);              // int filter count
   injamm::detail::write_u64_le(ss, 0);              // float filter count
+  injamm::detail::write_u64_le(ss, 1);              // filter order count
+  ss.put(0);                                        // filter_order[0] = string
   ss.put(0);                                        // root_fallback
   injamm::detail::write_u64_le(ss, 0);              // partial count
   return ss.str();
@@ -5473,10 +5480,12 @@ TEST_CASE("bytecode v7 backward jump rejected", "[bytecode_io][v7][error]") {
   injamm::detail::write_u64_le(ss, 0);  // compare_rhs_float
   ss.put(0);  // filter_flags
   ss.put(0);  // is_size_ref
+  ss.put(0);  // binding_first
   ss.put(0);  // section_op_count
   injamm::detail::write_u64_le(ss, 0);  // string filters
   injamm::detail::write_u64_le(ss, 0);  // int filters
   injamm::detail::write_u64_le(ss, 0);  // float filters
+  injamm::detail::write_u64_le(ss, 0);  // filter order count
   ss.put(0);                            // root_fallback
   injamm::detail::write_u64_le(ss, 0);  // partial count
   auto data = ss.str();
@@ -7169,10 +7178,12 @@ TEST_CASE("bytecode v7 deep block nesting rejected", "[bytecode_io][v7][error]")
   injamm::detail::write_u64_le(ss, 0);  // compare_rhs_float
   ss.put(0);  // filter_flags
   ss.put(0);  // is_size_ref
+  ss.put(0);  // binding_first
   ss.put(0);  // section_op_count
   injamm::detail::write_u64_le(ss, 0);  // string filters
   injamm::detail::write_u64_le(ss, 0);  // int filters
   injamm::detail::write_u64_le(ss, 0);  // float filters
+  injamm::detail::write_u64_le(ss, 0);  // filter order count
   ss.put(0);                            // root_fallback
   injamm::detail::write_u64_le(ss, 0);  // partial count
   auto data = ss.str();
@@ -7181,4 +7192,63 @@ TEST_CASE("bytecode v7 deep block nesting rejected", "[bytecode_io][v7][error]")
   auto result = injamm::load_bytecode<BcRootData>(bytes);
   REQUIRE_FALSE(result.has_value());
   REQUIRE(result.error().ec == injamm::error_code::syntax_error);
+}
+
+
+/** @brief optional LHS の比較（VM: 有効値を展開、AOT と同一規則） */
+struct CmpOptData {
+  std::optional<int>         opt{3};
+  std::optional<std::string> os{"x"};
+  std::optional<int>         empty{};
+};
+template <> struct glz::meta<CmpOptData> {
+  static constexpr auto value = glz::object("opt", &CmpOptData::opt, "os", &CmpOptData::os, "empty", &CmpOptData::empty);
+};
+
+TEST_CASE("compare optional lhs", "[injamm][compare][v7]") {
+  CmpOptData d;
+  auto r = injamm::engine<CmpOptData>("{{#if opt == 3}}Y{{else}}N{{/if}}").render(d);
+  REQUIRE(r.has_value());
+  CHECK(*r == "Y");
+
+  auto r2 = injamm::engine<CmpOptData>("{{#if opt == 4}}Y{{else}}N{{/if}}").render(d);
+  REQUIRE(r2.has_value());
+  CHECK(*r2 == "N");
+
+  auto r3 = injamm::engine<CmpOptData>("{{#if os == \"x\"}}Y{{else}}N{{/if}}").render(d);
+  REQUIRE(r3.has_value());
+  CHECK(*r3 == "Y");
+
+  auto r4 = injamm::engine<CmpOptData>("{{#if empty == 1}}Y{{else}}N{{/if}}").render(d);
+  REQUIRE(r4.has_value());
+  CHECK(*r4 == "N");
+}
+
+/** @brief unsigned フィールドの比較（符号混在で桁落ちしない） */
+struct CmpUnsignedData {
+  unsigned long long big{1ull << 63};  // long long では負になる値
+  unsigned int       small{3};
+};
+template <> struct glz::meta<CmpUnsignedData> {
+  static constexpr auto value = glz::object("big", &CmpUnsignedData::big, "small", &CmpUnsignedData::small);
+};
+
+TEST_CASE("compare unsigned lhs", "[injamm][compare][v7]") {
+  CmpUnsignedData d;
+  /** 2^63 は long long へのキャストで負になる → 旧実装は 0 より大きくないと誤判定 */
+  auto r = injamm::engine<CmpUnsignedData>("{{#if big > 0}}Y{{else}}N{{/if}}").render(d);
+  REQUIRE(r.has_value());
+  CHECK(*r == "Y");
+
+  auto r2 = injamm::engine<CmpUnsignedData>("{{#if big == 9223372036854775808}}Y{{else}}N{{/if}}").render(d);
+  REQUIRE(r2.has_value());
+  CHECK(*r2 == "N");  // リテラルは int パース上限のため数値比較にはならない（文字列扱い→偽）
+
+  auto r3 = injamm::engine<CmpUnsignedData>("{{#if small == 3}}Y{{else}}N{{/if}}").render(d);
+  REQUIRE(r3.has_value());
+  CHECK(*r3 == "Y");
+
+  auto r4 = injamm::engine<CmpUnsignedData>("{{#if small != 4}}Y{{else}}N{{/if}}").render(d);
+  REQUIRE(r4.has_value());
+  CHECK(*r4 == "Y");
 }

@@ -596,8 +596,13 @@ class code_generator {
         binding_keys_.emplace(bn, ref.key);
         auto const h       = hex_encode(bn + std::string{'\x1f'} + ref.key);
         auto const proven  = ref.root_fallback == injamm::detail::root_fb_proven;
+        /** v は「束縛セクションの現在要素」。祖先束縛（外側ループ）では現在スコープの
+         *  値（内側要素）ではなく、一致したブロックの要素変数 _itemN を渡す
+         *  （VM try_resolve_loop_binding の親チェーン走査と同一規則。自己参照は
+         *  it->idx == 現在深度のため _itemN == value_expr() と一致する） */
+        auto const elem_expr = "_item" + std::to_string(it->idx);
         return cgns_name() + "::cg_bind" + (proven ? "_p_" : "_") + h + "(" +
-               it->access + ", " + value_expr() + ", " + root_expr() + ")";
+               it->access + ", " + elem_expr + ", " + root_expr() + ")";
       }
     }
     return {};
@@ -695,9 +700,13 @@ class code_generator {
 
   /** @brief 現在値 → ルートの二段解決を含むアクセス式を返す */
   std::string resolve_value_access(bc::var_ref const& ref) const {
-    /** ループ束縛を最優先で解決（VM handle_emit_var の binding_first と同一順） */
-    if (auto acc = resolve_binding_access(ref); !acc.empty()) {
-      return acc;
+    /** .size 参照は束縛に一致させない（{{#fl}}[{{fl.size}}] は root 側コンテナサイズ。
+     *  VM も size 参照には mark_binding_first を適用せず root 実証を優先する） */
+    if (!ref.is_size_ref) {
+      /** ループ束縛を最優先で解決（VM handle_emit_var の binding_first と同一順） */
+      if (auto acc = resolve_binding_access(ref); !acc.empty()) {
+        return acc;
+      }
     }
     return is_value_relative(ref) ? two_stage_access(ref.key) : resolve_access(ref);
   }
@@ -1216,8 +1225,9 @@ class code_generator {
       emit_raw("  if constexpr (codegen_scalar_section_v<S> || codegen_string_section_v<S> || codegen_optional_section_v<S>) {");
       emit_raw("    return (" + fallback + ");");
       if (is_self) {
+        /** 自己参照（{{#items}}{{items}}）は束縛（現在要素 v）そのものを返す（VM と同一） */
         emit_raw("  } else {");
-        emit_raw("    return (" + fallback + ");");
+        emit_raw("    return (v);");
       } else {
         emit_raw("  } else if constexpr (requires { v." + stripped + "; }) {");
         emit_raw("    return (v." + stripped + ");");
@@ -2254,7 +2264,8 @@ class code_generator {
       /** VM と同一規則: continue した要素は出力も区切りも破棄し、非空出力の間だけ区切りを挿入 */
       emit("if (!" + local_slot + ".continue_requested && !" + jbuf + ".empty()) {");
       ++indent_;
-      emit("if (" + jr + ") out.append(" + cpp_string(join_separator) + ");");
+      /** NUL を含む区切りも切断されないよう明示バイト長で append する（先頭要素の前には区切りを出さない） */
+      emit("if (" + jr + ") out.append(" + cpp_string(join_separator) + ", " + std::to_string(join_separator.size()) + "u);");
       emit("out.append(" + jbuf + ");");
       emit(jr + " = true;");
       --indent_;
@@ -2339,7 +2350,7 @@ class code_generator {
     auto op = inst.op;
 
     if (op == bc::opcode::emit_literal) {
-      emit("out.append(" + cpp_string(bc.literals[inst.operand]) + ");");
+      emit("out.append(" + cpp_string(bc.literals[inst.operand]) + ", " + std::to_string(bc.literals[inst.operand].size()) + "u);");
     }
     else if (op == bc::opcode::emit_var) {
       auto const& ref = bc.var_refs[inst.operand];
@@ -2720,14 +2731,14 @@ class code_generator {
       emit("}");
     }
     else if (op == bc::opcode::emit_litvar) {
-      emit("out.append(" + cpp_string(bc.literals[inst.operand]) + ");");
+      emit("out.append(" + cpp_string(bc.literals[inst.operand]) + ", " + std::to_string(bc.literals[inst.operand].size()) + "u);");
       auto const& ref = bc.var_refs[inst.operand2];
       if (!emit_loop_parent_value(ref, false)) {
         emit_value_ref("html_escape_append_value(out, ", ");", ref);
       }
     }
     else if (op == bc::opcode::emit_litvar_raw) {
-      emit("out.append(" + cpp_string(bc.literals[inst.operand]) + ");");
+      emit("out.append(" + cpp_string(bc.literals[inst.operand]) + ", " + std::to_string(bc.literals[inst.operand].size()) + "u);");
       auto const& ref = bc.var_refs[inst.operand2];
       if (!emit_loop_parent_value(ref, true)) {
         emit_value_ref("append_value(out, ", ");", ref);
@@ -2879,7 +2890,7 @@ class code_generator {
       // 汎用文字列フィルタ。文字列引数は VM と同様 var_ref.filters から読む
       // （operand3 は substr の arg2 を除き未使用）。
       auto const kind = static_cast<injamm::detail::string_filter>(inst.operand2);
-      auto const arg = std::to_string(inst.operand);
+      auto const arg = std::to_string(static_cast<std::int32_t>(inst.operand));
       std::string lit1, lit2;
       if (cur_filter_ref_ && filter_str_pos_ < cur_filter_ref_->filters.size()) {
         auto const& fe = cur_filter_ref_->filters[filter_str_pos_++];
@@ -2916,7 +2927,7 @@ class code_generator {
     else if (op == bc::opcode::filter_int) {
       // 汎用整数フィルタ: operand2 = int_filter 種別, operand = arg
       auto const kind = static_cast<injamm::detail::int_filter>(inst.operand2);
-      auto const arg = std::to_string(inst.operand);
+      auto const arg = std::to_string(static_cast<std::int32_t>(inst.operand));
       switch (kind) {
       case injamm::detail::int_filter::abs:     emit("filter_int_abs(_filtered);"); break;
       case injamm::detail::int_filter::hex:     emit("filter_int_hex(_filtered);"); break;
@@ -2943,7 +2954,7 @@ class code_generator {
       auto const kind = static_cast<injamm::detail::float_filter>(inst.operand2);
       switch (kind) {
         case injamm::detail::float_filter::precision:
-          emit("filter_float_precision(_filtered, " + std::to_string(inst.operand) + ");");
+          emit("filter_float_precision(_filtered, " + std::to_string(static_cast<std::int32_t>(inst.operand)) + ");");
           break;
         case injamm::detail::float_filter::round:
           emit("filter_float_round(_filtered, " + std::to_string(inst.operand) + ");");
@@ -3128,7 +3139,8 @@ public:
     std::string accumulated_literals;
     auto flush_literals = [&]() {
       if (!accumulated_literals.empty()) {
-        emit("out.append(" + cpp_string(accumulated_literals) + ");");
+        /** NUL を含むリテラルも切断されないよう明示バイト長で append する */
+        emit("out.append(" + cpp_string(accumulated_literals) + ", " + std::to_string(accumulated_literals.size()) + "u);");
         accumulated_literals.clear();
       }
     };
