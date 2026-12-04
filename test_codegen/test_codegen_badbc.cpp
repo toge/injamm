@@ -18,7 +18,7 @@
 #include <string>
 #include <string_view>
 
-#include "codegen_helpers.hpp"
+#include <injamm/codegen_helpers.hpp>
 #include "codegen_case_types.hpp"
 
 namespace {
@@ -99,7 +99,9 @@ std::string make_string_filter_fixture(std::uint64_t idx1, std::uint64_t idx2) {
   data.push_back(0);      // compare_rhs_kind = none
   put_string(data, "");   // compare_rhs_text
   data.push_back(0);      // compare_rhs_has_dot
+  for (int i = 0; i < 8; ++i) data.push_back(0);  // compare_rhs_float
   data.push_back(0);      // filter_flags
+  data.push_back(0);      // is_size_ref
   data.push_back(0);      // section_op_count
   put_u64(data, 1);       // string filter count
   data.push_back(0);      // string_filter::upper
@@ -134,7 +136,9 @@ std::string make_join_fixture(std::uint64_t sep_idx) {
   data.push_back(0);      // compare_rhs_kind
   put_string(data, "");   // compare_rhs_text
   data.push_back(0);      // compare_rhs_has_dot
+  for (int i = 0; i < 8; ++i) data.push_back(0);  // compare_rhs_float
   data.push_back(0);      // filter_flags
+  data.push_back(0);      // is_size_ref
   data.push_back(1);      // section_op_count
   data.push_back(7);      // section_filter_op_kind::join
   put_u32(data, 0);       // arg
@@ -228,8 +232,10 @@ int run_compare_helper_checks() {
         "unterminated char array rhs matches VM false behavior");
   check(value_size(42) == 0, "arithmetic size is zero");
   check(value_size(helper_level::ready) == 0, "enum size is zero");
-  check(value_size(std::optional<int>{7}) == 0, "optional arithmetic size is zero");
-  check(value_size(std::optional<std::string>{"abc"}) == 0, "optional string size is zero");
+  // optional のサイズは有効値の有無（VM size_of_field と同一規則）
+  check(value_size(std::optional<int>{7}) == 1, "engaged optional size is one");
+  check(value_size(std::optional<int>{}) == 0, "empty optional size is zero");
+  check(value_size(std::optional<std::string>{"abc"}) == 1, "optional string size is one");
   check(value_size(CaseProfile{"ROOT"}) == 0, "reflectable struct size is zero");
   check(value_size(std::string{"abc"}) == 3, "std::string size is string length");
   char const* ptr = "abcd";
@@ -610,8 +616,9 @@ int main(int argc, char** argv) {
                        make_compare_fixture(255, "", 0));
   failures += run_case(cli, "comparison without rhs metadata",
                        make_compare_fixture(0, "", 0));
-  failures += run_ok_bytecode_case(cli, "legacy integer comparison payload",
-                                  make_compare_fixture(0, "", 1, 8, 3));
+  // 12. compare_rhs_kind::none + payload は比較命令の RHS として不正（v7 で厳格化）
+  failures += run_case(cli, "none comparison with payload rejected",
+                       make_compare_fixture(0, "", 1, 8, 3));
 
   // 12. 範囲外のリテラルインデックス（UINT64_MAX センチネル以外）は拒否されること
   failures += run_case(cli, "string filter literal index out of range",

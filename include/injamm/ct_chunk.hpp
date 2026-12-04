@@ -48,8 +48,12 @@ struct ct_parsed_template {
   std::size_t                                                           partial_count{};       /**< @brief #partialdef で定義された partial の数 */
   std::array<bool, N>                                                   partial_local{};       /**< @brief local partial の場合 true（名前検索では参照不可） */
   std::size_t                                                           partial_total{};       /**< @brief 登録された partial 名の総数（#partialdef + 外部 {{> }} 参照） */
-  std::array<std::string_view, N>                                       compare_rhs_strs{};    /**< @brief if_else の文字列比較 RHS（空 = 不使用） */
+  std::array<std::string_view, N>                                       compare_rhs_strs{};    /**< @brief if_else の文字列比較 RHS（文字列リテラル or 変数名） */
   std::array<bool, N>                                                   compare_rhs_is_vars{}; /**< @brief compare_rhs_strs が文字列リテラルではなく変数参照か */
+  std::array<std::uint8_t, N>                                           compare_rhs_has_value{}; /**< @brief if_else の RHS 有無（空文字リテラルと「RHS なし」を区別する） */
+  std::array<double, N>                                                 compare_rhs_floats{};  /**< @brief if_else の浮動小数リテラル RHS */
+  std::array<std::uint8_t, N>                                           compare_rhs_is_floats{}; /**< @brief compare_rhs_floats が有効か */
+  std::array<std::uint8_t, N>                                           is_size_refs{};        /**< @brief .size 専用オペランドチャンク（key は base キーへ正規化して参照する） */
   std::array<std::array<bc_var_ref::section_op, bc_var_ref::max_section_ops>, N> section_ops{}; /**< @brief セクションフィルタパイプライン */
   std::array<std::uint8_t, N>                                           section_op_count{};    /**< @brief セクションフィルタオペコード数 */
   std::size_t                                                           size = 0;              /**< @brief 現在の有効チャンク数 */

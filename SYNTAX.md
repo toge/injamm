@@ -109,6 +109,30 @@ auto r5 = injamm::engine<Data>("{{info.tags.size | add(10)}}").render(Data{});
 // r5 == "12"
 ```
 
+`.size` は emit 以外の経路（if / 比較 / セクション / 逆セクション / partial）でも
+同じ専用オペランドとして解決されます（v7）。
+
+```cpp
+struct Data { std::vector<int> items{1, 2, 3}; };
+
+// if 条件（非ゼロ = 真）
+auto r1 = injamm::engine<Data>("{{#if items.size}}Y{{else}}N{{/if}}").render(Data{});
+// r1 == "Y"
+
+// 比較（整数との数値比較）
+auto r2 = injamm::engine<Data>("{{#if items.size == 3}}Y{{else}}N{{/if}}").render(Data{});
+// r2 == "Y"
+
+// セクション / 逆セクション（非ゼロ / ゼロで本体を 1 回描画）
+auto r3 = injamm::engine<Data>("{{#items.size}}Y{{else}}N{{/items.size}}").render(Data{});
+// r3 == "Y"
+auto r4 = injamm::engine<Data>("{{^items.size}}E{{/items.size}}").render(Data{});
+// r4 == ""
+```
+
+> 同一セクション内での同名 base の `.size`（例: `{{#fl}}[{{fl.size}}]{{/fl}}`）は
+> 束縛要素ではなく **root 側コンテナのサイズ** を指します（全エンジン共通）。
+
 ---
 
 ## 2. ネストパス (`{{foo.bar.baz}}`)
@@ -174,12 +198,18 @@ auto r = injamm::render<injamm::fixed_string("root={{root}}")>(Data{{{"Alice",30
 
 ### 3.1 親スタック解決（Mustache 互換の暗黙参照）
 
-セクション本体内の変数参照は、Mustache と同様に次の順で解決されます（内側優先）。
+セクション本体内の変数参照は、次の **canonical 順**（全エンジン VM / NTTP / AOT 共通）で解決されます。
 
-1. 現在のコンテキスト（ループ要素）のフィールド
-2. 内側のセクションから外側へ、各ループ要素のフィールド
-3. ルートコンテキストのフィールド
-4. どこにも存在しない場合は `unknown_key` エラー
+1. 既知の current loop metadata（`loop.index` / `loop.is_first` 等）
+2. 実在する current value / binding のフィールド
+3. 外側ループの binding（束縛名の prefix 一致。`items.name` 等の完全キーで束縛要素を解決）
+4. parent loop metadata（`loop.parent.*`。親ループが無い場合は実在フィールド走査へフォールバック）
+5. root フィールド（コンパイル時に実証された場合は要素走査をスキップ）
+6. absent（`unknown_key`）
+
+このとき「完全キー」（束縛名を含む `items.n`）と「束縛からの相対キー」（除去済みの `n`）は
+別概念として扱われ、束縛リゾルバは常に完全キーを受け取って内部で 1 回だけ束縛名を除去します
+（二重除去は型レベルで排除）。
 
 ```cpp
 struct Data {
@@ -196,6 +226,9 @@ auto r = injamm::render<injamm::fixed_string(
   明示的な `{{root.field}}` と同等（ベンチマークで同等〜同等以上を確認）。
 - 現在の要素が外側と同名フィールドを持つ場合は**内側が優先**されます
   （シャドウイング。Mustache と同じ）。
+- 同一セクション名の自己参照（`{{#items}}{{items}}{{/items}}`）は **束縛（現在要素）を優先** します。
+- `loop.*` メタとユーザー定義フィールドの衝突では **メタが優先** されます
+  （`{{loop.index}}` はメタ値、`{{index}}` はユーザーフィールド）。
 - ルート参照の明示指定 `{{root.field}}` は従来どおり使用でき、暗黙解決より優先されます。
 - 制限:
   - map 反復要素などコンパイル時に型が確定しないコンテキスト内では
@@ -329,7 +362,7 @@ auto bc3 = injamm::engine<Data>("before{{#users}}{{name}}{{else}}empty{{/users}}
 | `take_last(n)` | 末尾 n 個のみを残す | `{{#items \\| take_last(2)}}` |
 | `skip_last(n)` | 末尾 n 個を捨てる | `{{#items \\| skip_last(1)}}` |
 | `stride(n,m)` | n 個取得して m 個飛ばすことを繰り返す | `{{#items \\| stride(2,1)}}` |
-| `join("sep")` | 要素間に区切り文字列を挿入（出力時に結合。`join("")` は空区切りとして有効。引用符内の `\|` はフィルタ区切りとして扱わないため `join("\|")` も書ける） | `{{#items \| join(", ")}}` |
+| `join("sep")` | 要素間に区切り文字列を挿入（出力時に結合。`join("")` は空区切りとして有効。引用符内の `\|` はフィルタ区切りとして扱わないため `join("\|")` も書ける）。区切りには固定長エスケープ（`\n` `\t` `\r` `\0`）が使え、NUL・制御文字を含む区切りも明示バイト長で安全に出力される | `{{#items \| join(", ")}}` |
 
 フィルタは**左から右に畳み込まれます**。各フィルタは直前のフィルタの結果シーケンスに対して適用されるため、`stride(1,1) | skip(1)` は「stride 結果 `[1,3,5]` の先頭 1 を捨てる」=`[3,5]` になります。
 
@@ -439,10 +472,20 @@ bc.render(Pair{10, 3}); // r == "gt"
 
 - **数値と数値文字列**: 文字列側が整数として解釈できる場合は数値比較します
   （`{{#if target == numstr}}`、`numstr == "20"` は真）。
+- **数値と小数文字列 / 浮動小数リテラル**: 小数点を含む文字列は浮動小数として、
+  `1.5` のような浮動小数リテラルは `double` で比較します（`{{#if price == 19.99}}`）。
+  整数と浮動小数の文字列変換は分離しています。
 - **数値と非数値文字列**: 等しくないため `==` は常に偽、`!=` は常に真です。
+- **空文字リテラル**（`{{#if s == ""}}`）は「RHS を省略した真偽判定」とは別の
+  文字列比較として扱われます（RHS なしは `{{#if s}}` 真偽判定に落ちます）。
 - **enum と列挙子名**: 文字列リテラルや文字列変数が列挙子名として解決できる場合は
   その値と比較します（`{{#if color == "green"}}`）。ループ要素の enum フィールドでも
   動作します。
+- **`loop.*` メタ右辺と inactive 状態**: `{{#if x == loop.index}}` の右辺メタは
+  ループ内でのみ解決されます。ループ外（inactive）では **0 と比較せず未解決** として
+  比較全体が偽になります（LHS の `loop.*` / `loop.parent.*` も同じ規則）。
+- **`.size` 左辺・右辺**: `{{#if items.size == 2}}` / `{{#if x == items.size}}` の
+  両方をサポートします（「1.4 コンテナのサイズ」参照）。
 
 ```cpp
 enum class Color { red, green, blue };

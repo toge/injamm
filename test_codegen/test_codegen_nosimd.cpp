@@ -7,7 +7,7 @@
  */
 
 #define INJAMM_CODEGEN_DISABLE_SIMD 1
-#include "codegen_helpers.hpp"
+#include <injamm/codegen_helpers.hpp>
 
 #include <iostream>
 #include <limits>

@@ -50,6 +50,10 @@
 #include "case_size_dotted_in_loop.hpp"
 #include "case_cmp_string_literal.hpp"
 #include "case_cmp_empty_string.hpp"
+#include "case_cmp_float_rhs.hpp"
+#include "case_size_if.hpp"
+#include "case_size_cmp.hpp"
+#include "case_size_section.hpp"
 #include "case_cmp_this_string.hpp"
 #include "case_cmp_loop_index.hpp"
 #include "case_cmp_loop_index1.hpp"
@@ -482,6 +486,22 @@ int main() {
     [](auto const& data) { return generated::case_cmp_string_literal(data); });
   live_check("compare empty string", "{{#if name == \"\"}}Y{{else}}N{{/if}}", d, d_empty,
     [](auto const& data) { return generated::case_cmp_empty_string(data); });
+  live_expect_check("compare float literal rhs/true", "{{#if ratio == 1.5}}Y{{else}}N{{/if}}", "Y", d, d,
+    [](auto const& data) { return generated::case_cmp_float_rhs(data); });
+  live_expect_check("compare float literal rhs/false", "{{#if ratio == 1.5}}Y{{else}}N{{/if}}", "N", d2, d2,
+    [](auto const& data) { return generated::case_cmp_float_rhs(data); });
+  live_expect_check("size in if/true", "{{#if items.size}}Y{{else}}N{{/if}}", "Y", d, d,
+    [](auto const& data) { return generated::case_size_if(data); });
+  live_expect_check("size in if/false", "{{#if items.size}}Y{{else}}N{{/if}}", "N", d2, d2,
+    [](auto const& data) { return generated::case_size_if(data); });
+  live_expect_check("size in compare/true", "{{#if items.size == 2}}Y{{else}}N{{/if}}", "Y", d, d,
+    [](auto const& data) { return generated::case_size_cmp(data); });
+  live_expect_check("size in compare/false", "{{#if items.size == 2}}Y{{else}}N{{/if}}", "N", d2, d2,
+    [](auto const& data) { return generated::case_size_cmp(data); });
+  live_expect_check("size in section/true", "{{#items.size}}Y{{else}}N{{/items.size}}", "Y", d, d,
+    [](auto const& data) { return generated::case_size_section(data); });
+  live_expect_check("size in section/false", "{{#items.size}}Y{{else}}N{{/items.size}}", "N", d2, d2,
+    [](auto const& data) { return generated::case_size_section(data); });
   live_check("compare this string", "{{#tags}}{{#if this == \"t1\"}}Y{{else}}N{{/if}}{{/tags}}", d, d2,
     [](auto const& data) { return generated::case_cmp_this_string(data); });
   live_check("compare loop index", "{{#items}}{{#if loop.index == 0}}F{{else}}N{{/if}}{{/items}}", d, d2,

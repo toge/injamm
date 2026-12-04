@@ -23,8 +23,8 @@ if [ -z "$CG" ] || [ ! -x "$CG" ]; then
   exit 1
 fi
 
-# codegen_helpers.hpp は test_codegen/ が管理する単一ソース。ベンチにはコピーを同期する。
-cp "$ROOT/test_codegen/codegen_helpers.hpp" "$DIR/codegen_helpers.hpp"
+# codegen_helpers.hpp は include/injamm/ の共通ヘッダ（コピー同期は不要）。
+
 
 # bench_codegen.cpp の T_A〜T_G と同一のテンプレートで生成すること。
 "$CG" -e '{{#items}}[{{name}}/{{quantity}}/{{price}}]

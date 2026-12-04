@@ -5,6 +5,8 @@
 #include <charconv>
 #include <cmath>
 #include <injamm/bytecode_fwd.hpp>
+#include <injamm/compare_ops.hpp>
+#include <injamm/enum_io.hpp>
 #include <injamm/glz_dispatch.hpp>
 #include <limits>
 #include <optional>
@@ -63,6 +65,25 @@ inline void filter_title(std::string& s) {
       new_word = false;
     }
   }
+}
+
+/** @brief RFC 3986 の unreserved 以外を %XX 大文字16進へ（VM filters.hpp と同一規則） */
+inline void filter_urlencode(std::string& s) {
+  std::string result;
+  result.reserve(s.size() + s.size() / 4);
+  constexpr char hex[] = "0123456789ABCDEF";
+  for (char c : s) {
+    auto const uc = static_cast<unsigned char>(c);
+    if ((uc >= 'A' && uc <= 'Z') || (uc >= 'a' && uc <= 'z') || (uc >= '0' && uc <= '9') ||
+        uc == '-' || uc == '_' || uc == '.' || uc == '~') {
+      result.push_back(c);
+    } else {
+      result.push_back('%');
+      result.push_back(hex[uc >> 4]);
+      result.push_back(hex[uc & 0x0F]);
+    }
+  }
+  s = std::move(result);
 }
 
 inline void filter_left(std::string& s, int n) {
@@ -146,7 +167,7 @@ inline void filter_pluralize(std::string& s, std::string_view sg, std::string_vi
   }
 }
 
-inline void filter_format(std::string& s) {
+inline void filter_format([[maybe_unused]] std::string& s) {
   // formatは整形済み文字列をそのまま返す（runtimeではstd::vformat等を使用）
 }
 
@@ -511,32 +532,9 @@ constexpr std::string_view string_view_of(V const& value) noexcept {
   }
 }
 
-template <class V>
-constexpr bool compare_values(bc_opcode op, V lhs, V rhs) noexcept {
-  switch (op) {
-    case bc_opcode::emit_if_eq: {
-      return lhs == rhs;
-    }
-    case bc_opcode::emit_if_ne: {
-      return lhs != rhs;
-    }
-    case bc_opcode::emit_if_gt: {
-      return lhs > rhs;
-    }
-    case bc_opcode::emit_if_gte: {
-      return lhs >= rhs;
-    }
-    case bc_opcode::emit_if_lt: {
-      return lhs < rhs;
-    }
-    case bc_opcode::emit_if_lte: {
-      return lhs <= rhs;
-    }
-    default: {
-      return false;
-    }
-  }
-}
+// 数値比較は injamm::detail::compare_values（compare_ops.hpp、VM と共用）を使用する。
+// bc_opcode 引数の ADL により unqualified 呼び出しでも解決される。
+using injamm::detail::compare_values;
 
 template <class R>
 constexpr bool compareStringVariable(bc_opcode op, std::string_view lhs, R const& rhs) noexcept {
@@ -566,20 +564,30 @@ constexpr bool compareStringVariable(bc_opcode op, std::string_view lhs, R const
   } else if constexpr (std::is_enum_v<rhs_type>) {
     auto const rhs_value = static_cast<long long>(static_cast<std::underlying_type_t<rhs_type>>(rhs));
     auto parsed = 0LL;
-    auto const result = std::from_chars(lhs.data(), lhs.data() + lhs.size(), parsed);
-    return result.ec == std::errc{} && result.ptr == lhs.data() + lhs.size() &&
-           compare_values(op, parsed, rhs_value);
+    if (injamm::detail::parse_int_strict(lhs, parsed)) {
+      return compare_values(op, parsed, rhs_value);
+    }
+    auto parsed_f = 0.0;
+    if (injamm::detail::parse_float_strict(lhs, parsed_f)) {
+      return compare_values(op, parsed_f, static_cast<double>(rhs_value));
+    }
+    return op == bc_opcode::emit_if_ne;
   } else if constexpr (std::floating_point<rhs_type>) {
-    (void)rhs;
-    auto parsed = 0LL;
-    auto const result = std::from_chars(lhs.data(), lhs.data() + lhs.size(), parsed);
-    return result.ec == std::errc{} && result.ptr == lhs.data() + lhs.size() &&
-           compare_values(op, parsed, 0LL);
+    auto parsed_f = 0.0;
+    if (injamm::detail::parse_float_strict(lhs, parsed_f)) {
+      return compare_values(op, parsed_f, rhs);
+    }
+    return op == bc_opcode::emit_if_ne;
   } else if constexpr (std::is_arithmetic_v<rhs_type>) {
     auto parsed = 0LL;
-    auto const result = std::from_chars(lhs.data(), lhs.data() + lhs.size(), parsed);
-    return result.ec == std::errc{} && result.ptr == lhs.data() + lhs.size() &&
-           compare_values(op, parsed, static_cast<long long>(rhs));
+    if (injamm::detail::parse_int_strict(lhs, parsed)) {
+      return compare_values(op, parsed, static_cast<long long>(rhs));
+    }
+    auto parsed_f = 0.0;
+    if (injamm::detail::parse_float_strict(lhs, parsed_f)) {
+      return compare_values(op, parsed_f, static_cast<double>(rhs));
+    }
+    return op == bc_opcode::emit_if_ne;
   } else {
     return false;
   }
@@ -588,7 +596,9 @@ constexpr bool compareStringVariable(bc_opcode op, std::string_view lhs, R const
 template <class L, class R>
 constexpr bool compareString(bc_opcode op, compare_operand_kind rhs_kind, L const& lhs, R const& rhs) noexcept {
   auto const lhs_view = string_view_of(lhs);
-  if (rhs_kind == compare_operand_kind::variable) {
+  if (rhs_kind == compare_operand_kind::variable || rhs_kind == compare_operand_kind::field ||
+      rhs_kind == compare_operand_kind::this_ || rhs_kind == compare_operand_kind::loop_special ||
+      rhs_kind == compare_operand_kind::parent_loop_special) {
     return compareStringVariable(op, lhs_view, rhs);
   }
   if (rhs_kind == compare_operand_kind::string_literal) {
@@ -611,10 +621,27 @@ constexpr bool compareString(bc_opcode op, compare_operand_kind rhs_kind, L cons
   if (rhs_kind == compare_operand_kind::int_literal) {
     if constexpr (std::is_arithmetic_v<std::remove_cvref_t<R>> || std::is_enum_v<std::remove_cvref_t<R>>) {
       auto parsed = 0LL;
-      auto const result = std::from_chars(lhs_view.data(), lhs_view.data() + lhs_view.size(), parsed);
+      if (!injamm::detail::parse_int_strict(lhs_view, parsed)) {
+        return op == bc_opcode::emit_if_ne;
+      }
       auto const rhs_value = static_cast<long long>(rhs);
-      return result.ec == std::errc{} && result.ptr == lhs_view.data() + lhs_view.size() &&
-             compare_values(op, parsed, rhs_value);
+      return compare_values(op, parsed, rhs_value);
+    } else {
+      return false;
+    }
+  }
+  if (rhs_kind == compare_operand_kind::float_literal) {
+    /** 文字列 LHS と浮動小数リテラル: LHS を整数 → 浮動小数の順に厳格解釈して数値比較 */
+    if constexpr (std::is_arithmetic_v<std::remove_cvref_t<R>>) {
+      auto parsed_i = 0LL;
+      if (injamm::detail::parse_int_strict(lhs_view, parsed_i)) {
+        return compare_values(op, static_cast<double>(parsed_i), static_cast<double>(rhs));
+      }
+      auto parsed_f = 0.0;
+      if (injamm::detail::parse_float_strict(lhs_view, parsed_f)) {
+        return compare_values(op, parsed_f, static_cast<double>(rhs));
+      }
+      return op == bc_opcode::emit_if_ne;
     } else {
       return false;
     }
@@ -651,6 +678,22 @@ constexpr bool compareArithmeticVariable(bc_opcode op, L lhs, R const& rhs) noex
     } else {
       return compare_values(op, static_cast<long long>(lhs), rhs_value);
     }
+  } else if constexpr (string_value_v<rhs_type>) {
+    /** VM handle_emit_if_cmp と同一規則: 数値文字列 RHS は数値比較する（整数・浮動小数を分離） */
+    auto const  sv       = string_view_of(rhs);
+    auto        parsed_i = 0LL;
+    if (injamm::detail::parse_int_strict(sv, parsed_i)) {
+      if constexpr (std::floating_point<L>) {
+        return compare_values(op, static_cast<double>(lhs), static_cast<double>(parsed_i));
+      } else {
+        return compare_values(op, static_cast<long long>(lhs), parsed_i);
+      }
+    }
+    auto parsed_f = 0.0;
+    if (injamm::detail::parse_float_strict(sv, parsed_f)) {
+      return compare_values(op, static_cast<double>(lhs), parsed_f);
+    }
+    return op == bc_opcode::emit_if_ne;
   } else {
     return false;
   }
@@ -679,6 +722,13 @@ constexpr bool compareEnumVariable(bc_opcode op, L lhs, R const& rhs) noexcept {
     return compare_values(op, lhs_value, 0LL);
   } else if constexpr (std::is_arithmetic_v<rhs_type>) {
     return compare_values(op, lhs_value, static_cast<long long>(rhs));
+  } else if constexpr (string_value_v<rhs_type>) {
+    /** VM handle_emit_if_cmp と同一規則: 文字列 RHS は列挙子名として解決する */
+    auto const sv = string_view_of(rhs);
+    if (auto ev = injamm::detail::enum_name_to_int<lhs_type>(sv)) {
+      return compare_values(op, lhs_value, *ev);
+    }
+    return op == bc_opcode::emit_if_ne;
   } else {
     return false;
   }
@@ -697,33 +747,55 @@ constexpr bool codegen_compare(bc_opcode op, compare_operand_kind rhs_kind, L co
   } else if constexpr (codegen_compare_detail::string_value_v<lhs_type>) {
     return codegen_compare_detail::compareString(op, rhs_kind, lhs, rhs);
   } else if constexpr (std::is_enum_v<lhs_type>) {
-    if (rhs_kind == compare_operand_kind::variable) {
+    auto const lhs_value = static_cast<long long>(static_cast<std::underlying_type_t<lhs_type>>(lhs));
+    if (rhs_kind == compare_operand_kind::variable || rhs_kind == compare_operand_kind::field) {
       return codegen_compare_detail::compareEnumVariable(op, lhs, rhs);
     }
     if (rhs_kind == compare_operand_kind::string_literal) {
-      return codegen_compare_detail::compare_values(
-        op, static_cast<long long>(static_cast<std::underlying_type_t<lhs_type>>(lhs)), 0LL);
+      /** 文字列 RHS は列挙子名として実行時解決する（VM handle_emit_if_cmp と同一規則） */
+      if constexpr (codegen_compare_detail::string_value_v<rhs_type>) {
+        if (auto ev = injamm::detail::enum_name_to_int<lhs_type>(codegen_compare_detail::string_view_of(rhs))) {
+          return codegen_compare_detail::compare_values(op, lhs_value, *ev);
+        }
+        return op == bc_opcode::emit_if_ne;
+      } else {
+        return false;
+      }
+    }
+    if (rhs_kind == compare_operand_kind::this_ || rhs_kind == compare_operand_kind::loop_special ||
+        rhs_kind == compare_operand_kind::parent_loop_special) {
+      /** loop メタ RHS は数値化された式で渡される */
+      if constexpr (std::is_arithmetic_v<rhs_type> || std::is_enum_v<rhs_type>) {
+        return codegen_compare_detail::compare_values(op, lhs_value, static_cast<long long>(rhs));
+      } else {
+        return false;
+      }
     }
     if constexpr (std::is_arithmetic_v<rhs_type> || std::is_enum_v<rhs_type>) {
       if (rhs_kind == compare_operand_kind::int_literal || rhs_kind == compare_operand_kind::none) {
         return codegen_compare_detail::compare_values(
-          op, static_cast<long long>(static_cast<std::underlying_type_t<lhs_type>>(lhs)),
-          static_cast<long long>(rhs));
+          op, lhs_value, static_cast<long long>(rhs));
+      }
+      if (rhs_kind == compare_operand_kind::float_literal) {
+        return false;  // enum と浮動小数は比較しない（VM と同一）
       }
     }
     return false;
   } else if constexpr (std::is_arithmetic_v<lhs_type>) {
-    if (rhs_kind == compare_operand_kind::variable) {
+    if (rhs_kind == compare_operand_kind::variable || rhs_kind == compare_operand_kind::field ||
+        rhs_kind == compare_operand_kind::this_ || rhs_kind == compare_operand_kind::loop_special ||
+        rhs_kind == compare_operand_kind::parent_loop_special) {
       return codegen_compare_detail::compareArithmeticVariable(op, lhs, rhs);
     }
     if (rhs_kind == compare_operand_kind::string_literal) {
-      if constexpr (std::floating_point<lhs_type>) {
-        return codegen_compare_detail::compare_values(op, static_cast<double>(lhs), 0.0);
-      } else {
-        return codegen_compare_detail::compare_values(op, static_cast<long long>(lhs), 0LL);
-      }
+      /** 数値 LHS と非数値（文字列）RHS は等しくない（VM と同一） */
+      return op == bc_opcode::emit_if_ne;
     }
     if constexpr (std::is_arithmetic_v<rhs_type> || std::is_enum_v<rhs_type>) {
+      if (rhs_kind == compare_operand_kind::float_literal) {
+        /** 浮動小数リテラル RHS は double で比較 */
+        return codegen_compare_detail::compare_values(op, static_cast<double>(lhs), static_cast<double>(rhs));
+      }
       if (rhs_kind == compare_operand_kind::int_literal || rhs_kind == compare_operand_kind::none) {
         if constexpr (std::floating_point<lhs_type>) {
           return codegen_compare_detail::compare_values(op, static_cast<double>(lhs), static_cast<double>(rhs));
@@ -844,8 +916,8 @@ constexpr std::size_t value_size(V const& v) {
     (void)v;
     return 0;
   } else if constexpr (injamm::detail::is_std_optional_v<V>) {
-    (void)v;
-    return 0;
+    /** optional のサイズは有効値の有無（VM size_of_field と同一規則） */
+    return v.has_value() ? 1u : 0u;
   } else if constexpr (std::is_same_v<V, std::string> || std::is_same_v<V, std::string_view>) {
     return v.size();
   } else if constexpr (codegen_c_string_pointer_v<V>) {
@@ -853,8 +925,14 @@ constexpr std::size_t value_size(V const& v) {
   } else if constexpr (injamm::detail::ct_glz_reflectable<V>) {
     (void)v;
     return 0;
-  } else {
+  } else if constexpr (requires { v.size(); }) {
     return v.size();
+  } else {
+    /** size() を持たない iterable（std::forward_list 等）は begin()/end() で走査して数える
+     *  （VM handle_emit_var_size の forward_iterable フォールバックと同一規則） */
+    std::size_t n = 0;
+    for (auto it = v.begin(), end = v.end(); it != end; ++it) ++n;
+    return n;
   }
 }
 
@@ -1149,6 +1227,70 @@ inline void filter_repeat(std::string& s, int n) {
     for (int i = 1; i < n; ++i)
       s += saved;
   }
+}
+
+/** @brief セクションフィルタ ops の実行時表現（{{#key | op1 | op2}} の各 op） */
+struct cg_section_op {
+  std::uint8_t kind; /**< injamm::detail::section_filter_op_kind の生値 */
+  int arg;
+  int arg2;
+};
+
+/** @brief ops を左から右に畳み込んだとき元シーケンスの abs_idx が最終的に残るか判定する
+ *  @details VM (bytecode_exec.hpp) kept と同一規則。各 op は「現在シーケンス内の位置 i と
+ *           長さ len」を変換するため、stride(1,1)|skip(1) は stride 結果の先頭 1 を捨てる。 */
+inline bool cg_kept(cg_section_op const* ops, std::size_t n, std::size_t abs_idx, std::size_t sz) noexcept {
+  std::size_t i   = abs_idx;
+  std::size_t len = sz;
+  for (std::size_t k = 0; k < n; ++k) {
+    auto nk = ops[k].arg < 0 ? std::size_t{0} : static_cast<std::size_t>(ops[k].arg);
+    switch (static_cast<injamm::detail::section_filter_op_kind>(ops[k].kind)) {
+      case injamm::detail::section_filter_op_kind::reverse:
+        i = len - 1u - i;
+        break;
+      case injamm::detail::section_filter_op_kind::take:
+        if (i >= nk) return false;
+        if (len > nk) len = nk;
+        break;
+      case injamm::detail::section_filter_op_kind::skip:
+        if (i < nk) return false;
+        i -= nk;
+        len = len > nk ? len - nk : 0u;
+        break;
+      case injamm::detail::section_filter_op_kind::take_last:
+        if (i + nk < len) return false;
+        i -= len > nk ? len - nk : 0u;
+        len = len > nk ? nk : len;
+        break;
+      case injamm::detail::section_filter_op_kind::skip_last:
+        if (i + nk >= len) return false;
+        if (len > nk) len -= nk;
+        break;
+      case injamm::detail::section_filter_op_kind::stride: {
+        auto t     = ops[k].arg < 0 ? std::size_t{0} : static_cast<std::size_t>(ops[k].arg);
+        auto s     = ops[k].arg2 < 0 ? std::size_t{0} : static_cast<std::size_t>(ops[k].arg2);
+        auto block = t + s;
+        if (block == 0) return false;
+        if (i % block >= t) return false;
+        i   = (i / block) * t + i % block;
+        len = t == 0 ? 0u : (len / block) * t + (t < len % block ? t : len % block);
+        break;
+      }
+      case injamm::detail::section_filter_op_kind::join:
+        break;
+      default:
+        break;
+    }
+  }
+  return true;
+}
+
+/** @brief kept される要素数（VM kept_count と同一規則） */
+inline std::size_t cg_kept_count(cg_section_op const* ops, std::size_t n, std::size_t sz) noexcept {
+  std::size_t c = 0;
+  for (std::size_t i = 0; i < sz; ++i)
+    if (cg_kept(ops, n, i, sz)) ++c;
+  return c;
 }
 
 #endif // INJAMM_CODEGEN_HELPERS_HPP

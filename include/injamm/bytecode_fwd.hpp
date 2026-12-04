@@ -110,10 +110,15 @@ enum class float_filter : std::uint8_t {
 };
 
 enum class compare_operand_kind : std::uint8_t {
-  none,
-  int_literal,
-  string_literal,
-  variable
+  none = 0,
+  int_literal,          /**< 整数リテラル（int_filters[0] = {eq, 値}） */
+  string_literal,       /**< 文字列リテラル（compare_rhs_text。空文字も有効） */
+  variable,             /**< 未解決変数（実行時に 値 → root → 外側ループ束縛 の順で解決） */
+  float_literal,        /**< 浮動小数リテラル（compare_rhs_float） */
+  field,                /**< コンパイル時に現在値フィールドへ解決済み（field_index 使用。実行時に値 → root） */
+  this_,                /**< this（現在要素）。ループ外では未解決（0 と比較しない） */
+  loop_special,         /**< loop.* メタ（compare_rhs_text を classify_special_var で分類）。ループ外では未解決 */
+  parent_loop_special   /**< loop.parent.* メタ。親ループが無ければ未解決 */
 };
 
 /** @brief セクションフィルタオペコード種別 */

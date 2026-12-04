@@ -6,6 +6,7 @@
 #include <type_traits>
 
 #include "bytecode.hpp"
+#include "compare_ops.hpp"
 #include "enum_io.hpp"
 #include "filters.hpp"
 #include "glz_dispatch.hpp"
@@ -511,8 +512,16 @@ class bc_compiler {
       }
     for (auto& ref : bc_.var_refs)
       for (std::uint8_t i = 0; i < ref.section_op_count; ++i)
-        if (!ref.section_ops[i].str_arg1.empty())
-          ref.section_ops[i].str_arg1 = bc_.literals[bc_.add_literal(ref.section_ops[i].str_arg1)];
+        if (!ref.section_ops[i].str_arg1.empty()) {
+          /** join 区切りは固定長エスケープ（\n \t \r \0 等）をここで解釈して
+           *  literals へ materialize する（NUL を含む区切りも明示バイト長で安全に出力） */
+          std::string sep{ref.section_ops[i].str_arg1};
+          if (ref.section_ops[i].kind == section_filter_op_kind::join &&
+              sep.find('\\') != std::string::npos) {
+            sep = unescape_string_literal(sep);
+          }
+          ref.section_ops[i].str_arg1 = bc_.literals[bc_.add_literal(sep)];
+        }
   }
 
   /**
@@ -541,11 +550,7 @@ class bc_compiler {
    * @param filters 適用する文字列フィルタの列
    */
   void emit_var(std::string_view key, bool raw, std::vector<string_filter_entry> filters = {}, std::vector<int_filter_entry> int_filters = {}, std::vector<float_filter_entry> float_filters = {}) {
-    auto idx = bc_.add_var_ref(key);
-    resolve_ref_indices(idx, key);
-    if (bc_.var_refs[idx].field_index == UINT32_MAX) {
-      mark_binding_first(idx, key);
-    }
+    auto idx = add_resolved_var_ref(key);
     bc_.var_refs[idx].filters = filters;
     bc_.var_refs[idx].int_filters = int_filters;
     bc_.var_refs[idx].float_filters = float_filters;
@@ -663,9 +668,36 @@ class bc_compiler {
    * @param raw 生出力フラグ
    */
   void emit_var_size(std::string_view key, [[maybe_unused]] bool raw) {
-    auto idx = bc_.add_var_ref(key);
-    resolve_ref_indices(idx, key);
+    auto idx = add_resolved_var_ref(key);
     bc_.add_instruction(bc_opcode::emit_var_size, idx);
+  }
+
+  /**
+   * @brief 変数参照を追加し、.size 正規化・フィールド解決・束縛判定を行う（全経路共通入口）
+   * @details .size 終端キー（既知 loop メタ以外）は「base 参照 + size 操作」へ正規化する
+   *          （emit / raw / filter / if / 比較 / section / inverted の全経路で共用）。
+   *          .size 参照には mark_binding_first を適用しない（{{#fl}}[{{fl.size}}] の
+           ような同一セクション参照は root のコンテナサイズを意味するため）。 */
+  std::uint32_t add_resolved_var_ref(std::string_view key) {
+    std::string   size_base;
+    std::string_view effective = key;
+    auto const   sp = classify_special_var(key);
+    if ((sp == special_var_kind::none || sp == special_var_kind::loop_unknown ||
+         sp == special_var_kind::lp_unknown) &&
+        key.size() > 5 && key.ends_with(".size")) {
+      size_base.assign(key.substr(0, key.size() - 5));
+      effective = size_base;
+    }
+    auto idx = bc_.add_var_ref(effective);
+    bool const is_size = !size_base.empty();
+    if (is_size) {
+      bc_.var_refs[idx].is_size_ref = true;
+    }
+    resolve_ref_indices(idx, effective);
+    if (!is_size) {
+      mark_binding_first(idx, effective);
+    }
+    return idx;
   }
 
   /**
@@ -689,7 +721,7 @@ class bc_compiler {
       pipeline.push_back(*sf);
     }
 
-    auto idx = bc_.add_var_ref(static_cast<std::string>(key));
+    auto idx = add_resolved_var_ref(key);
     auto& ref = bc_.var_refs[idx];
     ref.section_op_count = static_cast<std::uint8_t>(std::min(pipeline.size(), static_cast<std::size_t>(bc_var_ref::max_section_ops)));
     for (std::uint8_t i = 0; i < ref.section_op_count; ++i) {
@@ -697,12 +729,44 @@ class bc_compiler {
       ref.section_ops[i].arg     = pipeline[i].arg;
       ref.section_ops[i].arg2    = pipeline[i].arg2;
       ref.section_ops[i].str_arg1 = pipeline[i].str_arg1;
+      /** join 区切りの固定長エスケープ（\n \t \r \0）は stabilize_filter_strings が
+       *  literals へ materialize する際に解釈する（compile 中の literals 再確保で
+       *  string_view が dangling しないよう、ここではテンプレートへのビューを保持） */
     }
-    resolve_ref_indices(idx, key);
     bc_.add_instruction(bc_opcode::emit_section, 0, idx);
 
     /** @brief 後でジャンプ先を書き込むための命令位置を記録 */
     auto section_instr_idx = bc_.current_offset() - 1;
+
+    /** .size セクション（{{#items.size}}）は数値の真偽で本体を 1 回描画するため
+     *  要素コンテキストへ切り替えない（本体は親と同じコンテキストで解決される） */
+    if (bc_.var_refs[idx].is_size_ref) {
+      bool reached_end = false;
+      auto result = compile_body_impl(reached_end, key);
+      if (result == body_result::else_) {
+        auto jump_instr = static_cast<std::uint32_t>(bc_.current_offset());
+        bc_.add_instruction(bc_opcode::emit_else, 0, 0);
+        bc_.instructions[section_instr_idx].operand3 = static_cast<std::uint32_t>(bc_.current_offset());
+        bool else_reached_end = false;
+        auto else_result = compile_body_impl(else_reached_end, key);
+        if (else_result == body_result::eof) {
+          if (bc_.error.ec == error_code::none) bc_.error = error_ctx{tag_start, error_code::unexpected_end, key};
+          return;
+        }
+        bc_.add_instruction(bc_opcode::emit_end);
+        auto body_end = static_cast<std::uint32_t>(bc_.current_offset());
+        bc_.patch_jump(section_instr_idx, body_end);
+        bc_.patch_jump(jump_instr, body_end);
+      } else if (result == body_result::close) {
+        bc_.add_instruction(bc_opcode::emit_end);
+        bc_.patch_jump(section_instr_idx, static_cast<std::uint32_t>(bc_.current_offset()));
+      } else {
+        if (bc_.error.ec == error_code::none) bc_.error = error_ctx{tag_start, error_code::unexpected_end, key};
+        return;
+      }
+      if (trim_blocks_ && pos_ < tmpl_.size()) { if (tmpl_[pos_] == '\n') ++pos_; else if (tmpl_[pos_] == '\r') { if (pos_ + 1 < tmpl_.size() && tmpl_[pos_] == '\r' && pos_ + 1 < tmpl_.size() && tmpl_[pos_ + 1] == '\n') pos_ += 2; else ++pos_; } }
+      return;
+    }
 
     /** セクション本体は要素型コンテキストでコンパイルする（else 本体は親コンテキスト） */
     ++nesting_depth_;
@@ -759,11 +823,39 @@ class bc_compiler {
     if (nesting_depth_ >= max_nesting_depth) { bc_.error = error_ctx{pos_, error_code::syntax_error, "nesting too deep"}; return; }
     ++nesting_depth_;
     struct depth_guard2 { int* p; ~depth_guard2() { --*p; } } guard2{&nesting_depth_};
-    auto idx = bc_.add_var_ref(key);
-    resolve_ref_indices(idx, key);
+    auto idx = add_resolved_var_ref(key);
     bc_.add_instruction(bc_opcode::emit_inverted, 0, idx);
 
     auto section_instr_idx = bc_.current_offset() - 1;
+
+    /** .size 逆セクション（{{^items.size}}）も要素コンテキストへ切り替えない */
+    if (bc_.var_refs[idx].is_size_ref) {
+      bool reached_end = false;
+      auto result = compile_body_impl(reached_end, key);
+      if (result == body_result::else_) {
+        auto jump_instr = static_cast<std::uint32_t>(bc_.current_offset());
+        bc_.add_instruction(bc_opcode::emit_else, 0, 0);
+        bc_.instructions[section_instr_idx].operand3 = static_cast<std::uint32_t>(bc_.current_offset());
+        bool else_reached_end = false;
+        auto else_result = compile_body_impl(else_reached_end, key);
+        if (else_result == body_result::eof) {
+          if (bc_.error.ec == error_code::none) bc_.error = error_ctx{tag_start, error_code::unexpected_end, key};
+          return;
+        }
+        bc_.add_instruction(bc_opcode::emit_end);
+        auto body_end = static_cast<std::uint32_t>(bc_.current_offset());
+        bc_.patch_jump(section_instr_idx, body_end);
+        bc_.patch_jump(jump_instr, body_end);
+      } else if (result == body_result::close) {
+        bc_.add_instruction(bc_opcode::emit_end);
+        bc_.patch_jump(section_instr_idx, static_cast<std::uint32_t>(bc_.current_offset()));
+      } else {
+        if (bc_.error.ec == error_code::none) bc_.error = error_ctx{tag_start, error_code::unexpected_end, key};
+        return;
+      }
+      if (trim_blocks_ && pos_ < tmpl_.size()) { if (tmpl_[pos_] == '\n') ++pos_; else if (tmpl_[pos_] == '\r') { if (pos_ + 1 < tmpl_.size() && tmpl_[pos_ + 1] == '\n') pos_ += 2; else ++pos_; } }
+      return;
+    }
 
     bool reached_end = false;
     auto result = compile_body_impl(reached_end, key);
@@ -998,8 +1090,7 @@ class bc_compiler {
       return;
     }
 
-    auto idx = bc_.add_var_ref(expr);
-    resolve_ref_indices(idx, expr);
+    auto idx = add_resolved_var_ref(expr);
     bc_.var_refs[idx].filters = filters;
     bc_.var_refs[idx].int_filters = int_filters;
     bc_.var_refs[idx].float_filters = float_filters;
@@ -1039,16 +1130,19 @@ class bc_compiler {
         auto rhs = trim_sv(expr.substr(op_pos + compare_token_it->token.size()));
         /** 右辺を整数リテラルとして解釈 */
         auto lit_val = parse_int_literal(rhs);
-        if (!lhs.empty()) {
-          /** 左辺の変数参照を作り直す */
-          auto cmp_idx = bc_.add_var_ref(lhs);
-          resolve_ref_indices(cmp_idx, lhs);
+        if (!lhs.empty() && !rhs.empty()) {
+          /** 左辺の変数参照を作り直す（.size 正規化・束縛判定込み） */
+          auto cmp_idx = add_resolved_var_ref(lhs);
           auto cmp_field_idx = bc_.var_refs[cmp_idx].field_index;
           /** rhs は var_ref に保持する */
           auto& cmp_ref = bc_.var_refs[cmp_idx];
           if (lit_val) {
             cmp_ref.compare_rhs_kind = compare_operand_kind::int_literal;
             cmp_ref.int_filters.push_back({int_filter::eq, *lit_val});
+          } else if (double flt_val = 0.0; parse_float_strict(rhs, flt_val)) {
+            /** 浮動小数リテラル（{{#if price == 19.99}}） */
+            cmp_ref.compare_rhs_kind = compare_operand_kind::float_literal;
+            cmp_ref.compare_rhs_float = flt_val;
           } else if (auto str_lit = parse_string_literal(rhs)) {
             /** 文字列リテラルの場合: LHS フィールド型が enum なら列挙子名→整数に変換 */
             bool resolved_as_enum = false;
@@ -1065,15 +1159,31 @@ class bc_compiler {
               }
             }
             if (!resolved_as_enum) {
-              /** 通常の文字列リテラル比較として保持 */
+              /** 通常の文字列リテラル比較として保持（空文字リテラルも string_literal） */
               cmp_ref.compare_rhs_kind = compare_operand_kind::string_literal;
               cmp_ref.compare_rhs_text.assign(str_lit->data(), str_lit->size());
             }
-          } else if (!rhs.empty()) {
-            cmp_ref.compare_rhs_kind = compare_operand_kind::variable;
+          } else {
+            /** 変数 RHS を型付き種別へ分類（実行時の active state 判定に使用）:
+             *  this / loop.* 既知メタ / loop.parent.* 既知メタ はループ状態から解決し、
+             *  現在値へ解決できるキーは field、それ以外は variable（値 → root → 束縛）。 */
             cmp_ref.compare_rhs_text.assign(rhs.data(), rhs.size());
-            cmp_ref.compare_rhs_field_index = ctx_resolve(rhs);
             cmp_ref.compare_rhs_has_dot = (rhs.find('.') != std::string_view::npos);
+            auto const rhs_special = classify_special_var(rhs);
+            bool const rhs_meta_known = (rhs_special != special_var_kind::none &&
+                                         rhs_special != special_var_kind::loop_unknown &&
+                                         rhs_special != special_var_kind::lp_unknown);
+            if (rhs_special == special_var_kind::this_) {
+              cmp_ref.compare_rhs_kind = compare_operand_kind::this_;
+            } else if (rhs_meta_known && rhs_special != special_var_kind::lp_key &&
+                       rhs_special != special_var_kind::loop_key) {
+              cmp_ref.compare_rhs_kind = rhs.starts_with("loop.parent.")
+                                             ? compare_operand_kind::parent_loop_special
+                                             : compare_operand_kind::loop_special;
+            } else {
+              cmp_ref.compare_rhs_kind = compare_operand_kind::variable;
+              cmp_ref.compare_rhs_field_index = ctx_resolve(rhs);
+            }
           }
 
           if (cmp_ref.compare_rhs_kind != compare_operand_kind::none) {

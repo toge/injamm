@@ -103,7 +103,9 @@ struct var_ref {
   std::uint8_t compare_rhs_kind = 0;      /**< 比較の右オペランド種別 */
   std::string compare_rhs_text;           /**< 右オペランド文字列 */
   bool compare_rhs_has_dot = false;       /**< 右オペランドがドット区切りパスか */
+  double compare_rhs_float = 0.0;         /**< 右オペランドの浮動小数リテラル値（float_literal 用） */
   std::uint8_t filter_flags = 0;          /**< フィルタ特殊フラグ */
+  bool is_size_ref = false;               /**< .size 専用オペランド（key = base キー） */
   /** @brief セクションフィルタパイプライン */
   struct section_op {
     injamm::detail::section_filter_op_kind kind = injamm::detail::section_filter_op_kind::reverse;
@@ -363,7 +365,17 @@ class code_generator {
         case '"': result += "\\\""; break;
         case '\n': result += "\\n"; break;
         case '\t': result += "\\t"; break;
-        default: result += c; break;
+        default:
+          /** NUL・制御文字は 3 桁固定長の 8 進エスケープで埋め込む
+           *  （生バイトの埋め込みは -Werror や出力切断の原因になるため禁止） */
+          if (static_cast<unsigned char>(c) < 0x20 || static_cast<unsigned char>(c) == 0x7F) {
+            char buf[8];
+            std::snprintf(buf, sizeof(buf), "\\%03o", static_cast<unsigned char>(c));
+            result += buf;
+          } else {
+            result += c;
+          }
+          break;
       }
     }
     result += '"';
@@ -710,6 +722,10 @@ class code_generator {
    *          （{{#if loop.is_last}} 等。emit_at_section 相当の最適化を if 構文にも適用）
    */
   std::string resolve_if_access(bc::var_ref const& ref) {
+    /** .size 参照（{{#if items.size}}）: base のサイズが非ゼロなら真（VM eval_var_truthy と同一） */
+    if (ref.is_size_ref) {
+      return "(value_size(" + resolve_value_access(ref) + ") != 0)";
+    }
     auto const parent_loop = parent_loop_context_expr();
     switch (classify_loop_parent_meta(ref)) {
       case loop_parent_meta_kind::index:
@@ -805,6 +821,10 @@ class code_generator {
 
   /** @brief 比較命令の左辺を C++ 式へ変換する */
   std::string resolve_compare_lhs(bc::var_ref const& ref) const {
+    /** .size 左辺（{{#if items.size == 2}}）: サイズ値との数値比較（VM handle_emit_if_cmp と同一） */
+    if (ref.is_size_ref) {
+      return "static_cast<long long>(value_size(" + resolve_value_access(ref) + "))";
+    }
     if (ref.is_loop_parent) {
       /** loop.parent.* メタ値: 親ループのコンテキスト式へ数値化（真偽系は 0/1） */
       auto const kind        = classify_loop_parent_meta(ref);
@@ -863,11 +883,22 @@ class code_generator {
       case injamm::detail::compare_operand_kind::int_literal: {
         return std::to_string(ref.int_filters[0].arg);
       }
+      case injamm::detail::compare_operand_kind::float_literal: {
+        /** 値をビット列で正確に埋め込む（十進リテラル化の丸め問題を回避） */
+        char buf[32];
+        std::snprintf(buf, sizeof(buf), "0x%016llx",
+                      static_cast<unsigned long long>(std::bit_cast<std::uint64_t>(ref.compare_rhs_float)));
+        return std::string("injamm::detail::double_from_bits(std::uint64_t{") + buf + "ull})";
+      }
       case injamm::detail::compare_operand_kind::string_literal: {
         return "std::string_view{" + cpp_string(ref.compare_rhs_text) + ", " +
                std::to_string(ref.compare_rhs_text.size()) + "u}";
       }
-      case injamm::detail::compare_operand_kind::variable: {
+      case injamm::detail::compare_operand_kind::variable:
+      case injamm::detail::compare_operand_kind::field:
+      case injamm::detail::compare_operand_kind::this_:
+      case injamm::detail::compare_operand_kind::loop_special:
+      case injamm::detail::compare_operand_kind::parent_loop_special: {
         auto const rhs_ref = make_compare_rhs_ref(ref);
         auto const special = injamm::detail::classify_special_var(rhs_ref.key);
         if (special != injamm::detail::special_var_kind::none) {
@@ -960,6 +991,21 @@ class code_generator {
       case injamm::detail::compare_operand_kind::variable: {
         return "compare_operand_kind::variable";
       }
+      case injamm::detail::compare_operand_kind::float_literal: {
+        return "compare_operand_kind::float_literal";
+      }
+      case injamm::detail::compare_operand_kind::field: {
+        return "compare_operand_kind::field";
+      }
+      case injamm::detail::compare_operand_kind::this_: {
+        return "compare_operand_kind::this_";
+      }
+      case injamm::detail::compare_operand_kind::loop_special: {
+        return "compare_operand_kind::loop_special";
+      }
+      case injamm::detail::compare_operand_kind::parent_loop_special: {
+        return "compare_operand_kind::parent_loop_special";
+      }
       case injamm::detail::compare_operand_kind::none: {
         return "compare_operand_kind::none";
       }
@@ -993,7 +1039,7 @@ class code_generator {
     } else {
       emit_raw("#include <injamm/escape.hpp>");
     }
-    emit_raw("#include \"codegen_helpers.hpp\"");
+    emit_raw("#include <injamm/codegen_helpers.hpp>");
     emit_raw("");
     emit_raw("namespace " + namespace_ + " {");
     emit_helpers();
@@ -1896,6 +1942,25 @@ class code_generator {
       if (block.else_root_param) call += ", " + block.call_root;
       return call + ")";
     };
+    /** .size セクション（{{#items.size}}）: サイズが非ゼロなら本体を親と同じ値で 1 回呼ぶ
+     *  （VM do_section の is_size_ref 分岐と同一。コンテナ反復は行わない） */
+    if (bc.var_refs[block.inst->operand2].is_size_ref) {
+      auto const access = resolve_value_access(bc.var_refs[block.inst->operand2]);
+      emit("if (value_size(" + access + ") != 0) {");
+      ++indent_;
+      emit("[[maybe_unused]] " + control_type + " " + local_slot + ";");
+      emit(scalar_call(block.idx > 1 ? "_item" + std::to_string(block.idx - 1) : (in_partial_ ? "value" : "data")) + ";");
+      emit_error_propagate(block.parent_control);
+      --indent_;
+      emit(std::string{"}"} + (block.else_seq ? " else {" : ""));
+      if (block.else_seq) {
+        ++indent_;
+        emit_else_propagate(else_call());
+        --indent_;
+        emit("}");
+      }
+      return;
+    }
     auto const container_loop = [&](std::string const& access) {
       emit("[[maybe_unused]] " + control_type + " " + local_slot + ";");
       if (block.indexed) {
@@ -2401,6 +2466,25 @@ class code_generator {
         bool const inv_meta_hook = inv_ref.is_loop_parent && inv_meta != loop_parent_meta_kind::none &&
                                    inv_meta != loop_parent_meta_kind::unknown &&
                                    inv_parent_ctx != "codegen_loop_context{}";
+        /** .size 逆セクション（{{^items.size}}）: サイズが 0 のとき本体を 1 回実行（VM do_inverted と同一） */
+        if (inv_ref.is_size_ref) {
+          emit("if (value_size(" + block.access + ") == 0) {");
+          ++indent_;
+          emit(body_call + ";");
+          emit_error_propagate(block.parent_control);
+          --indent_;
+          if (block.else_seq) {
+            emit("} else {");
+            ++indent_;
+            emit(els_call + ";");
+            emit_error_propagate(block.parent_control);
+            --indent_;
+            emit("}");
+          } else {
+            emit("}");
+          }
+          return;
+        }
         if (inv_meta_hook) {
           emit("if (" + inv_parent_ctx + ".active) {");
           ++indent_;
@@ -2750,13 +2834,10 @@ class code_generator {
         emit("if (!" + stat + ") " + error_return_statement(stat));
         return;
       }
-      /** {{field.size | filter}}: base のサイズを _filtered に載せる（VM do_resolve_filtered と同一） */
-      if (special_kind == injamm::detail::special_var_kind::none && !ref.is_loop_parent &&
-          std::string_view{ref.key}.ends_with(".size") && ref.key.size() > 5) {
-        auto base_ref        = ref;
-        base_ref.key.assign(ref.key.data(), ref.key.size() - 5);
-        base_ref.has_dot       = base_ref.key.find('.') != std::string::npos;
-        emit("_filtered.clear(); append_number(_filtered, value_size(" + resolve_value_access(base_ref) + "));");
+      /** {{field.size | filter}}: base のサイズを _filtered に載せる（VM do_resolve_filtered と同一）。
+       *  v7 からは .size が is_size_ref（key = base）へ正規化されるためフラグで判定する */
+      if (ref.is_size_ref) {
+        emit("_filtered.clear(); append_number(_filtered, value_size(" + resolve_value_access(ref) + "));");
         return;
       }
       emit_resolve_load(access);
@@ -3106,7 +3187,9 @@ bc::bytecode to_bc_bytecode(injamm::detail::bytecode const& src) {
     r.compare_rhs_kind     = static_cast<std::uint8_t>(ref.compare_rhs_kind);
     r.compare_rhs_text     = ref.compare_rhs_text;
     r.compare_rhs_has_dot  = ref.compare_rhs_has_dot;
+    r.compare_rhs_float    = ref.compare_rhs_float;
     r.filter_flags         = ref.filter_flags;
+    r.is_size_ref          = ref.is_size_ref;
     r.section_op_count     = ref.section_op_count;
     for (std::uint8_t i = 0; i < ref.section_op_count; ++i) {
       r.section_ops[i].kind     = ref.section_ops[i].kind;

@@ -21,6 +21,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <bit>
 #ifndef INJAMM_NO_BYTECODE_IO
 #include <istream>
 #include <ostream>
@@ -129,7 +130,10 @@ inline void write_var_ref(std::ostream& os, std::vector<std::string> const& lite
   write_u8(os, static_cast<std::uint8_t>(ref.compare_rhs_kind));
   write_string(os, ref.compare_rhs_text);
   write_u8(os, ref.compare_rhs_has_dot ? 1 : 0);
+  // float_literal 用の浮動小数 RHS（ビット列で正確に保存）
+  write_u64_le(os, std::bit_cast<std::uint64_t>(ref.compare_rhs_float));
   write_u8(os, ref.filter_flags);
+  write_u8(os, ref.is_size_ref ? 1 : 0);
   write_u8(os, ref.section_op_count);
   for (std::uint8_t i = 0; i < ref.section_op_count; ++i) {
     write_u8(os, static_cast<std::uint8_t>(ref.section_ops[i].kind));
@@ -252,7 +256,7 @@ inline bool is_valid_float_filter(float_filter f) noexcept {
 inline bool is_valid_compare_operand_kind(compare_operand_kind k) noexcept {
   auto const value = static_cast<std::underlying_type_t<compare_operand_kind>>(k);
   auto const min = static_cast<std::underlying_type_t<compare_operand_kind>>(compare_operand_kind::none);
-  auto const max = static_cast<std::underlying_type_t<compare_operand_kind>>(compare_operand_kind::variable);
+  auto const max = static_cast<std::underlying_type_t<compare_operand_kind>>(compare_operand_kind::parent_loop_special);
   return value >= min && value <= max;
 }
 
@@ -305,8 +309,9 @@ void re_resolve_var_ref(bc_var_ref& ref) {
     ref.field_index = resolve_field_idx<T>(ref.key);
   }
 
-  // 比較演算子の右辺が変数の場合も同様に解決
-  if (ref.compare_rhs_kind == compare_operand_kind::variable && !ref.compare_rhs_text.empty()) {
+  // 比較演算子の右辺が変数 / 解決済みフィールドの場合も同様に解決
+  if ((ref.compare_rhs_kind == compare_operand_kind::variable ||
+       ref.compare_rhs_kind == compare_operand_kind::field) && !ref.compare_rhs_text.empty()) {
     if (ref.compare_rhs_has_dot) {
       auto dot = ref.compare_rhs_text.find('.');
       auto first = std::string_view{ref.compare_rhs_text}.substr(0, dot);
@@ -368,7 +373,10 @@ inline void write_var_ref(std::vector<std::uint8_t>& buf, std::vector<std::strin
   write_u8(buf, static_cast<std::uint8_t>(ref.compare_rhs_kind));
   write_string(buf, ref.compare_rhs_text);
   write_u8(buf, ref.compare_rhs_has_dot ? 1 : 0);
+  // float_literal 用の浮動小数 RHS（ビット列で正確に保存）
+  write_u64_le(buf, std::bit_cast<std::uint64_t>(ref.compare_rhs_float));
   write_u8(buf, ref.filter_flags);
+  write_u8(buf, ref.is_size_ref ? 1 : 0);
   write_u8(buf, ref.section_op_count);
   for (std::uint8_t i = 0; i < ref.section_op_count; ++i) {
     write_u8(buf, static_cast<std::uint8_t>(ref.section_ops[i].kind));
@@ -683,8 +691,7 @@ namespace detail {
 
 /** @brief 比較命令が参照する var_ref の payload 整合を検証する（v7 共通規則）。
  *  比較 var_ref は LHS キーを持ち、セクション ops / フィルタを持たない。
- *  none/int_literal は eq int_filter 1 件、string_literal は int_filter 無し、
- *  variable は空でない compare_rhs_text を要求する。 */
+ *  種別ごとに payload 形状を要求する（none は比較命令の RHS として不正）。 */
 inline bool is_valid_compare_ref(bc_var_ref const& ref) noexcept {
   if (ref.key.empty() || ref.section_op_count != 0 ||
       ref.filter_flags != 0 || !ref.filters.empty() || !ref.float_filters.empty()) {
@@ -693,12 +700,20 @@ inline bool is_valid_compare_ref(bc_var_ref const& ref) noexcept {
   auto const eq_kind = static_cast<std::uint8_t>(int_filter::eq);
   switch (ref.compare_rhs_kind) {
     case compare_operand_kind::none:
+      // RHS なしの比較は emit_if 真偽へ落ちるため比較命令からは参照されない。payload があっても拒否する
+      return false;
     case compare_operand_kind::int_literal:
       return ref.compare_rhs_text.empty() && !ref.compare_rhs_has_dot &&
              ref.int_filters.size() == 1 && ref.int_filters[0].filter == static_cast<int_filter>(eq_kind);
     case compare_operand_kind::string_literal:
       return ref.int_filters.empty() && !ref.compare_rhs_has_dot;
+    case compare_operand_kind::float_literal:
+      return ref.compare_rhs_text.empty() && !ref.compare_rhs_has_dot && ref.int_filters.empty();
+    case compare_operand_kind::field:
     case compare_operand_kind::variable:
+    case compare_operand_kind::this_:
+    case compare_operand_kind::loop_special:
+    case compare_operand_kind::parent_loop_special:
       return !ref.compare_rhs_text.empty() && ref.int_filters.empty();
     default:
       return false;
@@ -783,7 +798,8 @@ inline error_code validate_bc_one(bytecode const& b) {
           break;
         case bc_opcode::emit_else:
           if (blocks.empty() || blocks.back().saw_else) return error_code::syntax_error;
-          if (inst.operand != 0 && !jump_ok(inst.operand)) return error_code::syntax_error;
+          // else は必ず endif へ前方ジャンプする（0 は pc=0 への無限ループになるため拒否）
+          if (!jump_ok(inst.operand)) return error_code::syntax_error;
           blocks.back().saw_else = true;
           break;
         case bc_opcode::emit_end:
@@ -899,7 +915,9 @@ bytecode read_bytecode_body(span_cursor& cur, int depth) {
     auto cmp_kind     = static_cast<compare_operand_kind>(read_u8(cur));
     auto cmp_text     = read_string(cur);
     auto cmp_has_dot  = read_u8(cur) != 0;
+    auto cmp_float    = std::bit_cast<double>(read_u64_le(cur));
     auto filter_flags = read_u8(cur);
+    auto is_size_ref  = read_u8(cur) != 0;
     if (cur.ok && (!is_valid_compare_operand_kind(cmp_kind) || filter_flags > 3)) { cur.ok = false; cur.ec = error_code::syntax_error; return bc; }
     if (!cur.ok) return bc;
 
@@ -910,7 +928,9 @@ bytecode read_bytecode_body(span_cursor& cur, int depth) {
     ref.compare_rhs_kind = cmp_kind;
     ref.compare_rhs_text = std::move(cmp_text);
     ref.compare_rhs_has_dot = cmp_has_dot;
+    ref.compare_rhs_float = cmp_float;
     ref.filter_flags = filter_flags;
+    ref.is_size_ref = is_size_ref;
     // セクションフィルタパイプライン
     ref.section_op_count = read_u8(cur);
     if (cur.ok && ref.section_op_count > bc_var_ref::max_section_ops) { cur.ok = false; cur.ec = error_code::syntax_error; return bc; }

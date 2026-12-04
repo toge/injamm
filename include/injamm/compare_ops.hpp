@@ -8,6 +8,7 @@
  *           bytecode_exec.hpp（VM）の双方から include される。
  */
 
+#include <bit>
 #include <charconv>
 #include <cstdint>
 #include <optional>
@@ -17,6 +18,16 @@
 #include "bytecode_fwd.hpp"
 
 namespace injamm::detail {
+
+/** @brief ビット列から double を復元する（コード生成時に値を正確に埋め込むため） */
+inline constexpr double double_from_bits(std::uint64_t bits) noexcept {
+  return std::bit_cast<double>(bits);
+}
+
+/** @brief double をビット列へ変換する */
+inline constexpr std::uint64_t bits_of_double(double d) noexcept {
+  return std::bit_cast<std::uint64_t>(d);
+}
 
 /** @brief 文字列 → 整数（厳格: 全体が整数として解釈できる場合のみ成功）。
  *  std::from_chars の整数版は C++23 で constexpr。 */

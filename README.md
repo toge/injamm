@@ -326,7 +326,13 @@ auto eng = injamm::engine<User>(std::move(*bc));
 auto r = eng.render(User{"Alice", 30});
 ```
 
-**フォーマット**: カスタムバイナリ形式。マジックバイト `IJBC` + バージョン 1（リトルエンディアン）。
+**フォーマット**: カスタムバイナリ形式。マジックバイト `IJBC` + バージョン 7（リトルエンディアン）。
+
+> **[破壊的変更]** バイトコード形式は **v7 のみ** をサポートします。
+> - writer は常に 7 を出力し、loader（stream / span / `injamm_codegen` CLI）は 7 以外を即座に拒否します
+> - v1–v6 の `.bc` に対する互換読み込み・自動変換は提供しません。**既存の `.bc` はテンプレートから再生成してください**
+> - 検証は 3 reader 共通（命令グラフ構造・ジャンプ前方性・block 対応・比較 payload・`root_fallback` 値域・literal/命令数上限・`literal_total_size` 一致・末尾未消費バイト）で、改竄や不正な .bc は `syntax_error` / `type_mismatch` で拒否されます
+> - C++ API・テンプレート構文は v6 から変更ありません
 
 ### 10. CLI ツール（`injamm_bc` / `injamm_codegen`）
 
@@ -895,3 +901,12 @@ for (auto& t : threads) {
 - ARM platforms (including Apple Silicon) use the NEON HTML-escape path
 - OOM 時の diagnostics API は空文字を返す場合がある
 - glaze の wasm 用 `_umul128` workaround は glaze 側修正後に削除予定
+
+### 比較・loop metadata・AOT の制約（v7）
+
+- **比較の RHS は型付きオペランド**（整数リテラル / 浮動小数リテラル / 文字列リテラル / フィールド / `this` / `loop.*` メタ / `loop.parent.*` メタ / 変数）。inactive な loop メタ（ループ外の `loop.index` 等）は **0 と比較せず未解決** として扱い、比較は常に偽になります
+- 空文字リテラル比較（`{{#if s == ""}}`）は「RHS なし」とは別の比較として扱われます
+- 文字列 → 数値の変換は整数と浮動小数を分離して解釈します（`"1.5"` は浮動小数比較に使えます）
+- **`.size` は専用オペランド**（base 参照 + size 操作）として正規化され、emit / raw / filter / if / 比較 / セクション / 逆セクション / partial の全経路で同一の解決規則（`.size()` → iterator distance）を使います
+- **参照解決の canonical 順**（全エンジン共通）: 既知 loop メタ → 現在値フィールド → 外側ループ束縛 → 親 loop メタ → root フィールド → absent。同一セクション名の `.size`（`{{#fl}}[{{fl.size}}]`）は root 側コンテナのサイズを指します
+- AOT（`injamm_codegen`）は `loop.key` / `@key` 等の map 反復キー参照と、浮動小数列挙子比較をサポートしません（`unsupported_feature` で拒否）

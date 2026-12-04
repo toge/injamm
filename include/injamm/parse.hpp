@@ -85,11 +85,9 @@ namespace injamm::detail {
  * @return クォートを除いた文字列（エスケープ展開済み）。形式不正なら std::nullopt
  * @details `\"` → `"`、`\\` → `\` の基本エスケープシーケンスを解釈する。
  */
-[[nodiscard]] constexpr std::optional<std::string> parse_string_literal(std::string_view s) noexcept {
-  if (s.size() < 2 || s.front() != '"' || s.back() != '"') {
-    return std::nullopt;
-  }
-  auto inner = s.substr(1, s.size() - 2);
+/** @brief 引用符内のエスケープシーケンスを処理する（固定長エスケープ）。
+ *  \" \\ \n \t \r \0 を解釈し、未知のエスケープはそのまま保持する。constexpr 対応。 */
+[[nodiscard]] constexpr std::string unescape_string_literal(std::string_view inner) noexcept {
   std::string result;
   result.reserve(inner.size());
   for (std::size_t i = 0; i < inner.size(); ++i) {
@@ -97,12 +95,23 @@ namespace injamm::detail {
       ++i;
       if (inner[i] == '"')       result += '"';
       else if (inner[i] == '\\') result += '\\';
+      else if (inner[i] == 'n')  result += '\n';
+      else if (inner[i] == 't')  result += '\t';
+      else if (inner[i] == 'r')  result += '\r';
+      else if (inner[i] == '0')  result += '\0';
       else { result += '\\'; result += inner[i]; }  // 未知のエスケープはそのまま
     } else {
       result += inner[i];
     }
   }
   return result;
+}
+
+[[nodiscard]] constexpr std::optional<std::string> parse_string_literal(std::string_view s) noexcept {
+  if (s.size() < 2 || s.front() != '"' || s.back() != '"') {
+    return std::nullopt;
+  }
+  return unescape_string_literal(s.substr(1, s.size() - 2));
 }
 
 
@@ -488,7 +497,9 @@ struct section_filter_op {
                                parse_int_arg(arg_str.substr(comma + 1))};
     }
     if (fn == "join") {
-      // join(separator): 区切り文字列を保持
+      // join(separator): 区切り文字列を保持（引用符内のエスケープはコンパイラが
+      // literals へ materialize する際に解釈する。NUL・制御文字を含む区切りも
+      // 明示バイト長で安全に出力される。ここではテンプレートへの安定なビューを返す）
       auto sep = trim_sv(arg_str);
       if (sep.size() >= 2 && sep.front() == '"' && sep.back() == '"') {
         sep = sep.substr(1, sep.size() - 2);

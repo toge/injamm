@@ -12,7 +12,7 @@
 #include <injamm/types.hpp>
 #include <glaze/glaze.hpp>
 #include <injamm/escape.hpp>
-#include "codegen_helpers.hpp"
+#include <injamm/codegen_helpers.hpp>
 
 namespace generated {
 

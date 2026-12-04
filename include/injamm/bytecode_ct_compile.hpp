@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ct_chunk.hpp"
+#include "compare_ops.hpp"
 #include "escape.hpp"
 #include "filters.hpp"
 #include "glz_dispatch.hpp"
@@ -33,8 +34,14 @@ struct ct_var_ref {
   int compare_rhs = 0;
   /** @brief compare_rhs が有効かどうか */
   bool has_compare_rhs = false;
-  /** @brief 文字列比較用 RHS（非空 = 文字列比較） */
+  /** @brief 浮動小数リテラル RHS（{{#if price == 19.99}} 用） */
+  double compare_rhs_float = 0.0;
+  /** @brief compare_rhs_float が有効かどうか */
+  bool has_compare_rhs_float = false;
+  /** @brief 文字列比較用 RHS（has_compare_rhs_str で有効性を判定。空文字リテラルも区別する） */
   string_ref compare_rhs_str{};
+  /** @brief compare_rhs_str が有効かどうか（空 = RHS なし） */
+  bool has_compare_rhs_str = false;
   /** @brief compare_rhs_str が文字列リテラルではなく変数参照か（to_bytecode で variable 種別に変換） */
   bool compare_rhs_is_var = false;
   /** @brief セクションフィルタパイプライン */
@@ -42,6 +49,8 @@ struct ct_var_ref {
   std::uint8_t section_op_count = 0;
   /** @brief ルート型フォールバックのモード（root_fb_*） */
   std::uint8_t root_fallback = root_fb_none;
+  /** @brief .size 専用オペランド（key は base キー。emit / if / 比較 / セクション共用） */
+  bool is_size_ref = false;
 };
 
 struct ct_lit_entry {
@@ -97,13 +106,32 @@ struct ct_bytecode_builder {
     return idx;
   }
 
-  /** @brief 文字列比較 RHS を保持する var_ref を追加する（emit_if_cmp 用） */
+  /** @brief 浮動小数リテラル比較 RHS を保持する var_ref を追加する（emit_if_cmp 用） */
+  constexpr std::uint32_t add_var_ref_cmp_float(string_ref key, std::uint32_t field_index, double compare_rhs_float,
+                                                std::uint8_t root_fb = root_fb_none) {
+    auto idx = static_cast<std::uint32_t>(bc.var_ref_count);
+    auto& r  = bc.var_refs[bc.var_ref_count];
+    r.key = key;
+    r.field_index = field_index;
+    r.compare_rhs_float = compare_rhs_float;
+    r.has_compare_rhs_float = true;
+    r.root_fallback = root_fb;
+    ++bc.var_ref_count;
+    return idx;
+  }
+
+  /** @brief 文字列比較 RHS を保持する var_ref を追加する（emit_if_cmp 用。空文字リテラルも有効） */
   constexpr std::uint32_t add_var_ref_cmp_str(string_ref key, std::uint32_t field_index, string_ref compare_rhs_str,
                                               std::uint8_t root_fb = root_fb_none,
                                               bool is_var = false) {
     auto idx = static_cast<std::uint32_t>(bc.var_ref_count);
-    bc.var_refs[bc.var_ref_count] = {key, field_index, 0, false, compare_rhs_str, is_var};
-    bc.var_refs[bc.var_ref_count].root_fallback = root_fb;
+    auto& r  = bc.var_refs[bc.var_ref_count];
+    r.key = key;
+    r.field_index = field_index;
+    r.compare_rhs_str = compare_rhs_str;
+    r.has_compare_rhs_str = true;
+    r.compare_rhs_is_var = is_var;
+    r.root_fallback = root_fb;
     ++bc.var_ref_count;
     return idx;
   }
@@ -146,18 +174,35 @@ bytecode to_bytecode(ct_bytecode<N> const& ct) {
     ref.has_dot = (ref.key.find('.') != std::string::npos);
     ref.special = classify_special_var(ref.key);
     ref.is_loop_parent = ref.key.starts_with("loop.parent.");
-    /** 比較演算子の RHS 整数値が設定されている場合は int_filters に追加（emit_if_cmp 用） */
+    /** 比較演算子の RHS 種別を確定する（VM compile_if と同一分類）:
+     *  int_literal / float_literal / string_literal / variable（→ this / loop.* メタも
+     *  実行時 VM の型付き RHS 分岐に落ちるよう classify_special_var で分類する） */
     if (ct.var_refs[i].has_compare_rhs) {
       ref.compare_rhs_kind = compare_operand_kind::int_literal;
       ref.int_filters.push_back({int_filter::eq, ct.var_refs[i].compare_rhs});
     }
-    /** 文字列比較 RHS（string_literal）/ 変数比較 RHS（variable） */
-    if (ct.var_refs[i].compare_rhs_str.size > 0) {
+    if (ct.var_refs[i].has_compare_rhs_float) {
+      ref.compare_rhs_kind = compare_operand_kind::float_literal;
+      ref.compare_rhs_float = ct.var_refs[i].compare_rhs_float;
+    }
+    if (ct.var_refs[i].has_compare_rhs_str) {
       ref.compare_rhs_text.assign(ct.var_refs[i].compare_rhs_str.data, ct.var_refs[i].compare_rhs_str.size);
       if (ct.var_refs[i].compare_rhs_is_var) {
-        ref.compare_rhs_kind = compare_operand_kind::variable;
         ref.compare_rhs_has_dot = (ref.compare_rhs_text.find('.') != std::string::npos);
-        ref.compare_rhs_field_index = UINT32_MAX;  /**< 変数 RHS は実行時走査（CT はルート型しか知らない） */
+        auto const sp = classify_special_var(ref.compare_rhs_text);
+        bool const meta_known = (sp != special_var_kind::none &&
+                                 sp != special_var_kind::loop_unknown &&
+                                 sp != special_var_kind::lp_unknown);
+        if (sp == special_var_kind::this_) {
+          ref.compare_rhs_kind = compare_operand_kind::this_;
+        } else if (meta_known && sp != special_var_kind::loop_key && sp != special_var_kind::lp_key) {
+          ref.compare_rhs_kind = ref.compare_rhs_text.starts_with("loop.parent.")
+                                     ? compare_operand_kind::parent_loop_special
+                                     : compare_operand_kind::loop_special;
+        } else {
+          ref.compare_rhs_kind = compare_operand_kind::variable;
+          ref.compare_rhs_field_index = UINT32_MAX;  /**< 変数 RHS は実行時走査（CT はルート型しか知らない） */
+        }
       } else {
         ref.compare_rhs_kind = compare_operand_kind::string_literal;
       }
@@ -166,15 +211,21 @@ bytecode to_bytecode(ct_bytecode<N> const& ct) {
     for (std::uint8_t j = 0; j < ref.section_op_count; ++j) {
       ref.section_ops[j] = ct.var_refs[i].section_ops[j];
       /** join 区切りは literals に登録して参照を領域内に留める（bc_compile / bytecode_io と同一契約。
-       *  未登録だと CT 起源の bytecode を io で書き出したとき区切りが消失する） */
+       *  未登録だと CT 起源の bytecode を io で書き出したとき区切りが消失する）。
+       *  固定長エスケープ（\n \t \0 等）はここで解釈する */
       if (ref.section_ops[j].kind == section_filter_op_kind::join && !ref.section_ops[j].str_arg1.empty()) {
+        std::string sep{ref.section_ops[j].str_arg1};
+        if (sep.find('\\') != std::string::npos) {
+          sep = unescape_string_literal(sep);
+        }
         std::size_t lit = 0;
-        while (lit < bc.literals.size() && std::string_view{bc.literals[lit]} != std::string_view{ref.section_ops[j].str_arg1}) ++lit;
-        if (lit == bc.literals.size()) bc.literals.emplace_back(ref.section_ops[j].str_arg1.data(), ref.section_ops[j].str_arg1.size());
+        while (lit < bc.literals.size() && std::string_view{bc.literals[lit]} != std::string_view{sep}) ++lit;
+        if (lit == bc.literals.size()) bc.literals.emplace_back(sep);
         ref.section_ops[j].str_arg1 = bc.literals[lit];
       }
     }
     ref.root_fallback = ct.var_refs[i].root_fallback;
+    ref.is_size_ref = ct.var_refs[i].is_size_ref;
     bc.var_refs.push_back(std::move(ref));
   }
   // バッファ事前確保用に全リテラルの合計サイズを計算
@@ -334,12 +385,13 @@ constexpr ct_parsed_template<N> resolve_field_indices(ct_parsed_template<N> tmpl
 #endif
           if (resolved) break;
 
-          /** 非 enum で == / != の場合: 文字列比較として扱う */
+          /** 非 enum で == / != の場合: 文字列比較として扱う（空文字リテラルも has_value で区別する） */
           if (!resolved && (cmp.op == bc_opcode::emit_if_eq || cmp.op == bc_opcode::emit_if_ne) && str_lit) {
             auto rhs_unescaped = rhs.substr(1, rhs.size() - 2);
             tmpl.texts[i] = lhs;
             tmpl.flags[i] = static_cast<std::uint8_t>(cmp.op);
             tmpl.compare_rhs_strs[i] = rhs_unescaped;
+            tmpl.compare_rhs_has_value[i] = 1;
             idx = lhs_idx;
             break;
           }
@@ -353,19 +405,37 @@ constexpr ct_parsed_template<N> resolve_field_indices(ct_parsed_template<N> tmpl
               tmpl.flags[i] = static_cast<std::uint8_t>(cmp.op);
               tmpl.int_filters[i][0] = int_filter_entry{int_filter::eq, *int_val};
               tmpl.int_filter_count[i] = 1;
+              tmpl.compare_rhs_has_value[i] = 1;
+              idx = lhs_idx;
+              break;
+            }
+          }
+
+          /** 数値比較: RHS を浮動小数リテラルとして解釈（{{#if price == 19.99}}。整数は上で吸収済み） */
+          if (!resolved && (cmp.op == bc_opcode::emit_if_gt || cmp.op == bc_opcode::emit_if_gte ||
+                            cmp.op == bc_opcode::emit_if_lt || cmp.op == bc_opcode::emit_if_lte ||
+                            cmp.op == bc_opcode::emit_if_eq || cmp.op == bc_opcode::emit_if_ne)) {
+            if (double flt_val = 0.0; parse_float_strict(rhs, flt_val)) {
+              tmpl.texts[i] = lhs;
+              tmpl.flags[i] = static_cast<std::uint8_t>(cmp.op);
+              tmpl.compare_rhs_floats[i] = flt_val;
+              tmpl.compare_rhs_is_floats[i] = 1;
+              tmpl.compare_rhs_has_value[i] = 1;
               idx = lhs_idx;
               break;
             }
           }
 
           /** 変数 RHS（数値/文字列リテラルでない）: 実行時解決に委ねる。
-           *  VM handle_emit_if_cmp の variable パスと同一規則（loop.* / loop.parent.* /
-           *  this メタ右辺・非ルート変数も実行時に解決される）。 */
+           *  VM handle_emit_if_cmp の変数 RHS と同一規則（this / loop.* / loop.parent.* /
+           *  非ルート変数も実行時に解決される）。to_bytecode が classify_special_var で
+           *  this_ / loop_special / parent_loop_special 種別へ分類する。 */
           if (!str_lit) {
             tmpl.texts[i]             = lhs;
             tmpl.flags[i]             = static_cast<std::uint8_t>(cmp.op);
             tmpl.compare_rhs_strs[i]  = rhs;
             tmpl.compare_rhs_is_vars[i] = true;
+            tmpl.compare_rhs_has_value[i] = 1;
             idx = lhs_idx;
             break;
           }
@@ -387,7 +457,13 @@ constexpr ct_parsed_template<N> resolve_field_indices(ct_parsed_template<N> tmpl
          *  同一規則。未設定だとループ内 NTTP で {{root_field.size}} が unknown_key になる） */
         if (key.ends_with(".size") && key.size() > 5) {
           auto base_key = key.substr(0, key.size() - 5);
-          if (!base_key.starts_with("loop.") && !base_key.starts_with("root.")) {
+          /** 既知 loop メタ（loop.size / loop.parent.size）はメタ参照のまま対象外 */
+          auto const key_sp = classify_special_var(key);
+          if ((key_sp == special_var_kind::none || key_sp == special_var_kind::loop_unknown ||
+               key_sp == special_var_kind::lp_unknown) &&
+              !base_key.starts_with("loop.") && !base_key.starts_with("root.")) {
+            /** .size 専用オペランドへ正規化（VM add_resolved_var_ref と同一規則） */
+            tmpl.is_size_refs[i] = 1;
             /** 単一セグメントの base はルート型から field_index を解決（dotted base は実行時走査） */
             if (constexpr_find(base_key, '.') == std::string_view::npos) {
               int base_idx = -1;
@@ -619,6 +695,7 @@ consteval void compile_chunk_range(ct_bytecode_builder<N>& b,
           auto vridx = b.add_var_ref({base_key.data(), base_key.size()},
                                       static_cast<std::uint32_t>(chunks.field_indices[i]),
                                       chunks.root_fallbacks[i]);
+          b.bc.var_refs[vridx].is_size_ref = true;
           b.emit(bc_opcode::emit_var_size, vridx);
           break;
         }
@@ -655,9 +732,16 @@ consteval void compile_chunk_range(ct_bytecode_builder<N>& b,
           }
         }
 
-        auto vridx = b.add_var_ref({sv.data(), sv.size()},
+        /** .size チャンク（フィルタ付き）は base キー + is_size_ref で作る（do_resolve_filtered と対） */
+        auto const ref_key = (chunks.is_size_refs[i] && sv.size() > 5 && sv.ends_with(".size"))
+                                 ? sv.substr(0, sv.size() - 5)
+                                 : sv;
+        auto vridx = b.add_var_ref({ref_key.data(), ref_key.size()},
                                     static_cast<std::uint32_t>(chunks.field_indices[i]),
                                     chunks.root_fallbacks[i]);
+        if (chunks.is_size_refs[i]) {
+          b.bc.var_refs[vridx].is_size_ref = true;
+        }
 
         if (has_filters) {
           auto filter_count = static_cast<std::uint32_t>(chunks.filter_count[i] + chunks.int_filter_count[i] + chunks.float_filter_count[i]);
@@ -681,8 +765,15 @@ consteval void compile_chunk_range(ct_bytecode_builder<N>& b,
         break;
       }
     case ct_chunk_kind::section: {
-      auto vridx = b.add_var_ref({chunks.texts[i].data(), chunks.texts[i].size()},
+      /** .size セクション（{{#items.size}}）は base キー + is_size_ref で作る（do_section と対） */
+      auto const sec_key = (chunks.is_size_refs[i] && chunks.texts[i].size() > 5 && chunks.texts[i].ends_with(".size"))
+                               ? chunks.texts[i].substr(0, chunks.texts[i].size() - 5)
+                               : std::string_view{chunks.texts[i].data(), chunks.texts[i].size()};
+      auto vridx = b.add_var_ref({sec_key.data(), sec_key.size()},
                                   static_cast<std::uint32_t>(chunks.field_indices[i]));
+      if (chunks.is_size_refs[i]) {
+        b.bc.var_refs[vridx].is_size_ref = true;
+      }
       b.bc.var_refs[vridx].section_op_count = chunks.section_op_count[i];
       for (std::uint8_t j = 0; j < chunks.section_op_count[i]; ++j)
         b.bc.var_refs[vridx].section_ops[j] = chunks.section_ops[i][j];
@@ -706,8 +797,15 @@ consteval void compile_chunk_range(ct_bytecode_builder<N>& b,
       break;
     }
     case ct_chunk_kind::inverted: {
-      auto vridx = b.add_var_ref({chunks.texts[i].data(), chunks.texts[i].size()},
+      /** .size 逆セクション（{{^items.size}}）も base キー + is_size_ref で作る */
+      auto const inv_key = (chunks.is_size_refs[i] && chunks.texts[i].size() > 5 && chunks.texts[i].ends_with(".size"))
+                               ? chunks.texts[i].substr(0, chunks.texts[i].size() - 5)
+                               : std::string_view{chunks.texts[i].data(), chunks.texts[i].size()};
+      auto vridx = b.add_var_ref({inv_key.data(), inv_key.size()},
                                   static_cast<std::uint32_t>(chunks.field_indices[i]));
+      if (chunks.is_size_refs[i]) {
+        b.bc.var_refs[vridx].is_size_ref = true;
+      }
       auto inv_instr = b.current_offset();
       b.emit(bc_opcode::emit_inverted, 0, vridx);
       compile_chunk_range(b, chunks, chunks.body_starts[i], chunks.body_ends[i]);
@@ -791,29 +889,51 @@ consteval void compile_chunk_range(ct_bytecode_builder<N>& b,
       auto if_instr = b.current_offset();
 
       auto effective_flags = chunks.flags[i] & ~static_cast<std::uint8_t>(0x80);
+      /** if/比較の LHS も .size チャンクなら base キー + is_size_ref で作る */
+      auto const lhs_key = (chunks.is_size_refs[i] && sv.size() > 5 && sv.ends_with(".size"))
+                               ? sv.substr(0, sv.size() - 5)
+                               : sv;
+      auto mark_lhs_size = [&](std::uint32_t vridx) {
+        if (chunks.is_size_refs[i]) {
+          b.bc.var_refs[vridx].is_size_ref = true;
+        }
+      };
       if (effective_flags != 0 && chunks.int_filter_count[i] > 0) {
-        /** 比較演算子が解決済み（enum 文字列→int 変換済み）: emit_if_cmp を発行 */
+        /** 比較演算子が解決済み（enum 文字列→int 変換済み / 整数リテラル）: emit_if_cmp を発行 */
         auto cmp_op = static_cast<bc_opcode>(effective_flags);
-        auto vridx  = b.add_var_ref_cmp({sv.data(), sv.size()}, field_idx,
+        auto vridx  = b.add_var_ref_cmp({lhs_key.data(), lhs_key.size()}, field_idx,
                                         chunks.int_filters[i][0].arg,
                                         chunks.root_fallbacks[i]);
+        mark_lhs_size(vridx);
         b.emit(cmp_op, 0, vridx);
-      } else if (effective_flags != 0 && !chunks.compare_rhs_strs[i].empty()) {
-        /** 文字列比較 / 変数比較: emit_if_cmp（runtime で compare_rhs_kind により解決） */
+      } else if (effective_flags != 0 && chunks.compare_rhs_is_floats[i]) {
+        /** 浮動小数リテラル比較: emit_if_cmp（compare_operand_kind::float_literal） */
+        auto cmp_op = static_cast<bc_opcode>(effective_flags);
+        auto vridx = b.add_var_ref_cmp_float({lhs_key.data(), lhs_key.size()}, field_idx,
+                                             chunks.compare_rhs_floats[i],
+                                             chunks.root_fallbacks[i]);
+        mark_lhs_size(vridx);
+        b.emit(cmp_op, 0, vridx);
+      } else if (effective_flags != 0 && chunks.compare_rhs_has_value[i]) {
+        /** 文字列比較 / 変数比較: emit_if_cmp（runtime で compare_rhs_kind により解決）。
+         *  has_value フラグで空文字リテラル（{{#if s == ""}}）と「RHS なし」を区別する */
         auto cmp_op = static_cast<bc_opcode>(effective_flags);
         auto rhs_str = chunks.compare_rhs_strs[i];
-        auto vridx = b.add_var_ref_cmp_str({sv.data(), sv.size()}, field_idx,
+        auto vridx = b.add_var_ref_cmp_str({lhs_key.data(), lhs_key.size()}, field_idx,
                                            {rhs_str.data(), rhs_str.size()},
                                            chunks.root_fallbacks[i],
                                            chunks.compare_rhs_is_vars[i]);
+        mark_lhs_size(vridx);
         b.emit(cmp_op, 0, vridx);
       } else if (negated) {
         /** 否定: emit_if_not */
-        auto vridx = b.add_var_ref({sv.data(), sv.size()}, field_idx, chunks.root_fallbacks[i]);
+        auto vridx = b.add_var_ref({lhs_key.data(), lhs_key.size()}, field_idx, chunks.root_fallbacks[i]);
+        mark_lhs_size(vridx);
         b.emit(bc_opcode::emit_if_not, 0, vridx);
       } else {
         /** 通常の真偽判定 */
-        auto vridx = b.add_var_ref({sv.data(), sv.size()}, field_idx, chunks.root_fallbacks[i]);
+        auto vridx = b.add_var_ref({lhs_key.data(), lhs_key.size()}, field_idx, chunks.root_fallbacks[i]);
+        mark_lhs_size(vridx);
         b.emit(bc_opcode::emit_if, 0, vridx);
       }
 

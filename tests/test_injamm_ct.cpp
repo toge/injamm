@@ -3586,3 +3586,90 @@ TEST_CASE("ct_cmp_loop_parent_index_eq_zero", "[injamm][ct][loop][if]") {
   REQUIRE(r.has_value());
   CHECK(*r == "PPNN");
 }
+
+// ---- 型付き比較オペランド（v7）: float / 空文字 / inactive メタ ----
+
+/** @brief 浮動小数リテラル RHS */
+struct CtCmpFloatData {
+  double price{19.99};
+};
+template <> struct glz::meta<CtCmpFloatData> {
+  static constexpr auto value = glz::object("price", &CtCmpFloatData::price);
+};
+
+TEST_CASE("ct_cmp_float_literal_rhs", "[injamm][ct][compare][v7]") {
+  auto constexpr tmpl = injamm::fixed_string("{{#if price == 19.99}}Y{{else}}N{{/if}}");
+  CtCmpFloatData d;
+  auto r = injamm::render<tmpl>(d);
+  REQUIRE(r.has_value());
+  CHECK(*r == "Y");
+
+  CtCmpFloatData d2{20.0};
+  auto r2 = injamm::render<tmpl>(d2);
+  REQUIRE(r2.has_value());
+  CHECK(*r2 == "N");
+}
+
+/** @brief 空文字リテラル RHS（RHS なしと混同しない） */
+struct CtEmptyStrData {
+  std::string name{"x"};
+};
+template <> struct glz::meta<CtEmptyStrData> {
+  static constexpr auto value = glz::object("name", &CtEmptyStrData::name);
+};
+
+TEST_CASE("ct_cmp_empty_string_literal_rhs", "[injamm][ct][compare][v7]") {
+  auto constexpr tmpl = injamm::fixed_string("{{#if name == \"\"}}Y{{else}}N{{/if}}");
+  CtEmptyStrData d;
+  auto r = injamm::render<tmpl>(d);
+  REQUIRE(r.has_value());
+  CHECK(*r == "N");
+
+  CtEmptyStrData d2{""};
+  auto r2 = injamm::render<tmpl>(d2);
+  REQUIRE(r2.has_value());
+  CHECK(*r2 == "Y");
+}
+
+TEST_CASE("ct_cmp_inactive_loop_meta_rhs", "[injamm][ct][compare][v7]") {
+  /** ループ外の loop.index RHS は未解決（0 と比較しない） */
+  auto constexpr tmpl = injamm::fixed_string("{{#if age == loop.index}}Y{{else}}N{{/if}}");
+  CtEmptyStrData d;  // name フィールドのみ → age は未解決だが inactive RHS でも N
+  auto r = injamm::render<injamm::fixed_string("{{#if name == loop.index}}Y{{else}}N{{/if}}")>(d);
+  REQUIRE(r.has_value());
+  CHECK(*r == "N");
+}
+
+// ---- .size 専用オペランド（v7）: if / 比較 / セクション ----
+
+/** @brief .size テスト用コンテナ型 */
+struct CtSizeData {
+  std::vector<int> items{1, 2};
+};
+template <> struct glz::meta<CtSizeData> {
+  static constexpr auto value = glz::object("items", &CtSizeData::items);
+};
+
+TEST_CASE("ct_size_in_if", "[injamm][ct][size][v7]") {
+  auto constexpr tmpl = injamm::fixed_string("{{#if items.size}}Y{{else}}N{{/if}}");
+  CtSizeData d;
+  auto r = injamm::render<tmpl>(d);
+  REQUIRE(r.has_value());
+  CHECK(*r == "Y");
+}
+
+TEST_CASE("ct_size_in_compare", "[injamm][ct][size][v7]") {
+  auto constexpr tmpl = injamm::fixed_string("{{#if items.size == 2}}Y{{else}}N{{/if}}");
+  CtSizeData d;
+  auto r = injamm::render<tmpl>(d);
+  REQUIRE(r.has_value());
+  CHECK(*r == "Y");
+}
+
+TEST_CASE("ct_size_in_section", "[injamm][ct][size][v7]") {
+  auto constexpr tmpl = injamm::fixed_string("{{#items.size}}Y{{else}}N{{/items.size}}");
+  CtSizeData d;
+  auto r = injamm::render<tmpl>(d);
+  REQUIRE(r.has_value());
+  CHECK(*r == "Y");
+}

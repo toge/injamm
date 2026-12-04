@@ -5331,7 +5331,9 @@ static std::string make_filter_litidx_fixture(std::uint64_t idx1, std::uint64_t 
   ss.put(0);                                        // compare_rhs_kind
   injamm::detail::write_string(ss, "");             // compare_rhs_text
   ss.put(0);                                        // compare_rhs_has_dot
+  injamm::detail::write_u64_le(ss, 0);              // compare_rhs_float
   ss.put(0);                                        // filter_flags
+  ss.put(0);                                        // is_size_ref
   ss.put(0);                                        // section_op_count
   injamm::detail::write_u64_le(ss, 1);              // string filter count
   ss.put(0);                                        // string_filter::upper
@@ -5468,7 +5470,9 @@ TEST_CASE("bytecode v7 backward jump rejected", "[bytecode_io][v7][error]") {
   ss.put(0);  // compare_rhs_kind
   injamm::detail::write_string(ss, "");
   ss.put(0);  // compare_rhs_has_dot
+  injamm::detail::write_u64_le(ss, 0);  // compare_rhs_float
   ss.put(0);  // filter_flags
+  ss.put(0);  // is_size_ref
   ss.put(0);  // section_op_count
   injamm::detail::write_u64_le(ss, 0);  // string filters
   injamm::detail::write_u64_le(ss, 0);  // int filters
@@ -6722,6 +6726,104 @@ TEST_CASE("compare element enum with enumerator name literal", "[injamm][compare
   CHECK(*r2 == "--B");
 }
 
+// ---- 型付き比較オペランド（v7）: float / 空文字 / inactive メタ / this / loop メタ ----
+
+/** @brief 浮動小数リテラル RHS（{{#if price == 19.99}}） */
+struct CmpFloatData {
+  double price{19.99};
+};
+template <> struct glz::meta<CmpFloatData> {
+  static constexpr auto value = glz::object("price", &CmpFloatData::price);
+};
+
+/** @brief 浮動小数フィールドと小数文字列変数の比較 */
+struct CmpFloatStrData {
+  double      price{1.5};
+  std::string text{"1.5"};
+};
+template <> struct glz::meta<CmpFloatStrData> {
+  static constexpr auto value = glz::object("price", &CmpFloatStrData::price, "text", &CmpFloatStrData::text);
+};
+
+TEST_CASE("compare float literal rhs", "[injamm][compare][v7]") {
+  CmpFloatData d;
+  auto r = injamm::engine<CmpFloatData>("{{#if price == 19.99}}Y{{else}}N{{/if}}").render(d);
+  REQUIRE(r.has_value());
+  CHECK(*r == "Y");
+
+  CmpFloatData d2{20.0};
+  auto r2 = injamm::engine<CmpFloatData>("{{#if price == 19.99}}Y{{else}}N{{/if}}").render(d2);
+  REQUIRE(r2.has_value());
+  CHECK(*r2 == "N");
+
+  auto r3 = injamm::engine<CmpFloatData>("{{#if price != 19.99}}Y{{else}}N{{/if}}").render(d2);
+  REQUIRE(r3.has_value());
+  CHECK(*r3 == "Y");
+
+  auto r4 = injamm::engine<CmpFloatData>("{{#if price > 19.5}}Y{{else}}N{{/if}}").render(d);
+  REQUIRE(r4.has_value());
+  CHECK(*r4 == "Y");
+}
+
+TEST_CASE("compare empty string literal rhs", "[injamm][compare][v7]") {
+  BcRootData d;  // app_name = "injamm"
+  auto r = injamm::engine<BcRootData>("{{#if app_name == \"\"}}Y{{else}}N{{/if}}").render(d);
+  REQUIRE(r.has_value());
+  CHECK(*r == "N");
+
+  BcRootData d2;
+  d2.app_name = "";
+  auto r2 = injamm::engine<BcRootData>("{{#if app_name == \"\"}}Y{{else}}N{{/if}}").render(d2);
+  REQUIRE(r2.has_value());
+  CHECK(*r2 == "Y");
+}
+
+TEST_CASE("compare inactive loop metadata rhs is not zero", "[injamm][compare][v7]") {
+  /** ループ外での loop.index 比較は未解決（値 0 と比較しない）→ age == 30 でも 0 と等しくない */
+  auto r = injamm::engine<BcUsersData>("{{#if age == loop.index}}Y{{else}}N{{/if}}").render(BcUsersData{});
+  REQUIRE(r.has_value());
+  CHECK(*r == "N");
+
+  /** ループ内なら loop.index と比較できる（age 20/25 は index 0/1 と一致しない） */
+  BcUsersData d{{{"Alice", 20}, {"Bob", 25}}};
+  auto r2 = injamm::engine<BcUsersData>("{{#users}}{{#if age == loop.index}}I{{else}}-{{/if}}{{/users}}").render(d);
+  REQUIRE(r2.has_value());
+  CHECK(*r2 == "--");
+
+  BcUsersData d3{{{"Alice", 0}, {"Bob", 1}}};
+  auto r3 = injamm::engine<BcUsersData>("{{#users}}{{#if age == loop.index}}I{{else}}-{{/if}}{{/users}}").render(d3);
+  REQUIRE(r3.has_value());
+  CHECK(*r3 == "II");
+}
+
+TEST_CASE("compare this rhs", "[injamm][compare][v7]") {
+  AtSectionElseData d;  // items = {"a", "b", "c"}
+  auto r = injamm::engine<AtSectionElseData>("{{#items}}{{#if this == \"a\"}}A{{else}}B{{/if}}{{/items}}").render(d);
+  REQUIRE(r.has_value());
+  CHECK(*r == "ABB");
+}
+
+TEST_CASE("compare loop.index rhs self", "[injamm][compare][v7]") {
+  AtSectionElseData d;
+  auto r = injamm::engine<AtSectionElseData>("{{#items}}{{#if loop.index == loop.index}}S{{else}}D{{/if}}{{/items}}").render(d);
+  REQUIRE(r.has_value());
+  CHECK(*r == "SSS");
+}
+
+TEST_CASE("compare float field with float string variable", "[injamm][compare][v7]") {
+  /** 浮動小数フィールドと数値（小数）文字列変数の比較（整数・浮動小数の変換分離） */
+  CmpFloatStrData d;
+  auto r = injamm::engine<CmpFloatStrData>("{{#if price == text}}Y{{else}}N{{/if}}").render(d);
+  REQUIRE(r.has_value());
+  CHECK(*r == "Y");
+
+  CmpFloatStrData d2{1.0, "1.5"};
+  auto r2 = injamm::engine<CmpFloatStrData>("{{#if price == text}}Y{{else}}N{{/if}}").render(d2);
+  REQUIRE(r2.has_value());
+  CHECK(*r2 == "N");
+}
+
+
 /** @brief ドット付き base / フィルタ付きの .size 参照 */
 struct DotSizeInfo {
   std::vector<std::string> tags{"a", "b"};
@@ -6758,6 +6860,71 @@ TEST_CASE("dotted and filtered size", "[injamm][size]") {
   auto r3 = injamm::engine<DotSizeData>("{{info.tags.size | add(10)}}").render(d);
   REQUIRE(r3.has_value());
   CHECK(*r3 == "12");
+}
+
+// ---- .size 専用オペランド（v7）: if / 比較 / セクション / 逆セクション / partial ----
+
+TEST_CASE("size in if condition", "[injamm][size][v7]") {
+  SectionFilterData d;  // items = {1,2,3,4}
+  auto r = injamm::engine<SectionFilterData>("{{#if items.size}}Y{{else}}N{{/if}}").render(d);
+  REQUIRE(r.has_value());
+  CHECK(*r == "Y");
+
+  JoinEmptyData e;  // items = {}
+  auto r2 = injamm::engine<JoinEmptyData>("{{#if items.size}}Y{{else}}N{{/if}}").render(e);
+  REQUIRE(r2.has_value());
+  CHECK(*r2 == "N");
+}
+
+TEST_CASE("size in compare", "[injamm][size][v7]") {
+  SectionFilterData d;
+  auto r = injamm::engine<SectionFilterData>("{{#if items.size == 4}}Y{{else}}N{{/if}}").render(d);
+  REQUIRE(r.has_value());
+  CHECK(*r == "Y");
+
+  auto r2 = injamm::engine<SectionFilterData>("{{#if items.size > 3}}Y{{else}}N{{/if}}").render(d);
+  REQUIRE(r2.has_value());
+  CHECK(*r2 == "Y");
+
+  auto r3 = injamm::engine<SectionFilterData>("{{#if items.size == 5}}Y{{else}}N{{/if}}").render(d);
+  REQUIRE(r3.has_value());
+  CHECK(*r3 == "N");
+}
+
+TEST_CASE("size in section and inverted", "[injamm][size][v7]") {
+  SectionFilterData d;
+  auto r = injamm::engine<SectionFilterData>("{{#items.size}}Y{{else}}N{{/items.size}}").render(d);
+  REQUIRE(r.has_value());
+  CHECK(*r == "Y");
+
+  JoinEmptyData e;
+  auto r2 = injamm::engine<JoinEmptyData>("{{#items.size}}Y{{else}}N{{/items.size}}").render(e);
+  REQUIRE(r2.has_value());
+  CHECK(*r2 == "N");
+
+  auto r3 = injamm::engine<JoinEmptyData>("{{^items.size}}E{{/items.size}}").render(e);
+  REQUIRE(r3.has_value());
+  CHECK(*r3 == "E");
+
+  auto r4 = injamm::engine<SectionFilterData>("{{^items.size}}E{{/items.size}}").render(d);
+  REQUIRE(r4.has_value());
+  CHECK(*r4 == "");
+}
+
+TEST_CASE("size in partial", "[injamm][size][v7]") {
+  /** partial 内の .size（root_fb_unproven でもルート型から解決される） */
+  auto r = injamm::engine<SectionFilterData>(
+               "{{#partialdef p}}{{items.size}}{{/partialdef}}{{>p}}")
+               .render(SectionFilterData{});
+  REQUIRE(r.has_value());
+  CHECK(*r == "4");
+}
+
+TEST_CASE("size of size ref with dotted base in if", "[injamm][size][v7]") {
+  DotSizeData d;
+  auto r = injamm::engine<DotSizeData>("{{#if info.tags.size == 2}}Y{{else}}N{{/if}}").render(d);
+  REQUIRE(r.has_value());
+  CHECK(*r == "Y");
 }
 
 /** @brief ルート型にのみ実在する loop.foo の emit / if フォールバック */
@@ -6864,4 +7031,66 @@ TEST_CASE("unordered containers with move-only elements", "[injamm]") {
     REQUIRE(r->find("s1") != std::string::npos);
     REQUIRE(r->find("s2") != std::string::npos);
   }
+}
+
+// ---- join の NUL・制御文字区切り（固定長エスケープ → 明示バイト長出力）----
+
+TEST_CASE("join separator with NUL and control chars", "[section][filter][v7]") {
+  /** \0 \t \n を固定長エスケープで書ける。明示バイト長で append されるため
+   *  NUL で出力が切断されないこと */
+  auto r = injamm::engine<JoinStrData>("{{#items | join(\"a\\0b\")}}{{this}}{{/items}}").render(JoinStrData{});
+  REQUIRE(r.has_value());
+  std::string const nul_sep = std::string("a\0b", 3);
+  CHECK(*r == (std::string("apple") + nul_sep + "banana" + nul_sep + "cherry"));
+
+  auto r2 = injamm::engine<JoinStrData>("{{#items | join(\"\\t\")}}{{this}}{{/items}}").render(JoinStrData{});
+  REQUIRE(r2.has_value());
+  CHECK(*r2 == "apple\tbanana\tcherry");
+
+  auto r3 = injamm::engine<JoinStrData>("{{#items | join(\"\\n\")}}{{this}}{{/items}}").render(JoinStrData{});
+  REQUIRE(r3.has_value());
+  CHECK(*r3 == "apple\nbanana\ncherry");
+}
+
+// ---- 参照解決の優先順位（canonical 頖）の衝突テスト ----
+
+/** @brief 自己参照セクション内の同名変数は束縛（現在要素）を優先する（NTTP と同一） */
+TEST_CASE("binding priority over root field", "[injamm][loop][v7]") {
+  AtSectionElseData d;  // items = {"a", "b", "c"}
+  auto r = injamm::engine<AtSectionElseData>("{{#items}}[{{items}}]{{/items}}").render(d);
+  REQUIRE(r.has_value());
+  CHECK(*r == "[a][b][c]");
+}
+
+/** @brief loop.* メタとユーザー定義フィールドの衝突ではメタが優先される */
+struct MetaShadowItem {
+  std::string index{"USER"};
+};
+template <> struct glz::meta<MetaShadowItem> {
+  static constexpr auto value = glz::object("index", &MetaShadowItem::index);
+};
+struct MetaShadowGroup {
+  std::vector<MetaShadowItem> elems{{}, {}};
+};
+template <> struct glz::meta<MetaShadowGroup> {
+  static constexpr auto value = glz::object("elems", &MetaShadowGroup::elems);
+};
+struct MetaShadowData {
+  std::vector<MetaShadowGroup> tags{
+      MetaShadowGroup{},
+      MetaShadowGroup{std::vector<MetaShadowItem>{MetaShadowItem{"A"}}},
+  };
+};
+template <> struct glz::meta<MetaShadowData> {
+  static constexpr auto value = glz::object("tags", &MetaShadowData::tags);
+};
+
+TEST_CASE("loop metadata wins over user field collision", "[injamm][loop][v7]") {
+  MetaShadowData d;
+  /** loop.parent.index は親メタ（0/1）、loop.index は現メタ、index はユーザーフィールド */
+  auto r = injamm::engine<MetaShadowData>(
+               "{{#tags}}{{#elems}}[{{loop.parent.index}}:{{loop.index}}:{{index}}]{{/elems}}{{/tags}}")
+               .render(d);
+  REQUIRE(r.has_value());
+  CHECK(*r == "[0:0:USER][0:1:USER][1:0:A]");
 }
