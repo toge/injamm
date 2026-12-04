@@ -26,6 +26,7 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <memory>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -125,7 +126,7 @@ struct var_ref {
 struct partial_entry {
   std::string name;           /**< partial 名 */
   bool local = false;         /**< local partial の場合 true */
-  struct bytecode* bc = nullptr; /**< プリコンパイル済みバイトコード */
+  std::unique_ptr<struct bytecode> bc; /**< プリコンパイル済みバイトコード */
 };
 
 /**
@@ -3249,8 +3250,7 @@ bc::bytecode to_bc_bytecode(injamm::detail::bytecode const& src) {
     bc::partial_entry e;
     e.name  = pe.name;
     e.local = pe.local;
-    // CLI プロセスは生成後に即終了するため意図的に解放しない
-    e.bc = new bc::bytecode(to_bc_bytecode(*pe.bc));
+    e.bc = std::make_unique<bc::bytecode>(to_bc_bytecode(*pe.bc));
     out.partial_entries.push_back(std::move(e));
   }
   return out;
