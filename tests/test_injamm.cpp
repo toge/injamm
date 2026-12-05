@@ -4692,11 +4692,13 @@ TEST_CASE("disassemble_at_index1", "[disassemble]") {
 }
 
 TEST_CASE("disassemble_at_root", "[disassemble]") {
+  /** root.X は root_fb_proven 付きの通常参照へ正規化される（v7 の root 全経路統一） */
   auto bc      = injamm::engine<BcRootData>("{{root}}|{{root.app_name}}|{{{root.app_name}}}");
   auto asm_str = bc.disassemble();
   REQUIRE(asm_str.contains("emit_at_root "));
-  REQUIRE(asm_str.contains("emit_at_root_field "));
-  REQUIRE(asm_str.contains("emit_at_root_field_raw"));
+  REQUIRE(asm_str.contains("app_name"));
+  REQUIRE(injamm::engine<BcRootData>("{{root.app_name}}").disassemble().contains("emit_var "));
+  REQUIRE(injamm::engine<BcRootData>("{{{root.app_name}}}").disassemble().contains("emit_var_raw"));
 }
 
 TEST_CASE("disassemble_string_filters_with_operand", "[disassemble]") {
@@ -7228,9 +7230,12 @@ TEST_CASE("compare optional lhs", "[injamm][compare][v7]") {
 struct CmpUnsignedData {
   unsigned long long big{1ull << 63};  // long long では負になる値
   unsigned int       small{3};
+  long long          zero{0};
+  unsigned long long umax{~0ull};     // UINT64_MAX
 };
 template <> struct glz::meta<CmpUnsignedData> {
-  static constexpr auto value = glz::object("big", &CmpUnsignedData::big, "small", &CmpUnsignedData::small);
+  static constexpr auto value = glz::object("big", &CmpUnsignedData::big, "small", &CmpUnsignedData::small,
+                                            "zero", &CmpUnsignedData::zero, "umax", &CmpUnsignedData::umax);
 };
 
 TEST_CASE("compare unsigned lhs", "[injamm][compare][v7]") {
@@ -7251,4 +7256,105 @@ TEST_CASE("compare unsigned lhs", "[injamm][compare][v7]") {
   auto r4 = injamm::engine<CmpUnsignedData>("{{#if small != 4}}Y{{else}}N{{/if}}").render(d);
   REQUIRE(r4.has_value());
   CHECK(*r4 == "Y");
+
+  /** 符号付き 0 vs unsigned 64bit 最大値: 0 < UINT64_MAX は真（桁落ち防止） */
+  auto r5 = injamm::engine<CmpUnsignedData>("{{#if zero < umax}}Y{{else}}N{{/if}}").render(d);
+  REQUIRE(r5.has_value());
+  CHECK(*r5 == "Y");
+
+  auto r6 = injamm::engine<CmpUnsignedData>("{{#if umax > zero}}Y{{else}}N{{/if}}").render(d);
+  REQUIRE(r6.has_value());
+  CHECK(*r6 == "Y");
+
+  /** unsigned 64bit 同士（両方 LLONG_MAX 超）も桁落ちしない */
+  auto r7 = injamm::engine<CmpUnsignedData>("{{#if umax > big}}Y{{else}}N{{/if}}").render(d);
+  REQUIRE(r7.has_value());
+  CHECK(*r7 == "Y");
+
+  auto r8 = injamm::engine<CmpUnsignedData>("{{#if umax == umax}}Y{{else}}N{{/if}}").render(d);
+  REQUIRE(r8.has_value());
+  CHECK(*r8 == "Y");
+}
+
+/** @brief 極端に長い数値文字列が double の inf に飽和して真にならないこと */
+struct CmpHugeStrData {
+  std::string s;
+};
+template <> struct glz::meta<CmpHugeStrData> {
+  static constexpr auto value = glz::object("s", &CmpHugeStrData::s);
+};
+
+TEST_CASE("compare huge numeric string is not infinity", "[injamm][compare][v7]") {
+  CmpHugeStrData d{std::string(400, '9')};
+  auto r = injamm::engine<CmpHugeStrData>("{{#if s > 0}}Y{{else}}N{{/if}}").render(d);
+  REQUIRE(r.has_value());
+  CHECK(*r == "N");  // 数値として解釈不能（inf 飽和）→ 比較は偽
+}
+
+/** @brief 要素とルートが同名フィールドを持つ場合に root.X が要素で影にならないこと */
+struct RootShadowItem {
+  std::string              name{"item"};
+  std::vector<std::string> tags{"it"};
+};
+struct RootShadowData {
+  std::vector<RootShadowItem> items{{}, {}};
+  std::string                 name{"root"};
+  std::vector<std::string>    tags{"rt"};
+};
+template <> struct glz::meta<RootShadowItem> {
+  static constexpr auto value = glz::object("name", &RootShadowItem::name, "tags", &RootShadowItem::tags);
+};
+template <> struct glz::meta<RootShadowData> {
+  static constexpr auto value = glz::object("items", &RootShadowData::items, "name", &RootShadowData::name,
+                                            "tags", &RootShadowData::tags);
+};
+
+TEST_CASE("root reference is not shadowed by element", "[injamm][root][v7]") {
+  RootShadowData d;
+  auto r1 = injamm::engine<RootShadowData>("{{#items}}{{root.name}}{{/items}}").render(d);
+  REQUIRE(r1.has_value());
+  CHECK(*r1 == "rootroot");
+
+  auto r2 = injamm::engine<RootShadowData>("{{#items}}{{root.name | upper}}{{/items}}").render(d);
+  REQUIRE(r2.has_value());
+  CHECK(*r2 == "ROOTROOT");
+
+  auto r3 = injamm::engine<RootShadowData>("{{#items}}{{#if root.name == \"root\"}}Y{{else}}N{{/if}}{{/items}}").render(d);
+  REQUIRE(r3.has_value());
+  CHECK(*r3 == "YY");
+
+  auto r4 = injamm::engine<RootShadowData>("{{#items}}{{#root.tags}}[{{.}}]{{/root.tags}}{{/items}}").render(d);
+  REQUIRE(r4.has_value());
+  CHECK(*r4 == "[rt][rt]");
+}
+
+/** @brief root.X を filter / if / 比較 / section 経路でも解決する */
+TEST_CASE("root reference across paths", "[injamm][root][v7]") {  DotSizeData d;  // items = 2 件、info.tags = 2 件
+  auto r = injamm::engine<DotSizeData>("{{#items}}{{root.items.size}}{{/items}}").render(d);
+  REQUIRE(r.has_value());
+  CHECK(*r == "22");
+
+  auto r2 = injamm::engine<DotSizeData>("{{root.items.size | add(10)}}").render(d);
+  REQUIRE(r2.has_value());
+  CHECK(*r2 == "12");
+
+  auto r3 = injamm::engine<DotSizeData>("{{#items}}{{#if root.items.size == 2}}Y{{else}}N{{/if}}{{/items}}").render(d);
+  REQUIRE(r3.has_value());
+  CHECK(*r3 == "YY");
+
+  auto r4 = injamm::engine<DotSizeData>("{{#items}}{{#if root.info.tags.size == 2}}Y{{else}}N{{/if}}{{/items}}").render(d);
+  REQUIRE(r4.has_value());
+  CHECK(*r4 == "YY");
+
+  auto r5 = injamm::engine<DotSizeData>("{{#items}}{{#root.info.tags}}{{.}}{{/root.info.tags}}{{/items}}").render(d);
+  REQUIRE(r5.has_value());
+  CHECK(*r5 == "abab");
+}
+
+/** @brief 文字列定数畳み込みでも混在フィルタは記述順 */
+TEST_CASE("constant fold mixed filter order", "[injamm][filter][constfold][v7]") {
+  BcUser data{"", 0};
+  auto r = injamm::engine<BcUser>("{{ \"3\" | add(1) | repeat(2) }}").render(data);
+  REQUIRE(r.has_value());
+  CHECK(*r == "44");
 }

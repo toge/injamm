@@ -988,11 +988,7 @@ constexpr void ct_parse_into(ct_parse_context<MaxChunks>& ctx, std::string_view 
       continue;
     }
 
-    // -- root.field（パス情報を保持するためプレースホルダとして扱う） --
-    if (inner.starts_with("root.")) {
-      ctx.push_placeholder(inner, false);
-      continue;
-    }
+    // -- root.field は通常のプレースホルダ経路で処理する（パス・フィルタを保持） --
 
     // -- loop.X（単体）の処理 --
     /**

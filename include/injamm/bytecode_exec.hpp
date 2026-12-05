@@ -640,6 +640,11 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
       else if constexpr (ct_is_set_like<FT>) { result = !field.empty(); }
       found = true;
     };
+    /** root. 明示 / コンパイル時実証済みはルート側を優先（要素フィールドで影にならない）。
+     *  束縛名と一致する参照は束縛が優先（{{#row}}{{#if row}} は現在要素の真偽）。 */
+    if (!ref.binding_first && ref.root_fallback == root_fb_proven && for_each_root_field_ref(ex, ref, eval_field)) {
+      return result;
+    }
     (void)for_each_field_ref(ex.value_, ref, eval_field);
     if (found) return result;
     for (auto* lp = ex.loop_; lp; lp = lp->parent) {
@@ -1309,11 +1314,17 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
       }
       return {};
     };
-    auto r = for_each_field_ref(ex.value_, ref,section_body);
-    if (!r) return std::unexpected(r.error());
-    if (!entered) {
-      auto r2 = for_each_field_ref(ex.root_value_, ref,section_body);
-      if (!r2) return std::unexpected(r2.error());
+    /** root. 明示 / コンパイル時実証済みはルート側のみを走査する（要素で影にならない） */
+    if (ref.root_fallback == root_fb_proven) {
+      auto r = for_each_field_ref(ex.root_value_, ref, section_body);
+      if (!r) return std::unexpected(r.error());
+    } else {
+      auto r = for_each_field_ref(ex.value_, ref, section_body);
+      if (!r) return std::unexpected(r.error());
+      if (!entered) {
+        auto r2 = for_each_field_ref(ex.root_value_, ref, section_body);
+        if (!r2) return std::unexpected(r2.error());
+      }
     }
     if (else_pc > 0 && is_falsy) {
       pc = else_pc;
@@ -1357,10 +1368,15 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
        *  親が無い場合は実在フィールド走査へフォールバックする（下の通常経路） */
       empty = !eval_var_truthy(ex, ref);
     } else {
-      (void)for_each_field_ref(ex.value_, ref, eval_empty);
-      if (!entered) {
-        /** ルートのみに存在するキーの逆セクション（{{#items}}{{^verbose}}... 等）を do_section と同じ挙動に揃える */
+      /** root. 明示 / コンパイル時実証済みはルート側のみを走査する（要素で影にならない） */
+      if (ref.root_fallback == root_fb_proven) {
         (void)for_each_field_ref(ex.root_value_, ref, eval_empty);
+      } else {
+        (void)for_each_field_ref(ex.value_, ref, eval_empty);
+        if (!entered) {
+          /** ルートのみに存在するキーの逆セクション（{{#items}}{{^verbose}}... 等）を do_section と同じ挙動に揃える */
+          (void)for_each_field_ref(ex.root_value_, ref, eval_empty);
+        }
       }
     }
     if (empty) {
@@ -1399,8 +1415,11 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
       base_ref.is_size_ref = false;
       bool found = false;
       auto append_sz = [&](auto const& field) { append_size_string(filtered, field); found = true; };
-      auto r = for_each_field_ref(ex.value_, base_ref, append_sz);
-      if (!r && r.error().ec != error_code::unknown_key) return std::unexpected(r.error());
+      /** root.X.size は値側を走査しない（proven） */
+      if (var_ref.root_fallback != root_fb_proven) {
+        auto r = for_each_field_ref(ex.value_, base_ref, append_sz);
+        if (!r && r.error().ec != error_code::unknown_key) return std::unexpected(r.error());
+      }
       if (!found) {
         auto rr = for_each_field_ref(ex.root_value_, base_ref, append_sz);
         if (!rr && rr.error().ec != error_code::unknown_key) return std::unexpected(rr.error());
@@ -1848,6 +1867,8 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
     bool            rhs_str_ok = false;   /**< RHS が文字列値を持つ */
     bool            rhs_active = false;   /**< RHS が解決済み（未解決時は比較しない） */
     std::string     rhs_scratch{};        /**< ループ束縛由来の文字列 RHS の保持領域 */
+    unsigned long long rhs_u64 = 0;       /**< RHS の unsigned 64bit 値（rhs_is_u64 が有効時） */
+    bool            rhs_is_u64 = false;   /**< RHS が unsigned 64bit を持つ（桁落ち防止） */
 
     auto visit_rhs = [&](auto const& f) {
       using RT = std::remove_cvref_t<decltype(f)>;
@@ -1857,6 +1878,11 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
         } else if constexpr (std::floating_point<RT>) {
           rhs_dbl = static_cast<double>(f);
           rhs_is_float = true;
+        } else if constexpr (std::is_unsigned_v<RT> && sizeof(RT) == 8) {
+          /** unsigned 64bit は long long へのキャストで桁落ちするため u64 でも保持する */
+          rhs_num       = static_cast<long long>(f);
+          rhs_u64       = static_cast<unsigned long long>(f);
+          rhs_is_u64    = true;
         } else {
           rhs_num = static_cast<long long>(f);
         }
@@ -1930,11 +1956,20 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
         if (rhs_text.size() > 5 && rhs_text.ends_with(".size") &&
             classify_special_var(rhs_text) == special_var_kind::none) {
           bc_var_ref base_ref;
-          base_ref.key.assign(rhs_text.substr(0, rhs_text.size() - 5));
+          std::string_view base_key = rhs_text.substr(0, rhs_text.size() - 5);
+          /** root.X.size はルート値の X サイズ（値側走査を skip） */
+          if (base_key.starts_with("root.") && base_key.size() > 5) {
+            base_key = base_key.substr(5);
+            base_ref.root_fallback = root_fb_proven;
+          } else {
+            base_ref.root_fallback = root_fb_unproven;
+          }
+          base_ref.key.assign(base_key.data(), base_key.size());
           base_ref.has_dot = base_ref.key.find('.') != std::string::npos;
-          base_ref.root_fallback = root_fb_unproven;
           auto visit_sz = [&](auto const& f) { rhs_found = true; rhs_num = static_cast<long long>(size_of_field(f)); rhs_num_ok = true; rhs_active = true; };
-          (void)for_each_field_ref(ex.value_, base_ref, visit_sz);
+          if (base_ref.root_fallback != root_fb_proven) {
+            (void)for_each_field_ref(ex.value_, base_ref, visit_sz);
+          }
           if (!rhs_found) {
             (void)for_each_field_ref(ex.root_value_, base_ref, visit_sz);
           }
@@ -2041,8 +2076,15 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
           if constexpr (std::floating_point<FT>) {
             cond = compare_values<double>(instr.op, static_cast<double>(field), static_cast<double>(rhs_num));
           } else if constexpr (std::is_unsigned_v<FT> && sizeof(FT) == 8) {
-            /** unsigned 64bit は long long へのキャストで桁落ちするため混在比較 */
-            cond = compare_unsigned_vs_ll(instr.op, field, rhs_num);
+            /** unsigned 64bit 同士はそのまま、符号付き RHS は混在比較（桁落ち防止） */
+            if (rhs_is_u64) {
+              cond = compare_values<unsigned long long>(instr.op, static_cast<unsigned long long>(field), rhs_u64);
+            } else {
+              cond = compare_unsigned_vs_ll(instr.op, field, rhs_num);
+            }
+          } else if (rhs_is_u64) {
+            /** 符号付き LHS vs unsigned 64bit RHS: 負 LHS は非負 RHS より小さい（桁落ち防止） */
+            cond = compare_ll_vs_unsigned(instr.op, static_cast<long long>(field), rhs_u64);
           } else {
             cond = compare_values<long long>(instr.op, static_cast<long long>(field), rhs_num);
           }

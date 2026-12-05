@@ -9,6 +9,7 @@
  */
 
 #include <bit>
+#include <cmath>
 #include <charconv>
 #include <cstdint>
 #include <optional>
@@ -66,6 +67,9 @@ constexpr bool parse_float_strict(std::string_view s, double& out) noexcept {
   }
   if (int_digits == 0 && frac_digits == 0) return false;  // 数字を一切含まない
   if (i != s.size()) return false;                        // 末尾に非数字が残る
+  /** 桁数が多すぎて double に表現できない（inf に飽和する）場合は数値として
+   *  扱わない（inf との比較が常に真/偽になる誤判定を防ぐ） */
+  if (!std::isfinite(value)) return false;
   out = neg ? -value : value;
   return true;
 }
@@ -100,6 +104,23 @@ constexpr bool compare_unsigned_vs_ll(bc_opcode op, unsigned long long lv, long 
     }
   }
   return compare_values(op, lv, static_cast<unsigned long long>(rv));
+}
+
+/** @brief long long LHS と符号なし 64bit RHS の混在比較（compare_unsigned_vs_ll の逆方向）。
+ *  LHS が負なら非負 RHS より小さい。それ以外は unsigned で比較する。 */
+constexpr bool compare_ll_vs_unsigned(bc_opcode op, long long lv, unsigned long long rv) noexcept {
+  if (lv < 0) {
+    switch (op) {
+    case bc_opcode::emit_if_eq:  return false;
+    case bc_opcode::emit_if_ne:  return true;
+    case bc_opcode::emit_if_gt:  return false;
+    case bc_opcode::emit_if_gte: return false;
+    case bc_opcode::emit_if_lt:  return true;
+    case bc_opcode::emit_if_lte: return true;
+    default: return false;
+    }
+  }
+  return compare_values(op, static_cast<unsigned long long>(lv), rv);
 }
 
 }  // namespace injamm::detail

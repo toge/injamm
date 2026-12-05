@@ -169,6 +169,145 @@ std::string make_join_fixture(std::uint64_t sep_idx) {
   return data;
 }
 
+/** @brief 基本 var_ref（フィルタ・比較なし）を書き込む */
+void put_basic_var_ref(std::string& data, std::string_view key) {
+  put_string(data, key);
+  data.push_back(0);      // has_dot
+  data.push_back(0);      // is_loop_parent
+  data.push_back(0);      // compare_rhs_kind
+  put_string(data, "");   // compare_rhs_text
+  data.push_back(0);      // compare_rhs_has_dot
+  for (int i = 0; i < 8; ++i) data.push_back(0);  // compare_rhs_float
+  data.push_back(0);      // filter_flags
+  data.push_back(0);      // is_size_ref
+  data.push_back(0);      // binding_first
+  data.push_back(0);      // section_op_count
+  put_u64(data, 0);       // string filter count
+  put_u64(data, 0);       // int filter count
+  put_u64(data, 0);       // float filter count
+  put_u64(data, 0);       // filter order count
+  data.push_back(0);      // root_fallback
+}
+
+/** @brief emit_if の false ジャンプ先が構造（emit_endif の次）と一致しない fixture */
+std::string make_bad_if_target_fixture() {
+  std::string data = make_header(0);
+  put_u64(data, 3);
+  data.push_back(9);   // emit_if
+  put_u32(data, 3);    // target = 3（正しくは emit_endif の次 = 2）
+  put_u32(data, 0);    // var 0
+  put_u32(data, 0);
+  data.push_back(17);  // emit_endif
+  put_u32(data, 0);
+  put_u32(data, 0);
+  put_u32(data, 0);
+  data.push_back(43);  // halt
+  put_u32(data, 0);
+  put_u32(data, 0);
+  put_u32(data, 0);
+  put_u64(data, 0);    // literal count
+  put_u64(data, 1);    // var count
+  put_basic_var_ref(data, "flag");
+  put_u64(data, 0);    // partial count
+  return data;
+}
+
+/** @brief filter_order のタグ出現数がフィルタ数と一致しない fixture（int 1 件 + order=[0]） */
+std::string make_bad_filter_order_fixture() {
+  std::string data = make_header(0);
+  put_u64(data, 2);
+  data.push_back(1);  // emit_var
+  put_u32(data, 0);
+  put_u32(data, 0);
+  put_u32(data, 0);
+  data.push_back(43); // halt
+  put_u32(data, 0);
+  put_u32(data, 0);
+  put_u32(data, 0);
+  put_u64(data, 0);   // literal count
+  put_u64(data, 1);   // var count
+  put_string(data, "qty");
+  data.push_back(0);  // has_dot
+  data.push_back(0);  // is_loop_parent
+  data.push_back(0);  // compare_rhs_kind
+  put_string(data, "");  // compare_rhs_text
+  data.push_back(0);  // compare_rhs_has_dot
+  for (int i = 0; i < 8; ++i) data.push_back(0);  // compare_rhs_float
+  data.push_back(0);  // filter_flags
+  data.push_back(0);  // is_size_ref
+  data.push_back(0);  // binding_first
+  data.push_back(0);  // section_op_count
+  put_u64(data, 0);   // string filter count
+  put_u64(data, 1);   // int filter count
+  data.push_back(18); // int_filter::add
+  put_i32(data, 1);
+  put_u64(data, 0);   // float filter count
+  put_u64(data, 1);   // filter order count
+  data.push_back(0);  // order tag = string（int フィルタなのに string タグ）
+  data.push_back(0);  // root_fallback
+  put_u64(data, 0);   // partial count
+  return data;
+}
+
+/** @brief filter_string のリテラル引数が範囲外の fixture */
+std::string make_bad_filter_operand_fixture() {
+  std::string data = make_header(0);
+  put_u64(data, 3);
+  data.push_back(1);   // emit_var
+  put_u32(data, 0);
+  put_u32(data, 0);
+  put_u32(data, 0);
+  data.push_back(28);  // filter_string
+  put_u32(data, 0);    // arg
+  put_u32(data, 4);    // string_filter::trim
+  put_u32(data, 5);    // literal index 5（literal 0 件なので範囲外）
+  data.push_back(43);  // halt
+  put_u32(data, 0);
+  put_u32(data, 0);
+  put_u32(data, 0);
+  put_u64(data, 0);    // literal count
+  put_u64(data, 1);    // var count
+  put_basic_var_ref(data, "name");
+  put_u64(data, 0);    // partial count
+  return data;
+}
+
+/** @brief partial 本体の emit_if target が不正な fixture（main は halt のみ） */
+std::string make_bad_partial_fixture() {
+  std::string data = make_header(0);
+  put_u64(data, 1);
+  data.push_back(43);  // halt
+  put_u32(data, 0);
+  put_u32(data, 0);
+  put_u32(data, 0);
+  put_u64(data, 0);    // literal count
+  put_u64(data, 0);    // var count
+  put_u64(data, 1);    // partial count
+  put_string(data, "p");
+  data.push_back(0);   // local
+  // partial 本体（write_bytecode 形式 = header なし）
+  data.push_back(0);   // is_simple
+  put_u64(data, 0);    // literal_total_size
+  put_u64(data, 3);
+  data.push_back(9);   // emit_if
+  put_u32(data, 3);    // target = 3（正しくは 2）
+  put_u32(data, 0);
+  put_u32(data, 0);
+  data.push_back(17);  // emit_endif
+  put_u32(data, 0);
+  put_u32(data, 0);
+  put_u32(data, 0);
+  data.push_back(43);  // halt
+  put_u32(data, 0);
+  put_u32(data, 0);
+  put_u32(data, 0);
+  put_u64(data, 0);    // literal count
+  put_u64(data, 1);    // var count
+  put_basic_var_ref(data, "flag");
+  put_u64(data, 0);    // nested partial count
+  return data;
+}
+
 int run_case(std::string const& cli, std::string const& name, std::string const& data) {
   std::string const path     = "codegen_bad_fixture.bc";
   std::string const out_path = "codegen_bad_fixture.hpp";
@@ -641,6 +780,15 @@ int main(int argc, char** argv) {
   // 12. compare_rhs_kind::none + payload は比較命令の RHS として不正（v7 で厳格化）
   failures += run_case(cli, "none comparison with payload rejected",
                        make_compare_fixture(0, "", 1, 8, 3));
+  // 12. 制御グラフ / filter metadata の構造検証
+  failures += run_case(cli, "emit_if target mismatches endif structure",
+                       make_bad_if_target_fixture());
+  failures += run_case(cli, "partial body with invalid emit_if target",
+                       make_bad_partial_fixture());
+  failures += run_case(cli, "filter_order tag count mismatches filters",
+                       make_bad_filter_order_fixture());
+  failures += run_case(cli, "filter_string literal operand out of range",
+                       make_bad_filter_operand_fixture());
 
   // 12. 範囲外のリテラルインデックス（UINT64_MAX センチネル以外）は拒否されること
   failures += run_case(cli, "string filter literal index out of range",

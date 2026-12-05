@@ -1118,6 +1118,84 @@ TEST_CASE("ct_constfold_raw", "[injamm][ct][constfold]") {
   REQUIRE(*r == "xxx");
 }
 
+TEST_CASE("ct_constfold_mixed_filter_order", "[injamm][ct][constfold]") {
+  /** 記述順（add → repeat）で畳み込む。逆順だと "12" になる */
+  auto constexpr tmpl = injamm::fixed_string("{{ \"3\" | add(1) | repeat(2) }}");
+  auto r              = injamm::render<tmpl>(CtUser{"", 0});
+  REQUIRE(r.has_value());
+  REQUIRE(*r == "44");
+}
+
+TEST_CASE("ct_root_reference_paths", "[injamm][ct][root]") {
+  CtSectionFilterData d{};  // items = {1,2,3,4}
+  auto constexpr t1 = injamm::fixed_string("{{root.items.size}}");
+  auto r1 = injamm::render<t1>(d);
+  REQUIRE(r1.has_value());
+  REQUIRE(*r1 == "4");
+
+  auto constexpr t2 = injamm::fixed_string("{{#items}}{{root.items.size}}{{/items}}");
+  auto r2 = injamm::render<t2>(d);
+  REQUIRE(r2.has_value());
+  REQUIRE(*r2 == "4444");
+
+  auto constexpr t3 = injamm::fixed_string("{{root.items.size | add(10)}}");
+  auto r3 = injamm::render<t3>(d);
+  REQUIRE(r3.has_value());
+  REQUIRE(*r3 == "14");
+
+  auto constexpr t4 = injamm::fixed_string("{{#root.items}}[{{.}}]{{/root.items}}");
+  auto r4 = injamm::render<t4>(d);
+  REQUIRE(r4.has_value());
+  REQUIRE(*r4 == "[1][2][3][4]");
+
+  auto constexpr t5 = injamm::fixed_string("{{#items}}{{#if root.items.size == 4}}Y{{else}}N{{/if}}{{/items}}");
+  auto r5 = injamm::render<t5>(d);
+  REQUIRE(r5.has_value());
+  REQUIRE(*r5 == "YYYY");
+}
+
+struct CtUnsignedData {
+  long long          zero{0};
+  unsigned long long umax{~0ull};
+};
+
+template <>
+struct glz::meta<CtUnsignedData> {
+  static constexpr auto value = glz::object("zero", &CtUnsignedData::zero, "umax", &CtUnsignedData::umax);
+};
+
+TEST_CASE("ct_compare_signed_vs_unsigned_max", "[injamm][ct][compare]") {
+  CtUnsignedData d;
+  auto r = injamm::render<"{{#if zero < umax}}Y{{else}}N{{/if}}">(d);
+  REQUIRE(r.has_value());
+  REQUIRE(*r == "Y");
+
+  auto r2 = injamm::render<"{{#if umax > zero}}Y{{else}}N{{/if}}">(d);
+  REQUIRE(r2.has_value());
+  REQUIRE(*r2 == "Y");
+
+  /** unsigned 64bit 同士（両方 LLONG_MAX 超）も桁落ちしない */
+  auto r3 = injamm::render<"{{#if umax == umax}}Y{{else}}N{{/if}}">(d);
+  REQUIRE(r3.has_value());
+  REQUIRE(*r3 == "Y");
+}
+
+struct CtHugeStrData {
+  std::string s;
+};
+
+template <>
+struct glz::meta<CtHugeStrData> {
+  static constexpr auto value = glz::object("s", &CtHugeStrData::s);
+};
+
+TEST_CASE("ct_compare_huge_numeric_string", "[injamm][ct][compare]") {
+  CtHugeStrData d{std::string(400, '9')};
+  auto r = injamm::render<"{{#if s > 0}}Y{{else}}N{{/if}}">(d);
+  REQUIRE(r.has_value());
+  REQUIRE(*r == "N");
+}
+
 TEST_CASE("ct_constfold_no_filter", "[injamm][ct][constfold]") {
   auto constexpr tmpl = injamm::fixed_string("{{ \"hello\" }}");
   auto r              = injamm::render<tmpl>(CtUser{"", 0});

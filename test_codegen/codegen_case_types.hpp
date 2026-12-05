@@ -161,6 +161,14 @@ struct CaseNestedTagsData {
   std::vector<CaseNestedTagsItem> items{{}, {}};
 };
 
+/** @brief 符号混在比較（signed 0 vs unsigned 64bit 最大値）検証用データ */
+struct CaseUnsignedData {
+  long long          zero = 0;
+  unsigned long long umax = ~0ull;
+  unsigned long long big  = (1ull << 63);
+  unsigned int       small = 3;
+};
+
 /** @brief size() を持たないコンテナ（forward_list）のセクション検証用データ */
 struct CaseForwardData {
   std::forward_list<CaseMapItem> items{{"f1"}, {"f2"}, {"f3"}};

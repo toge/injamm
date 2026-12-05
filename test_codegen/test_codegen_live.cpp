@@ -57,6 +57,10 @@
 #include "case_size_root.hpp"
 #include "case_filter_mixed_order.hpp"
 #include "case_filter_negative_arg.hpp"
+#include "case_root_paths.hpp"
+#include "case_constfold_mixed.hpp"
+#include "case_cmp_unsigned_mix.hpp"
+#include "case_cmp_huge_string.hpp"
 #include "case_size_if.hpp"
 #include "case_size_cmp.hpp"
 #include "case_size_section.hpp"
@@ -509,6 +513,24 @@ int main() {
     [](auto const& data) { return generated::case_filter_mixed_order(data); });
   live_expect_check("negative filter arg", "{{qty | add(-1)}}", "2", d, d,
     [](auto const& data) { return generated::case_filter_negative_arg(data); });
+  live_expect_check("root reference paths",
+    "{{#items}}{{root.items.size}}{{/items}}|{{root.items.size | add(10)}}|{{#items}}{{#if root.items.size == 2}}Y{{else}}N{{/if}}{{/items}}|{{#items}}{{#root.tags}}{{.}}{{/root.tags}}{{/items}}|{{#items}}{{root.name}}{{/items}}",
+    "22|12|YY|t1t2t3t1t2t3|RR", d, d,
+    [](auto const& data) { return generated::case_root_paths(data); });
+  live_expect_check("constant fold mixed order", "{{ \"3\" | add(1) | repeat(2) }}", "44", d, d,
+    [](auto const& data) { return generated::case_constfold_mixed(data); });
+  {
+    CaseUnsignedData u;
+    live_expect_check("compare unsigned mix",
+      "{{#if zero < umax}}Y{{else}}N{{/if}}{{#if umax > zero}}Y{{else}}N{{/if}}{{#if big > 0}}Y{{else}}N{{/if}}{{#if umax > big}}Y{{else}}N{{/if}}",
+      "YYYY", u, [](auto const& data) { return generated::case_cmp_unsigned_mix(data); });
+  }
+  {
+    CaseData huge = d;
+    huge.invalid_numeric = std::string(400, '9');
+    live_expect_check("compare huge numeric string", "{{#if invalid_numeric > 0}}Y{{else}}N{{/if}}", "N", huge,
+      [](auto const& data) { return generated::case_cmp_huge_string(data); });
+  }
   live_expect_check("compare size rhs/false", "{{#if qty == tags.size}}Y{{else}}N{{/if}}", "N", d2, d2,
     [](auto const& data) { return generated::case_cmp_size_rhs(data); });
   live_expect_check("compare float literal rhs/false", "{{#if ratio == 1.5}}Y{{else}}N{{/if}}", "N", d2, d2,

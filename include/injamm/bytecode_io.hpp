@@ -746,8 +746,9 @@ inline error_code validate_bc_one(bytecode const& b) {
 
     enum class block_kind : std::uint8_t { section_like, condition };
     struct open_block {
-      block_kind   kind;
-      bool         saw_else = false;
+      block_kind    kind;
+      std::uint32_t opener = 0;   /**< emit_if* / emit_section の命令インデックス */
+      std::uint32_t else_index = 0; /**< emit_else の命令インデックス（0 = else なし） */
     };
     std::vector<open_block> blocks;
     int nesting = 0;  // block ネスト深さ（コンパイラ max_nesting_depth と同じ上限で深さ爆発を拒否）
@@ -781,7 +782,7 @@ inline error_code validate_bc_one(bytecode const& b) {
           if (!jump_ok(inst.operand)) return error_code::syntax_error;
           if (inst.operand3 != 0 && !jump_ok(inst.operand3)) return error_code::syntax_error;
           if (++nesting > 256) return error_code::syntax_error;  // max_nesting_depth と同一上限
-          blocks.push_back({block_kind::section_like, false});
+          blocks.push_back({block_kind::section_like, static_cast<std::uint32_t>(i), 0});
           break;
         }
         case bc_opcode::emit_if:
@@ -793,7 +794,7 @@ inline error_code validate_bc_one(bytecode const& b) {
           if (!jump_ok(inst.operand)) return error_code::syntax_error;
           if ((inst.op == bc_opcode::emit_if_or || inst.op == bc_opcode::emit_if_and) && inst.operand3 >= n_var) return error_code::syntax_error;
           if (++nesting > 256) return error_code::syntax_error;
-          blocks.push_back({block_kind::condition, false});
+          blocks.push_back({block_kind::condition, static_cast<std::uint32_t>(i), 0});
           break;
         case bc_opcode::emit_if_eq:
         case bc_opcode::emit_if_ne:
@@ -805,7 +806,7 @@ inline error_code validate_bc_one(bytecode const& b) {
           if (!jump_ok(inst.operand)) return error_code::syntax_error;
           if (!is_valid_compare_ref(b.var_refs[inst.operand2])) return error_code::syntax_error;
           if (++nesting > 256) return error_code::syntax_error;
-          blocks.push_back({block_kind::condition, false});
+          blocks.push_back({block_kind::condition, static_cast<std::uint32_t>(i), 0});
           break;
         case bc_opcode::resolve_filtered:
           if (inst.operand2 >= n_var) return error_code::syntax_error;
@@ -813,32 +814,79 @@ inline error_code validate_bc_one(bytecode const& b) {
         case bc_opcode::call_partial:
           if (inst.operand >= n_par) return error_code::syntax_error;
           break;
-        case bc_opcode::emit_else:
-          if (blocks.empty() || blocks.back().saw_else) return error_code::syntax_error;
+        case bc_opcode::emit_else: {
+          if (blocks.empty() || blocks.back().else_index != 0) return error_code::syntax_error;
           // else は必ず endif へ前方ジャンプする（0 は pc=0 への無限ループになるため拒否）
           if (!jump_ok(inst.operand)) return error_code::syntax_error;
-          blocks.back().saw_else = true;
+          /** 構造整合: emit_if / emit_section の else 開始指定（operand / operand3）は
+           *  emit_else の次の命令（else 本体の先頭）でなければならない
+           *  （AOT は命令順から構造を再構築するため、VM のジャンプ先が構造と
+           *  一致しないと出力が分岐する） */
+          auto const opener = b.instructions[blocks.back().opener];
+          if (blocks.back().kind == block_kind::condition) {
+            if (opener.operand != i + 1) return error_code::syntax_error;
+          } else {
+            if (opener.operand3 != i + 1) return error_code::syntax_error;
+          }
+          blocks.back().else_index = static_cast<std::uint32_t>(i);
           break;
-        case bc_opcode::emit_end:
+        }
+        case bc_opcode::emit_end: {
           if (blocks.empty() || blocks.back().kind != block_kind::section_like) return error_code::syntax_error;
           if (inst.operand != 0 && inst.operand > n_ins) return error_code::syntax_error;
+          /** 構造整合: section の本体終端（operand）は emit_end の次、
+           *  else の endif 跳び（operand）も emit_end の次でなければならない */
+          auto const& top = blocks.back();
+          auto const& opener = b.instructions[top.opener];
+          if (opener.operand != i + 1) return error_code::syntax_error;
+          if (top.else_index != 0) {
+            if (b.instructions[top.else_index].operand != i + 1) return error_code::syntax_error;
+            if (opener.operand3 != top.else_index + 1) return error_code::syntax_error;
+          }
           blocks.pop_back();
           --nesting;
           break;
-        case bc_opcode::emit_endif:
+        }
+        case bc_opcode::emit_endif: {
           if (blocks.empty() || blocks.back().kind != block_kind::condition) return error_code::syntax_error;
           if (inst.operand != 0 && inst.operand > n_ins) return error_code::syntax_error;
+          /** 構造整合: 条件の false ジャンプ先（emit_if.operand）は
+           *  else 本体の先頭（else あり）または emit_endif の次（else なし）。
+           *  emit_else.operand は emit_endif の次。 */
+          auto const& top = blocks.back();
+          auto const& opener = b.instructions[top.opener];
+          if (top.else_index != 0) {
+            if (b.instructions[top.else_index].operand != i + 1) return error_code::syntax_error;
+          } else {
+            if (opener.operand != i + 1) return error_code::syntax_error;
+          }
           blocks.pop_back();
           --nesting;
           break;
+        }
         case bc_opcode::emit_at_section:
         case bc_opcode::emit_at_inverted:
           if (!jump_ok(inst.operand)) return error_code::syntax_error;
           if (inst.operand2 > 4) return error_code::syntax_error;  // @var 種別は 0..4（index/index1/size/first/last）
-          blocks.push_back({block_kind::section_like, false});
+          if (++nesting > 256) return error_code::syntax_error;
+          blocks.push_back({block_kind::section_like, static_cast<std::uint32_t>(i), 0});
           break;
         case bc_opcode::filter_string:
           if (inst.operand2 > 64 || !is_valid_string_filter(static_cast<string_filter>(inst.operand2))) return error_code::syntax_error;
+          /** 文字列リテラル引数を持つフィルタの operand3 は literals の範囲内でなければならない
+           *  （substr は operand3 が文字数なので対象外） */
+          {
+            auto const kind = static_cast<string_filter>(inst.operand2);
+            bool const uses_literal = kind == string_filter::trim || kind == string_filter::ltrim ||
+                                      kind == string_filter::rtrim || kind == string_filter::replace ||
+                                      kind == string_filter::default_value || kind == string_filter::pad ||
+                                      kind == string_filter::pluralize;
+            if (uses_literal && inst.operand3 != UINT32_MAX) {
+              if (inst.operand3 >= n_lit) return error_code::syntax_error;
+              if ((kind == string_filter::replace || kind == string_filter::pluralize) &&
+                  inst.operand3 + 1 >= n_lit) return error_code::syntax_error;
+            }
+          }
           break;
         case bc_opcode::filter_int:
           if (inst.operand2 > 64 || !is_valid_int_filter(static_cast<int_filter>(inst.operand2))) return error_code::syntax_error;
@@ -1081,9 +1129,21 @@ bytecode read_bytecode_body(span_cursor& cur, int depth) {
                               ref.filters.empty() && ref.float_filters.empty() &&
                               ref.int_filters.size() == 1 &&
                               ref.int_filters[0].filter == int_filter::eq);
-    if (!cmp_payload &&
-        ref.filter_order.size() != ref.filters.size() + ref.int_filters.size() + ref.float_filters.size()) {
-      cur.ok = false; cur.ec = error_code::syntax_error; return bc;
+    if (!cmp_payload) {
+      if (ref.filter_order.size() != ref.filters.size() + ref.int_filters.size() + ref.float_filters.size()) {
+        cur.ok = false; cur.ec = error_code::syntax_error; return bc;
+      }
+      /** 各タグの出現数が対応するフィルタ数を超えると実行時に範囲外参照になる */
+      std::size_t n0 = 0, n1 = 0, n2 = 0;
+      for (auto tag : ref.filter_order) {
+        if (tag > 2) { cur.ok = false; cur.ec = error_code::syntax_error; return bc; }
+        if (tag == 0) ++n0;
+        else if (tag == 1) ++n1;
+        else ++n2;
+      }
+      if (n0 != ref.filters.size() || n1 != ref.int_filters.size() || n2 != ref.float_filters.size()) {
+        cur.ok = false; cur.ec = error_code::syntax_error; return bc;
+      }
     }
 
     // ルート型フォールバックフラグ（root_fb_*）

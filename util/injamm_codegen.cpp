@@ -897,10 +897,17 @@ class code_generator {
   /** @brief 比較 RHS の変数参照を通常の value → root 解決規則へ写す */
   static bc::var_ref make_compare_rhs_ref(bc::var_ref const& ref) {
     bc::var_ref rhs_ref;
-    rhs_ref.key = ref.compare_rhs_text;
-    rhs_ref.has_dot = ref.compare_rhs_has_dot;
-    rhs_ref.is_loop_parent = std::string_view{ref.compare_rhs_text}.starts_with("loop.parent.");
-    rhs_ref.root_fallback = injamm::detail::root_fb_unproven;
+    std::string_view key = ref.compare_rhs_text;
+    /** root.X はルート値の X（値側走査を skip） */
+    if (key.starts_with("root.") && key.size() > 5) {
+      key = key.substr(5);
+      rhs_ref.root_fallback = injamm::detail::root_fb_proven;
+    } else {
+      rhs_ref.root_fallback = injamm::detail::root_fb_unproven;
+    }
+    rhs_ref.key.assign(key.data(), key.size());
+    rhs_ref.has_dot = key.find('.') != std::string_view::npos;
+    rhs_ref.is_loop_parent = key.starts_with("loop.parent.");
     return rhs_ref;
   }
 
@@ -936,7 +943,13 @@ class code_generator {
             rhs_text.size() > 5 && rhs_text.ends_with(".size") &&
             injamm::detail::classify_special_var(rhs_text) == injamm::detail::special_var_kind::none) {
           auto base_ref       = make_compare_rhs_ref(ref);
-          base_ref.key        = std::string{rhs_text.substr(0, rhs_text.size() - 5)};
+          std::string_view base_key = rhs_text.substr(0, rhs_text.size() - 5);
+          /** root.X.size はルート値の X サイズ */
+          if (base_key.starts_with("root.") && base_key.size() > 5) {
+            base_key = base_key.substr(5);
+            base_ref.root_fallback = injamm::detail::root_fb_proven;
+          }
+          base_ref.key        = std::string{base_key};
           base_ref.has_dot    = base_ref.key.find('.') != std::string::npos;
           return "static_cast<long long>(value_size(" + resolve_value_access(base_ref) + "))";
         }

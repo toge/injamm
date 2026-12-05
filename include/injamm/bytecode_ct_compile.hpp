@@ -696,6 +696,11 @@ consteval void compile_chunk_range(ct_bytecode_builder<N>& b,
      }
    };
 
+   /** root.X はルート値の X（全経路でプレフィックスを除去し root 強制にする） */
+   auto strip_root = [](std::string_view k) -> std::string_view {
+     return (k.starts_with("root.") && k.size() > 5) ? k.substr(5) : k;
+   };
+
    for (std::size_t i = start; i < end; ++i) {
      switch (chunks.kinds[i]) {
      case ct_chunk_kind::literal: {
@@ -730,7 +735,7 @@ consteval void compile_chunk_range(ct_bytecode_builder<N>& b,
 
         // root.field → resolve_filtered または emit_at_root_field
         if (sv.starts_with("root.")) {
-         /** root.X.size は .size 専用オペランド（root 強制）として emit_var_size 経路へ */
+         /** root.X.size は .size 専用オペランド（root 強制）として base キーへ正規化する */
          auto const rest_for_size = sv.substr(5);
          if (rest_for_size.size() > 5 && rest_for_size.ends_with(".size") &&
              chunks.is_size_refs[i]) {
@@ -739,12 +744,20 @@ consteval void compile_chunk_range(ct_bytecode_builder<N>& b,
                                        static_cast<std::uint32_t>(chunks.field_indices[i]),
                                        root_fb_proven);
            b.bc.var_refs[vridx].is_size_ref = true;
-           b.emit(bc_opcode::emit_var_size, vridx);
+           if (!has_filters) {
+             b.emit(bc_opcode::emit_var_size, vridx);
+           } else {
+             auto filter_count = static_cast<std::uint32_t>(chunks.filter_count[i] + chunks.int_filter_count[i] + chunks.float_filter_count[i]);
+             b.emit(bc_opcode::resolve_filtered, filter_count, vridx);
+             emit_filter_chain(i);
+             b.emit(use_raw ? bc_opcode::emit_filtered_raw : bc_opcode::emit_filtered);
+           }
            break;
          }
          auto rest = sv.substr(5);
          auto vridx = b.add_var_ref({rest.data(), rest.size()},
-                                     static_cast<std::uint32_t>(chunks.field_indices[i]));
+                                     static_cast<std::uint32_t>(chunks.field_indices[i]),
+                                     root_fb_proven);
          if (has_filters) {
            auto filter_count = static_cast<std::uint32_t>(chunks.filter_count[i] + chunks.int_filter_count[i] + chunks.float_filter_count[i]);
            b.emit(bc_opcode::resolve_filtered, filter_count, vridx);
@@ -767,25 +780,40 @@ consteval void compile_chunk_range(ct_bytecode_builder<N>& b,
           break;
         }
 
-        // 定数畳み込み: 文字列リテラルキー → コンパイル時に評価してリテラル出力
+        // 定数畳み込み: 文字列リテラルキー → コンパイル時に評価してリテラル出力。
+        // 混在チェーンも記述順（filter_order）で適用する（実行時と同一順）
         if (auto str_val = parse_string_literal(sv)) {
           std::string result = std::move(*str_val);
           bool fold_ok = true;
           bool raw_eff = use_raw;
-          for (std::uint8_t f = 0; f < chunks.filter_count[i] && fold_ok; ++f) {
-            auto const& sf = chunks.filters[i][f];
-            if (sf.filter == string_filter::safe) { raw_eff = true; continue; }
-            if (sf.filter == string_filter::to_json || sf.filter == string_filter::format)
-              { fold_ok = false; break; }
-            if (!apply_string_filter(result, sf)) { fold_ok = false; break; }
-          }
-          for (std::uint8_t f = 0; f < chunks.int_filter_count[i] && fold_ok; ++f) {
-            auto r = apply_int_filter(result, chunks.int_filters[i][f]);
-            if (!r) { fold_ok = false; break; }
-          }
-          for (std::uint8_t f = 0; f < chunks.float_filter_count[i] && fold_ok; ++f) {
-            auto r = apply_float_filter(result, chunks.float_filters[i][f]);
-            if (!r) { fold_ok = false; break; }
+          std::uint8_t si2 = 0, ii2 = 0, fi2 = 0;
+          auto fold_step = [&](std::uint8_t tag) -> bool {
+            switch (tag) {
+              case 0: {
+                auto const& sf = chunks.filters[i][si2++];
+                if (sf.filter == string_filter::safe) { raw_eff = true; return true; }
+                if (sf.filter == string_filter::to_json || sf.filter == string_filter::format) return false;
+                return apply_string_filter(result, sf).has_value();
+              }
+              case 1: return apply_int_filter(result, chunks.int_filters[i][ii2++]).has_value();
+              case 2: return apply_float_filter(result, chunks.float_filters[i][fi2++]).has_value();
+              default: return false;
+            }
+          };
+          if (chunks.filter_order_count[i] != 0) {
+            for (std::uint8_t t = 0; t < chunks.filter_order_count[i] && fold_ok; ++t) {
+              if (!fold_step(chunks.filter_order[i][t])) fold_ok = false;
+            }
+          } else {
+            for (std::uint8_t f = 0; f < chunks.filter_count[i] && fold_ok; ++f) {
+              if (!fold_step(0)) fold_ok = false;
+            }
+            for (std::uint8_t f = 0; f < chunks.int_filter_count[i] && fold_ok; ++f) {
+              if (!fold_step(1)) fold_ok = false;
+            }
+            for (std::uint8_t f = 0; f < chunks.float_filter_count[i] && fold_ok; ++f) {
+              if (!fold_step(2)) fold_ok = false;
+            }
           }
           if (fold_ok) {
             if (!raw_eff) {
@@ -800,12 +828,14 @@ consteval void compile_chunk_range(ct_bytecode_builder<N>& b,
         }
 
         /** .size チャンク（フィルタ付き）は base キー + is_size_ref で作る（do_resolve_filtered と対） */
-        auto const ref_key = (chunks.is_size_refs[i] && sv.size() > 5 && sv.ends_with(".size"))
+        auto const ref_key_raw = (chunks.is_size_refs[i] && sv.size() > 5 && sv.ends_with(".size"))
                                  ? sv.substr(0, sv.size() - 5)
                                  : sv;
+        auto const ref_key = strip_root(ref_key_raw);
+        bool const ref_root = ref_key_raw.starts_with("root.");
         auto vridx = b.add_var_ref({ref_key.data(), ref_key.size()},
                                     static_cast<std::uint32_t>(chunks.field_indices[i]),
-                                    chunks.root_fallbacks[i]);
+                                    ref_root ? root_fb_proven : chunks.root_fallbacks[i]);
         if (chunks.is_size_refs[i]) {
           b.bc.var_refs[vridx].is_size_ref = true;
         }
@@ -833,11 +863,14 @@ consteval void compile_chunk_range(ct_bytecode_builder<N>& b,
       }
     case ct_chunk_kind::section: {
       /** .size セクション（{{#items.size}}）は base キー + is_size_ref で作る（do_section と対） */
-      auto const sec_key = (chunks.is_size_refs[i] && chunks.texts[i].size() > 5 && chunks.texts[i].ends_with(".size"))
-                               ? chunks.texts[i].substr(0, chunks.texts[i].size() - 5)
+      auto const sec_key_raw = (chunks.is_size_refs[i] && chunks.texts[i].size() > 5 && chunks.texts[i].ends_with(".size"))
+                               ? std::string_view{chunks.texts[i]}.substr(0, chunks.texts[i].size() - 5)
                                : std::string_view{chunks.texts[i].data(), chunks.texts[i].size()};
+      auto const sec_key = strip_root(sec_key_raw);
+      bool const sec_root = sec_key_raw.starts_with("root.");
       auto vridx = b.add_var_ref({sec_key.data(), sec_key.size()},
-                                  static_cast<std::uint32_t>(chunks.field_indices[i]));
+                                  static_cast<std::uint32_t>(chunks.field_indices[i]),
+                                  sec_root ? root_fb_proven : root_fb_none);
       if (chunks.is_size_refs[i]) {
         b.bc.var_refs[vridx].is_size_ref = true;
       }
@@ -865,11 +898,14 @@ consteval void compile_chunk_range(ct_bytecode_builder<N>& b,
     }
     case ct_chunk_kind::inverted: {
       /** .size 逆セクション（{{^items.size}}）も base キー + is_size_ref で作る */
-      auto const inv_key = (chunks.is_size_refs[i] && chunks.texts[i].size() > 5 && chunks.texts[i].ends_with(".size"))
-                               ? chunks.texts[i].substr(0, chunks.texts[i].size() - 5)
+      auto const inv_key_raw = (chunks.is_size_refs[i] && chunks.texts[i].size() > 5 && chunks.texts[i].ends_with(".size"))
+                               ? std::string_view{chunks.texts[i]}.substr(0, chunks.texts[i].size() - 5)
                                : std::string_view{chunks.texts[i].data(), chunks.texts[i].size()};
+      auto const inv_key = strip_root(inv_key_raw);
+      bool const inv_root = inv_key_raw.starts_with("root.");
       auto vridx = b.add_var_ref({inv_key.data(), inv_key.size()},
-                                  static_cast<std::uint32_t>(chunks.field_indices[i]));
+                                  static_cast<std::uint32_t>(chunks.field_indices[i]),
+                                  inv_root ? root_fb_proven : root_fb_none);
       if (chunks.is_size_refs[i]) {
         b.bc.var_refs[vridx].is_size_ref = true;
       }
@@ -956,10 +992,13 @@ consteval void compile_chunk_range(ct_bytecode_builder<N>& b,
       auto if_instr = b.current_offset();
 
       auto effective_flags = chunks.flags[i] & ~static_cast<std::uint8_t>(0x80);
-      /** if/比較の LHS も .size チャンクなら base キー + is_size_ref で作る */
-      auto const lhs_key = (chunks.is_size_refs[i] && sv.size() > 5 && sv.ends_with(".size"))
-                               ? sv.substr(0, sv.size() - 5)
+      /** if/比較の LHS も .size チャンクなら base キー + is_size_ref で作る。root.X は X に正規化 */
+      auto const lhs_key_raw = (chunks.is_size_refs[i] && sv.size() > 5 && sv.ends_with(".size"))
+                               ? std::string_view{sv}.substr(0, sv.size() - 5)
                                : sv;
+      auto const lhs_key = strip_root(lhs_key_raw);
+      bool const lhs_root = lhs_key_raw.starts_with("root.");
+      std::uint8_t const lhs_root_fb = lhs_root ? root_fb_proven : chunks.root_fallbacks[i];
       auto mark_lhs_size = [&](std::uint32_t vridx) {
         if (chunks.is_size_refs[i]) {
           b.bc.var_refs[vridx].is_size_ref = true;
@@ -970,7 +1009,7 @@ consteval void compile_chunk_range(ct_bytecode_builder<N>& b,
         auto cmp_op = static_cast<bc_opcode>(effective_flags);
         auto vridx  = b.add_var_ref_cmp({lhs_key.data(), lhs_key.size()}, field_idx,
                                         chunks.int_filters[i][0].arg,
-                                        chunks.root_fallbacks[i]);
+                                        lhs_root_fb);
         mark_lhs_size(vridx);
         b.emit(cmp_op, 0, vridx);
       } else if (effective_flags != 0 && chunks.compare_rhs_is_floats[i]) {
@@ -978,29 +1017,29 @@ consteval void compile_chunk_range(ct_bytecode_builder<N>& b,
         auto cmp_op = static_cast<bc_opcode>(effective_flags);
         auto vridx = b.add_var_ref_cmp_float({lhs_key.data(), lhs_key.size()}, field_idx,
                                              chunks.compare_rhs_floats[i],
-                                             chunks.root_fallbacks[i]);
+                                             lhs_root_fb);
         mark_lhs_size(vridx);
         b.emit(cmp_op, 0, vridx);
       } else if (effective_flags != 0 && chunks.compare_rhs_has_value[i]) {
         /** 文字列比較 / 変数比較: emit_if_cmp（runtime で compare_rhs_kind により解決）。
          *  has_value フラグで空文字リテラル（{{#if s == ""}}）と「RHS なし」を区別する */
         auto cmp_op = static_cast<bc_opcode>(effective_flags);
-        auto rhs_str = chunks.compare_rhs_strs[i];
+        auto rhs_str = strip_root(chunks.compare_rhs_strs[i]);
         auto vridx = b.add_var_ref_cmp_str({lhs_key.data(), lhs_key.size()}, field_idx,
                                            {rhs_str.data(), rhs_str.size()},
-                                           chunks.root_fallbacks[i],
+                                           lhs_root_fb,
                                            chunks.compare_rhs_is_vars[i],
                                            chunks.compare_rhs_str_escapes[i]);
         mark_lhs_size(vridx);
         b.emit(cmp_op, 0, vridx);
       } else if (negated) {
         /** 否定: emit_if_not */
-        auto vridx = b.add_var_ref({lhs_key.data(), lhs_key.size()}, field_idx, chunks.root_fallbacks[i]);
+        auto vridx = b.add_var_ref({lhs_key.data(), lhs_key.size()}, field_idx, lhs_root_fb);
         mark_lhs_size(vridx);
         b.emit(bc_opcode::emit_if_not, 0, vridx);
       } else {
         /** 通常の真偽判定 */
-        auto vridx = b.add_var_ref({lhs_key.data(), lhs_key.size()}, field_idx, chunks.root_fallbacks[i]);
+        auto vridx = b.add_var_ref({lhs_key.data(), lhs_key.size()}, field_idx, lhs_root_fb);
         mark_lhs_size(vridx);
         b.emit(bc_opcode::emit_if, 0, vridx);
       }
