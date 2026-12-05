@@ -130,11 +130,13 @@ inline void write_var_ref(std::ostream& os, std::vector<std::string> const& lite
   write_u8(os, static_cast<std::uint8_t>(ref.compare_rhs_kind));
   write_string(os, ref.compare_rhs_text);
   write_u8(os, ref.compare_rhs_has_dot ? 1 : 0);
+  write_u8(os, ref.compare_rhs_root ? 1 : 0);
   // float_literal 用の浮動小数 RHS（ビット列で正確に保存）
   write_u64_le(os, std::bit_cast<std::uint64_t>(ref.compare_rhs_float));
   write_u8(os, ref.filter_flags);
   write_u8(os, ref.is_size_ref ? 1 : 0);
   write_u8(os, ref.binding_first ? 1 : 0);
+  write_u8(os, ref.is_explicit_root ? 1 : 0);
   write_u8(os, ref.section_op_count);
   for (std::uint8_t i = 0; i < ref.section_op_count; ++i) {
     write_u8(os, static_cast<std::uint8_t>(ref.section_ops[i].kind));
@@ -378,11 +380,13 @@ inline void write_var_ref(std::vector<std::uint8_t>& buf, std::vector<std::strin
   write_u8(buf, static_cast<std::uint8_t>(ref.compare_rhs_kind));
   write_string(buf, ref.compare_rhs_text);
   write_u8(buf, ref.compare_rhs_has_dot ? 1 : 0);
+  write_u8(buf, ref.compare_rhs_root ? 1 : 0);
   // float_literal 用の浮動小数 RHS（ビット列で正確に保存）
   write_u64_le(buf, std::bit_cast<std::uint64_t>(ref.compare_rhs_float));
   write_u8(buf, ref.filter_flags);
   write_u8(buf, ref.is_size_ref ? 1 : 0);
   write_u8(buf, ref.binding_first ? 1 : 0);
+  write_u8(buf, ref.is_explicit_root ? 1 : 0);
   write_u8(buf, ref.section_op_count);
   for (std::uint8_t i = 0; i < ref.section_op_count; ++i) {
     write_u8(buf, static_cast<std::uint8_t>(ref.section_ops[i].kind));
@@ -733,7 +737,7 @@ inline bool is_valid_compare_ref(bc_var_ref const& ref) noexcept {
  *           block 対応（emit_else/emit_endif/emit_end のネストと二重 else）・
  *           比較 var_ref の payload 整合・root_fallback の値域を検証する。
  *  @return エラー時は syntax_error、正常時は none */
-inline error_code validate_bc_one(bytecode const& b) {
+inline error_code validate_bc_one(bytecode const& b, bool allow_empty = false) {
     auto const n_lit = b.literals.size();
     auto const n_var = b.var_refs.size();
     auto const n_ins = b.instructions.size();
@@ -755,7 +759,7 @@ inline error_code validate_bc_one(bytecode const& b) {
     for (std::size_t i = 0; i < n_ins; ++i) {
       auto const& inst = b.instructions[i];
       // jump target は現在位置より前方の命令のみ（後方/自己ジャンプは無限ループになり得る）
-      auto const jump_ok = [&](std::uint32_t target) { return target > i && target <= n_ins; };
+      auto const jump_ok = [&](std::uint32_t target) { return target > i && target < n_ins; };
       switch (inst.op) {
         case bc_opcode::emit_literal:
           if (inst.operand >= n_lit) return error_code::syntax_error;
@@ -833,7 +837,7 @@ inline error_code validate_bc_one(bytecode const& b) {
         }
         case bc_opcode::emit_end: {
           if (blocks.empty() || blocks.back().kind != block_kind::section_like) return error_code::syntax_error;
-          if (inst.operand != 0 && inst.operand > n_ins) return error_code::syntax_error;
+          if (inst.operand != 0 && inst.operand >= n_ins) return error_code::syntax_error;
           /** 構造整合: section の本体終端（operand）は emit_end の次、
            *  else の endif 跳び（operand）も emit_end の次でなければならない */
           auto const& top = blocks.back();
@@ -849,7 +853,7 @@ inline error_code validate_bc_one(bytecode const& b) {
         }
         case bc_opcode::emit_endif: {
           if (blocks.empty() || blocks.back().kind != block_kind::condition) return error_code::syntax_error;
-          if (inst.operand != 0 && inst.operand > n_ins) return error_code::syntax_error;
+          if (inst.operand != 0 && inst.operand >= n_ins) return error_code::syntax_error;
           /** 構造整合: 条件の false ジャンプ先（emit_if.operand）は
            *  else 本体の先頭（else あり）または emit_endif の次（else なし）。
            *  emit_else.operand は emit_endif の次。 */
@@ -914,13 +918,123 @@ inline error_code validate_bc_one(bytecode const& b) {
     }
     if (!blocks.empty()) return error_code::syntax_error;  // 未閉鎖 block
 
+    /** resolve_filtered のフィルタ命令列と var_ref メタデータの一致検証。
+     *  VM は命令の operand3/literals を、AOT は var_ref.filters を読むため、
+     *  両者が食い違うと出力が分岐する。命令列・件数・種別・引数・literal index を
+     *  すべて照合し、孤立した filter_* 命令も拒否する。 */
+    {
+      std::vector<std::uint8_t> covered(n_ins, 0);
+      for (std::size_t i = 0; i < n_ins; ++i) {
+        auto const& inst = b.instructions[i];
+        if (inst.op != bc_opcode::resolve_filtered) continue;
+        auto const& ref   = b.var_refs[inst.operand2];
+        auto const  count = static_cast<std::size_t>(inst.operand);
+        /** count 件のフィルタ命令 + 終端命令（emit_filtered/_raw/emit_if_filtered）が必要 */
+        if (count > n_ins || i + count + 1 >= n_ins) return error_code::syntax_error;
+        auto const& term = b.instructions[i + count + 1];
+        if (term.op != bc_opcode::emit_filtered && term.op != bc_opcode::emit_filtered_raw &&
+            term.op != bc_opcode::emit_if_filtered) {
+          return error_code::syntax_error;
+        }
+        if (term.op == bc_opcode::emit_if_filtered && term.operand2 != inst.operand2) {
+          return error_code::syntax_error;
+        }
+        std::size_t si = 0, ii = 0, fi = 0;
+        for (std::size_t k = 0; k < count; ++k) {
+          auto const&  finst = b.instructions[i + 1 + k];
+          covered[i + 1 + k] = 1;
+          std::uint8_t tag    = 0;
+          if (!ref.filter_order.empty()) {
+            if (ref.filter_order.size() != count) return error_code::syntax_error;
+            tag = ref.filter_order[k];
+          } else {
+            tag = (k < ref.filters.size())
+                      ? 0
+                      : (k < ref.filters.size() + ref.int_filters.size()) ? 1 : 2;
+          }
+          switch (tag) {
+            case 0: {
+              if (si >= ref.filters.size()) return error_code::syntax_error;
+              auto const& fe = ref.filters[si++];
+              if (finst.op != bc_opcode::filter_string) return error_code::syntax_error;
+              auto const kind = static_cast<string_filter>(finst.operand2);
+              if (fe.filter != kind || fe.arg1 != static_cast<int>(finst.operand)) return error_code::syntax_error;
+              if (kind == string_filter::substr) {
+                if (fe.arg2 != static_cast<int>(finst.operand3)) return error_code::syntax_error;
+              } else {
+                bool const uses_literal = kind == string_filter::trim || kind == string_filter::ltrim ||
+                                          kind == string_filter::rtrim || kind == string_filter::replace ||
+                                          kind == string_filter::default_value || kind == string_filter::pad ||
+                                          kind == string_filter::pluralize;
+                if (!uses_literal) {
+                  /** リテラルを取らないフィルタは operand3 が UINT32_MAX、または
+                   *  （format 等）メタデータ文字列と同一の literal を指す場合のみ許可 */
+                  if (finst.operand3 != UINT32_MAX) {
+                    if (finst.operand3 >= n_lit) return error_code::syntax_error;
+                    if (std::string_view{b.literals[finst.operand3]} != fe.str_arg1) return error_code::syntax_error;
+                  }
+                } else if (finst.operand3 == UINT32_MAX) {
+                  if (!fe.str_arg1.empty()) return error_code::syntax_error;
+                } else {
+                  if (finst.operand3 >= n_lit) return error_code::syntax_error;
+                  if (std::string_view{b.literals[finst.operand3]} != fe.str_arg1) return error_code::syntax_error;
+                  if (kind == string_filter::replace || kind == string_filter::pluralize) {
+                    if (finst.operand3 + 1 >= n_lit) return error_code::syntax_error;
+                    if (std::string_view{b.literals[finst.operand3 + 1]} != fe.str_arg2) return error_code::syntax_error;
+                  }
+                }
+              }
+              break;
+            }
+            case 1: {
+              if (ii >= ref.int_filters.size()) return error_code::syntax_error;
+              auto const& fe = ref.int_filters[ii++];
+              if (finst.op != bc_opcode::filter_int) return error_code::syntax_error;
+              if (fe.filter != static_cast<int_filter>(finst.operand2) ||
+                  fe.arg != static_cast<int>(finst.operand)) {
+                return error_code::syntax_error;
+              }
+              if (finst.operand3 != 0) return error_code::syntax_error;
+              break;
+            }
+            case 2: {
+              if (fi >= ref.float_filters.size()) return error_code::syntax_error;
+              auto const& fe = ref.float_filters[fi++];
+              if (finst.op != bc_opcode::filter_float) return error_code::syntax_error;
+              if (fe.filter != static_cast<float_filter>(finst.operand2) ||
+                  fe.arg != static_cast<int>(finst.operand)) {
+                return error_code::syntax_error;
+              }
+              if (finst.operand3 != 0) return error_code::syntax_error;
+              break;
+            }
+            default:
+              return error_code::syntax_error;
+          }
+        }
+        if (si != ref.filters.size() || ii != ref.int_filters.size() || fi != ref.float_filters.size()) {
+          return error_code::syntax_error;
+        }
+      }
+      /** filter_* は必ず resolve_filtered の直後に現れる（孤立命令は VM/AOT で扱いが分岐） */
+      for (std::size_t i = 0; i < n_ins; ++i) {
+        auto const op = b.instructions[i].op;
+        if ((op == bc_opcode::filter_string || op == bc_opcode::filter_int || op == bc_opcode::filter_float) &&
+            !covered[i]) {
+          return error_code::syntax_error;
+        }
+      }
+    }
+
     // halt はちょうど 1 つで最終命令（複数 halt や halt 後の命令は VM と AOT で出力が分岐する）
     std::size_t halt_count = 0;
     for (auto const& inst : b.instructions) {
       if (inst.op == bc_opcode::halt) ++halt_count;
     }
+    /** 非空 graph かつ halt はちょうど 1 つで最終命令。
+     *  ただし partial の自己参照プレースホルダ（未コンパイル = 空 bc）は許容する。 */
     if (n_ins == 0) {
-      if (halt_count != 0) return error_code::syntax_error;
+      if (!allow_empty || halt_count != 0) return error_code::syntax_error;
     } else if (halt_count != 1 || b.instructions[n_ins - 1].op != bc_opcode::halt) {
       return error_code::syntax_error;
     }
@@ -951,12 +1065,12 @@ inline error_code validate_bc_one(bytecode const& b) {
           case bc_opcode::emit_else:
           case bc_opcode::emit_at_section:
           case bc_opcode::emit_at_inverted:
-            if (inst.operand != 0 && inst.operand <= n_ins) reach[inst.operand] = 1;
+            if (inst.operand != 0 && inst.operand < n_ins) reach[inst.operand] = 1;
             break;
           case bc_opcode::emit_section:
           case bc_opcode::emit_inverted:
-            if (inst.operand <= n_ins) reach[inst.operand] = 1;
-            if (inst.operand3 != 0 && inst.operand3 <= n_ins) reach[inst.operand3] = 1;
+            if (inst.operand < n_ins) reach[inst.operand] = 1;
+            if (inst.operand3 != 0 && inst.operand3 < n_ins) reach[inst.operand3] = 1;
             break;
           default:
             break;
@@ -970,12 +1084,12 @@ inline error_code validate_bc_one(bytecode const& b) {
 }
 
 /** @brief validate_bc_one を本体と各 partial に再帰適用する */
-inline error_code validate_bytecode_graph(bytecode const& bc) {
-  auto ec = validate_bc_one(bc);
+inline error_code validate_bytecode_graph(bytecode const& bc, bool is_partial = false) {
+  auto ec = validate_bc_one(bc, is_partial);
   if (ec != error_code::none) return ec;
   for (auto const& pe : bc.partial_entries) {
     if (pe.bc) {
-      ec = validate_bytecode_graph(*pe.bc);
+      ec = validate_bytecode_graph(*pe.bc, true);
       if (ec != error_code::none) return ec;
     }
   }
@@ -1039,10 +1153,12 @@ bytecode read_bytecode_body(span_cursor& cur, int depth) {
     auto cmp_kind     = static_cast<compare_operand_kind>(read_u8(cur));
     auto cmp_text     = read_string(cur);
     auto cmp_has_dot  = read_u8(cur) != 0;
+    auto cmp_root     = read_u8(cur) != 0;
     auto cmp_float    = std::bit_cast<double>(read_u64_le(cur));
     auto filter_flags = read_u8(cur);
     auto is_size_ref  = read_u8(cur) != 0;
     auto binding_first = read_u8(cur) != 0;
+    auto explicit_root = read_u8(cur) != 0;
     if (cur.ok && (!is_valid_compare_operand_kind(cmp_kind) || filter_flags > 3)) { cur.ok = false; cur.ec = error_code::syntax_error; return bc; }
     if (!cur.ok) return bc;
 
@@ -1053,11 +1169,13 @@ bytecode read_bytecode_body(span_cursor& cur, int depth) {
     ref.compare_rhs_kind = cmp_kind;
     ref.compare_rhs_text = std::move(cmp_text);
     ref.compare_rhs_has_dot = cmp_has_dot;
+    ref.compare_rhs_root = cmp_root;
     ref.compare_rhs_float = cmp_float;
     ref.filter_flags = filter_flags;
     ref.is_size_ref = is_size_ref;
     /** コンパイル時の束縛実証は文脈型なしには再計算できないため保存する */
     ref.binding_first = binding_first;
+    ref.is_explicit_root = explicit_root;
     // セクションフィルタパイプライン
     ref.section_op_count = read_u8(cur);
     if (cur.ok && ref.section_op_count > bc_var_ref::max_section_ops) { cur.ok = false; cur.ec = error_code::syntax_error; return bc; }
@@ -1197,8 +1315,8 @@ bytecode read_bytecode_body(span_cursor& cur, int depth) {
     }
   }
 
-  // 命令グラフ検証（3 reader 共通）
-  auto graph_ec = validate_bytecode_graph(bc);
+  // 命令グラフ検証（3 reader 共通）。depth > 0 は partial 本体（空の自己参照プレースホルダ許容）
+  auto graph_ec = validate_bytecode_graph(bc, depth > 0);
   if (graph_ec != error_code::none) { cur.ok = false; cur.ec = graph_ec; return bc; }
 
   // 末尾に未消費バイトがある形式は拒否する（partial 内部は後続データが続くためトップレベルのみ）

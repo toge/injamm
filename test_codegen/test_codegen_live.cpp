@@ -60,6 +60,10 @@
 #include "case_root_paths.hpp"
 #include "case_constfold_mixed.hpp"
 #include "case_cmp_unsigned_mix.hpp"
+#include "case_cmp_optional_u64.hpp"
+#include "case_cmp_double_u64.hpp"
+#include "case_cmp_string_u64.hpp"
+#include "case_cmp_exponent.hpp"
 #include "case_cmp_huge_string.hpp"
 #include "case_size_if.hpp"
 #include "case_size_cmp.hpp"
@@ -524,7 +528,18 @@ int main() {
     live_expect_check("compare unsigned mix",
       "{{#if zero < umax}}Y{{else}}N{{/if}}{{#if umax > zero}}Y{{else}}N{{/if}}{{#if big > 0}}Y{{else}}N{{/if}}{{#if umax > big}}Y{{else}}N{{/if}}",
       "YYYY", u, [](auto const& data) { return generated::case_cmp_unsigned_mix(data); });
+    live_expect_check("compare optional unsigned64",
+      "{{#if umax == opt_umax}}Y{{else}}N{{/if}}", "Y", u,
+      [](auto const& data) { return generated::case_cmp_optional_u64(data); });
+    live_expect_check("compare double vs unsigned64",
+      "{{#if dmax == umax}}Y{{else}}N{{/if}}", "Y", u,
+      [](auto const& data) { return generated::case_cmp_double_u64(data); });
+    live_expect_check("compare string vs unsigned64",
+      "{{#if smax == umax}}Y{{else}}N{{/if}}", "Y", u,
+      [](auto const& data) { return generated::case_cmp_string_u64(data); });
   }
+  live_expect_check("compare exponent literal", "{{#if ratio == 1.5e0}}Y{{else}}N{{/if}}", "Y", d, d,
+    [](auto const& data) { return generated::case_cmp_exponent(data); });
   {
     CaseData huge = d;
     huge.invalid_numeric = std::string(400, '9');

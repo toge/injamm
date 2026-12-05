@@ -38,9 +38,17 @@ constexpr bool parse_int_strict(std::string_view s, long long& out) noexcept {
   return ec == std::errc{} && p == s.data() + s.size();
 }
 
+/** @brief 文字列 → unsigned 64bit（厳格: 負号なしで全体が整数として解釈できる場合のみ成功）。
+ *  long long に収まらない正値を桁落ちせず比較するために使う。 */
+constexpr bool parse_u64_strict(std::string_view s, unsigned long long& out) noexcept {
+  if (s.empty() || s[0] == '-') return false;
+  auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), out);
+  return ec == std::errc{} && p == s.data() + s.size();
+}
+
 /** @brief 文字列 → 浮動小数（厳格: 全体が十進実数として解釈できる場合のみ成功）。
  *  std::from_chars の浮動小数版は constexpr ではないため、NTTP からも使える
- *  自前実装（符号 + 整数部 + 任意の小数部。指数表記は対応しない）。 */
+ *  自前実装（符号 + 整数部 + 任意の小数部 + 任意の十進指数）。 */
 constexpr bool parse_float_strict(std::string_view s, double& out) noexcept {
   if (s.empty()) return false;
   std::size_t i    = 0;
@@ -66,6 +74,35 @@ constexpr bool parse_float_strict(std::string_view s, double& out) noexcept {
     }
   }
   if (int_digits == 0 && frac_digits == 0) return false;  // 数字を一切含まない
+  /** 指数部（1.5e1 / 2E-3）。符号なし・指数桁なしは不正 */
+  if (i < s.size() && (s[i] == 'e' || s[i] == 'E')) {
+    ++i;
+    bool exp_neg = false;
+    if (i < s.size() && (s[i] == '+' || s[i] == '-')) {
+      exp_neg = (s[i] == '-');
+      ++i;
+    }
+    std::size_t exp_digits = 0;
+    long        exp10      = 0;
+    for (; i < s.size() && s[i] >= '0' && s[i] <= '9'; ++i) {
+      /** 飽和させる（過大指数は下の isfinite で拒否される。ループ回数を有界にする） */
+      if (exp10 < 100000) exp10 = exp10 * 10 + (s[i] - '0');
+      ++exp_digits;
+    }
+    if (exp_digits == 0) return false;
+    if (exp_neg) {
+      for (long k = 0; k < exp10; ++k) {
+        value /= 10.0;
+        if (value == 0.0) break;
+      }
+    } else {
+      for (long k = 0; k < exp10; ++k) {
+        value *= 10.0;
+        if (!std::isfinite(value)) return false;
+        if (value == 0.0) break;
+      }
+    }
+  }
   if (i != s.size()) return false;                        // 末尾に非数字が残る
   /** 桁数が多すぎて double に表現できない（inf に飽和する）場合は数値として
    *  扱わない（inf との比較が常に真/偽になる誤判定を防ぐ） */

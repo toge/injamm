@@ -53,6 +53,10 @@ struct ct_var_ref {
   std::uint8_t root_fallback = root_fb_none;
   /** @brief .size 専用オペランド（key は base キー。emit / if / 比較 / セクション共用） */
   bool is_size_ref = false;
+  /** @brief 明示 root.X（partial 内でも値側へフォールバックしない） */
+  bool is_explicit_root = false;
+  /** @brief 比較 RHS が明示 root.X（値側を走査しない） */
+  bool compare_rhs_root = false;
 };
 
 struct ct_lit_entry {
@@ -90,10 +94,12 @@ struct ct_bytecode_builder {
     return idx;
   }
 
-  constexpr std::uint32_t add_var_ref(string_ref key, std::uint32_t field_index, std::uint8_t root_fb = root_fb_none) {
+  constexpr std::uint32_t add_var_ref(string_ref key, std::uint32_t field_index, std::uint8_t root_fb = root_fb_none,
+                                      bool explicit_root = false) {
     auto idx = static_cast<std::uint32_t>(bc.var_ref_count);
     bc.var_refs[bc.var_ref_count] = {key, field_index};
     bc.var_refs[bc.var_ref_count].root_fallback = root_fb;
+    bc.var_refs[bc.var_ref_count].is_explicit_root = explicit_root;
     ++bc.var_ref_count;
     return idx;
   }
@@ -177,6 +183,8 @@ bytecode to_bytecode(ct_bytecode<N> const& ct) {
     ref.has_dot = (ref.key.find('.') != std::string::npos);
     ref.special = classify_special_var(ref.key);
     ref.is_loop_parent = ref.key.starts_with("loop.parent.");
+    ref.is_explicit_root = ct.var_refs[i].is_explicit_root;
+    ref.compare_rhs_root = ct.var_refs[i].compare_rhs_root;
     /** 比較演算子の RHS 種別を確定する（VM compile_if と同一分類）:
      *  int_literal / float_literal / string_literal / variable（→ this / loop.* メタも
      *  実行時 VM の型付き RHS 分岐に落ちるよう classify_special_var で分類する） */
@@ -742,7 +750,7 @@ consteval void compile_chunk_range(ct_bytecode_builder<N>& b,
            auto base_key = rest_for_size.substr(0, rest_for_size.size() - 5);
            auto vridx = b.add_var_ref({base_key.data(), base_key.size()},
                                        static_cast<std::uint32_t>(chunks.field_indices[i]),
-                                       root_fb_proven);
+                                       root_fb_proven, /*explicit_root=*/true);
            b.bc.var_refs[vridx].is_size_ref = true;
            if (!has_filters) {
              b.emit(bc_opcode::emit_var_size, vridx);
@@ -757,7 +765,7 @@ consteval void compile_chunk_range(ct_bytecode_builder<N>& b,
          auto rest = sv.substr(5);
          auto vridx = b.add_var_ref({rest.data(), rest.size()},
                                      static_cast<std::uint32_t>(chunks.field_indices[i]),
-                                     root_fb_proven);
+                                     root_fb_proven, /*explicit_root=*/true);
          if (has_filters) {
            auto filter_count = static_cast<std::uint32_t>(chunks.filter_count[i] + chunks.int_filter_count[i] + chunks.float_filter_count[i]);
            b.emit(bc_opcode::resolve_filtered, filter_count, vridx);
@@ -835,7 +843,7 @@ consteval void compile_chunk_range(ct_bytecode_builder<N>& b,
         bool const ref_root = ref_key_raw.starts_with("root.");
         auto vridx = b.add_var_ref({ref_key.data(), ref_key.size()},
                                     static_cast<std::uint32_t>(chunks.field_indices[i]),
-                                    ref_root ? root_fb_proven : chunks.root_fallbacks[i]);
+                                    ref_root ? root_fb_proven : chunks.root_fallbacks[i], ref_root);
         if (chunks.is_size_refs[i]) {
           b.bc.var_refs[vridx].is_size_ref = true;
         }
@@ -870,7 +878,7 @@ consteval void compile_chunk_range(ct_bytecode_builder<N>& b,
       bool const sec_root = sec_key_raw.starts_with("root.");
       auto vridx = b.add_var_ref({sec_key.data(), sec_key.size()},
                                   static_cast<std::uint32_t>(chunks.field_indices[i]),
-                                  sec_root ? root_fb_proven : root_fb_none);
+                                  sec_root ? root_fb_proven : root_fb_none, sec_root);
       if (chunks.is_size_refs[i]) {
         b.bc.var_refs[vridx].is_size_ref = true;
       }
@@ -905,7 +913,7 @@ consteval void compile_chunk_range(ct_bytecode_builder<N>& b,
       bool const inv_root = inv_key_raw.starts_with("root.");
       auto vridx = b.add_var_ref({inv_key.data(), inv_key.size()},
                                   static_cast<std::uint32_t>(chunks.field_indices[i]),
-                                  inv_root ? root_fb_proven : root_fb_none);
+                                  inv_root ? root_fb_proven : root_fb_none, inv_root);
       if (chunks.is_size_refs[i]) {
         b.bc.var_refs[vridx].is_size_ref = true;
       }
@@ -1003,6 +1011,7 @@ consteval void compile_chunk_range(ct_bytecode_builder<N>& b,
         if (chunks.is_size_refs[i]) {
           b.bc.var_refs[vridx].is_size_ref = true;
         }
+        b.bc.var_refs[vridx].is_explicit_root = lhs_root;
       };
       if (effective_flags != 0 && chunks.int_filter_count[i] > 0) {
         /** 比較演算子が解決済み（enum 文字列→int 変換済み / 整数リテラル）: emit_if_cmp を発行 */
@@ -1030,6 +1039,10 @@ consteval void compile_chunk_range(ct_bytecode_builder<N>& b,
                                            lhs_root_fb,
                                            chunks.compare_rhs_is_vars[i],
                                            chunks.compare_rhs_str_escapes[i]);
+        if (chunks.compare_rhs_is_vars[i]) {
+          auto const raw_rhs = chunks.compare_rhs_strs[i];
+          b.bc.var_refs[vridx].compare_rhs_root = raw_rhs.starts_with("root.") && raw_rhs.size() > 5;
+        }
         mark_lhs_size(vridx);
         b.emit(cmp_op, 0, vridx);
       } else if (negated) {

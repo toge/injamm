@@ -69,10 +69,12 @@ std::string make_compare_fixture(std::uint8_t compare_kind, std::string_view rhs
   data.push_back(static_cast<char>(compare_kind));  // compare_rhs_kind
   put_string(data, rhs_text);                       // compare_rhs_text
   data.push_back(0);      // compare_rhs_has_dot
+  data.push_back(0);      // compare_rhs_root
   for (int i = 0; i < 8; ++i) data.push_back(0);  // compare_rhs_float
   data.push_back(0);      // filter_flags
   data.push_back(0);      // is_size_ref
   data.push_back(0);      // binding_first
+  data.push_back(0);      // is_explicit_root
   data.push_back(0);      // section_op_count
   put_u64(data, 0);       // string filter count
   put_u64(data, int_filter_count);
@@ -107,10 +109,12 @@ std::string make_string_filter_fixture(std::uint64_t idx1, std::uint64_t idx2) {
   data.push_back(0);      // compare_rhs_kind = none
   put_string(data, "");   // compare_rhs_text
   data.push_back(0);      // compare_rhs_has_dot
+  data.push_back(0);      // compare_rhs_root
   for (int i = 0; i < 8; ++i) data.push_back(0);  // compare_rhs_float
   data.push_back(0);      // filter_flags
   data.push_back(0);      // is_size_ref
   data.push_back(0);      // binding_first
+  data.push_back(0);      // is_explicit_root
   data.push_back(0);      // section_op_count
   put_u64(data, 1);       // string filter count
   data.push_back(0);      // string_filter::upper
@@ -151,10 +155,12 @@ std::string make_join_fixture(std::uint64_t sep_idx) {
   data.push_back(0);      // compare_rhs_kind
   put_string(data, "");   // compare_rhs_text
   data.push_back(0);      // compare_rhs_has_dot
+  data.push_back(0);      // compare_rhs_root
   for (int i = 0; i < 8; ++i) data.push_back(0);  // compare_rhs_float
   data.push_back(0);      // filter_flags
   data.push_back(0);      // is_size_ref
   data.push_back(0);      // binding_first
+  data.push_back(0);      // is_explicit_root
   data.push_back(1);      // section_op_count
   data.push_back(7);      // section_filter_op_kind::join
   put_u32(data, 0);       // arg
@@ -177,10 +183,12 @@ void put_basic_var_ref(std::string& data, std::string_view key) {
   data.push_back(0);      // compare_rhs_kind
   put_string(data, "");   // compare_rhs_text
   data.push_back(0);      // compare_rhs_has_dot
+  data.push_back(0);      // compare_rhs_root
   for (int i = 0; i < 8; ++i) data.push_back(0);  // compare_rhs_float
   data.push_back(0);      // filter_flags
   data.push_back(0);      // is_size_ref
   data.push_back(0);      // binding_first
+  data.push_back(0);      // is_explicit_root
   data.push_back(0);      // section_op_count
   put_u64(data, 0);       // string filter count
   put_u64(data, 0);       // int filter count
@@ -232,10 +240,12 @@ std::string make_bad_filter_order_fixture() {
   data.push_back(0);  // compare_rhs_kind
   put_string(data, "");  // compare_rhs_text
   data.push_back(0);  // compare_rhs_has_dot
+  data.push_back(0);  // compare_rhs_root
   for (int i = 0; i < 8; ++i) data.push_back(0);  // compare_rhs_float
   data.push_back(0);  // filter_flags
   data.push_back(0);  // is_size_ref
   data.push_back(0);  // binding_first
+  data.push_back(0);  // is_explicit_root
   data.push_back(0);  // section_op_count
   put_u64(data, 0);   // string filter count
   put_u64(data, 1);   // int filter count

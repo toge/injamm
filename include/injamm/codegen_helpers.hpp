@@ -581,7 +581,18 @@ constexpr bool compareStringVariable(bc_opcode op, std::string_view lhs, R const
   } else if constexpr (std::is_arithmetic_v<rhs_type>) {
     auto parsed = 0LL;
     if (injamm::detail::parse_int_strict(lhs, parsed)) {
-      return compare_values(op, parsed, static_cast<long long>(rhs));
+      /** unsigned 64bit RHS は符号/桁落ちしないよう混在比較（VM と同一規則） */
+      if constexpr (std::is_unsigned_v<rhs_type> && sizeof(rhs_type) == 8) {
+        return injamm::detail::compare_ll_vs_unsigned(op, parsed, static_cast<unsigned long long>(rhs));
+      } else {
+        return compare_values(op, parsed, static_cast<long long>(rhs));
+      }
+    }
+    if constexpr (std::is_unsigned_v<rhs_type> && sizeof(rhs_type) == 8) {
+      auto parsed_u = 0ULL;
+      if (injamm::detail::parse_u64_strict(lhs, parsed_u)) {
+        return compare_values(op, parsed_u, static_cast<unsigned long long>(rhs));
+      }
     }
     auto parsed_f = 0.0;
     if (injamm::detail::parse_float_strict(lhs, parsed_f)) {
@@ -672,10 +683,12 @@ constexpr bool compareArithmeticVariable(bc_opcode op, L lhs, R const& rhs) noex
   } else if constexpr (std::floating_point<rhs_type>) {
     return compare_values(op, static_cast<double>(lhs), static_cast<double>(rhs));
   } else if constexpr (std::is_arithmetic_v<rhs_type>) {
-    if constexpr (std::is_unsigned_v<rhs_type> && sizeof(rhs_type) == 8 && !std::floating_point<L>) {
+    if constexpr (std::is_unsigned_v<rhs_type> && sizeof(rhs_type) == 8) {
       /** unsigned 64bit RHS は桁落ちしないよう混在比較（VM と同一規則）。
-       *  LHS も unsigned 64bit なら両方 unsigned のまま比較する */
-      if constexpr (std::is_unsigned_v<L> && sizeof(L) == 8) {
+       *  浮動小数 LHS は double で、LHS も unsigned 64bit なら unsigned のまま比較する */
+      if constexpr (std::floating_point<L>) {
+        return compare_values(op, static_cast<double>(lhs), static_cast<double>(rhs));
+      } else if constexpr (std::is_unsigned_v<L> && sizeof(L) == 8) {
         return compare_values(op, static_cast<unsigned long long>(lhs), static_cast<unsigned long long>(rhs));
       } else {
         return injamm::detail::compare_ll_vs_unsigned(op, static_cast<long long>(lhs), rhs);
@@ -698,8 +711,17 @@ constexpr bool compareArithmeticVariable(bc_opcode op, L lhs, R const& rhs) noex
     if (injamm::detail::parse_int_strict(sv, parsed_i)) {
       if constexpr (std::floating_point<L>) {
         return compare_values(op, static_cast<double>(lhs), static_cast<double>(parsed_i));
+      } else if constexpr (std::is_unsigned_v<L> && sizeof(L) == 8) {
+        /** unsigned 64bit LHS vs 負値を含む整数文字列は桁落ちしない混在比較（VM と同一） */
+        return injamm::detail::compare_unsigned_vs_ll(op, static_cast<unsigned long long>(lhs), parsed_i);
       } else {
         return compare_values(op, static_cast<long long>(lhs), parsed_i);
+      }
+    }
+    if constexpr (std::is_unsigned_v<L> && sizeof(L) == 8) {
+      auto parsed_u = 0ULL;
+      if (injamm::detail::parse_u64_strict(sv, parsed_u)) {
+        return compare_values(op, static_cast<unsigned long long>(lhs), parsed_u);
       }
     }
     auto parsed_f = 0.0;

@@ -104,9 +104,11 @@ struct var_ref {
   std::uint8_t compare_rhs_kind = 0;      /**< 比較の右オペランド種別 */
   std::string compare_rhs_text;           /**< 右オペランド文字列 */
   bool compare_rhs_has_dot = false;       /**< 右オペランドがドット区切りパスか */
+  bool compare_rhs_root = false;          /**< 右オペランドが明示 root.X（値側を走査しない） */
   double compare_rhs_float = 0.0;         /**< 右オペランドの浮動小数リテラル値（float_literal 用） */
   std::uint8_t filter_flags = 0;          /**< フィルタ特殊フラグ */
   bool is_size_ref = false;               /**< .size 専用オペランド（key = base キー） */
+  bool is_explicit_root = false;          /**< 明示 root.X（partial 内でも値側へフォールバックしない） */
   /** @brief セクションフィルタパイプライン */
   struct section_op {
     injamm::detail::section_filter_op_kind kind = injamm::detail::section_filter_op_kind::reverse;
@@ -405,7 +407,7 @@ class code_generator {
    *          通常ループではコンパイル時にルートのみと実証済みの参照だけを直接解決する。
    */
   bool is_value_relative(bc::var_ref const& ref) const {
-    if (ref.is_loop_parent ||
+    if (ref.is_loop_parent || ref.is_explicit_root ||
         injamm::detail::classify_special_var(ref.key) != injamm::detail::special_var_kind::none) {
       return false;
     }
@@ -619,8 +621,9 @@ class code_generator {
       return resolve_loop_parent_access(ref);
     }
 
-    /** ルート型フォールバック参照: ルートデータのフィールドを直接アクセスする */
-    if (ref.root_fallback == injamm::detail::root_fb_proven && !in_partial_) {
+    /** ルート型フォールバック参照: ルートデータのフィールドを直接アクセスする。
+     *  明示 root.X は partial 内でも値側へフォールバックしない */
+    if ((ref.root_fallback == injamm::detail::root_fb_proven && !in_partial_) || ref.is_explicit_root) {
       return root_expr() + "." + ref.key;
     }
 
@@ -702,7 +705,7 @@ class code_generator {
   std::string resolve_value_access(bc::var_ref const& ref) const {
     /** .size 参照は束縛に一致させない（{{#fl}}[{{fl.size}}] は root 側コンテナサイズ。
      *  VM も size 参照には mark_binding_first を適用せず root 実証を優先する） */
-    if (!ref.is_size_ref) {
+    if (!ref.is_size_ref && !ref.is_explicit_root) {
       /** ループ束縛を最優先で解決（VM handle_emit_var の binding_first と同一順） */
       if (auto acc = resolve_binding_access(ref); !acc.empty()) {
         return acc;
@@ -898,10 +901,15 @@ class code_generator {
   static bc::var_ref make_compare_rhs_ref(bc::var_ref const& ref) {
     bc::var_ref rhs_ref;
     std::string_view key = ref.compare_rhs_text;
-    /** root.X はルート値の X（値側走査を skip） */
-    if (key.starts_with("root.") && key.size() > 5) {
+    /** root.X はルート値の X（値側走査を skip）。コンパイラは root. を除去して
+     *  compare_rhs_root に記録するため、フラグを主に参照する。 */
+    if (ref.compare_rhs_root) {
+      rhs_ref.root_fallback = injamm::detail::root_fb_proven;
+      rhs_ref.is_explicit_root = true;
+    } else if (key.starts_with("root.") && key.size() > 5) {
       key = key.substr(5);
       rhs_ref.root_fallback = injamm::detail::root_fb_proven;
+      rhs_ref.is_explicit_root = true;
     } else {
       rhs_ref.root_fallback = injamm::detail::root_fb_unproven;
     }
@@ -945,9 +953,13 @@ class code_generator {
           auto base_ref       = make_compare_rhs_ref(ref);
           std::string_view base_key = rhs_text.substr(0, rhs_text.size() - 5);
           /** root.X.size はルート値の X サイズ */
-          if (base_key.starts_with("root.") && base_key.size() > 5) {
+          if (ref.compare_rhs_root) {
+            base_ref.root_fallback = injamm::detail::root_fb_proven;
+            base_ref.is_explicit_root = true;
+          } else if (base_key.starts_with("root.") && base_key.size() > 5) {
             base_key = base_key.substr(5);
             base_ref.root_fallback = injamm::detail::root_fb_proven;
+            base_ref.is_explicit_root = true;
           }
           base_ref.key        = std::string{base_key};
           base_ref.has_dot    = base_ref.key.find('.') != std::string::npos;
@@ -1821,7 +1833,7 @@ class code_generator {
     };
     /** ループ束縛（内包セクションの要素）への参照を収集する（resolve_binding_access と同一規則） */
     auto collect_binding = [&](bc::var_ref const& ref) {
-      if (ref.is_loop_parent ||
+      if (ref.is_loop_parent || ref.is_explicit_root ||
           injamm::detail::classify_special_var(ref.key) != injamm::detail::special_var_kind::none) {
         return;
       }
@@ -1837,7 +1849,7 @@ class code_generator {
       }
     };
     auto value_relative = [&](bc::var_ref const& ref) {
-      if (ref.is_loop_parent ||
+      if (ref.is_loop_parent || ref.is_explicit_root ||
           injamm::detail::classify_special_var(ref.key) != injamm::detail::special_var_kind::none) {
         return false;
       }
@@ -3245,9 +3257,11 @@ bc::bytecode to_bc_bytecode(injamm::detail::bytecode const& src) {
     r.compare_rhs_kind     = static_cast<std::uint8_t>(ref.compare_rhs_kind);
     r.compare_rhs_text     = ref.compare_rhs_text;
     r.compare_rhs_has_dot  = ref.compare_rhs_has_dot;
+    r.compare_rhs_root     = ref.compare_rhs_root;
     r.compare_rhs_float    = ref.compare_rhs_float;
     r.filter_flags         = ref.filter_flags;
     r.is_size_ref          = ref.is_size_ref;
+    r.is_explicit_root     = ref.is_explicit_root;
     r.section_op_count     = ref.section_op_count;
     for (std::uint8_t i = 0; i < ref.section_op_count; ++i) {
       r.section_ops[i].kind     = ref.section_ops[i].kind;

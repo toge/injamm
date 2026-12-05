@@ -14,6 +14,8 @@
 
 #include "case_partial_loop.hpp"
 #include "case_partial_root.hpp"
+#include "case_partial_root_explicit.hpp"
+#include "case_partial_root_cmp.hpp"
 #include "case_partial_toplevel.hpp"
 #include "case_partial_scope_refs.hpp"
 #include "case_partial_loop_parent.hpp"
@@ -31,6 +33,13 @@ int run_partial_root_checks(CaseData const& d, CaseData const& d2) {
   live_check("global partial root ref in loop",
              "{{#partialdef h}}{{root.name}}-{{name}}{{/partialdef}}{{#items}}{{>h}}{{/items}}", d, d2,
     [](auto const& data) { return case_partial_root::case_partial_root(data); });
+  /** 明示 root.X は partial 内でも要素で影にならない（VM/AOT とも明示期待値で検証） */
+  live_expect_check("global partial explicit root not shadowed",
+    "{{#partialdef h}}{{root.name}}{{/partialdef}}{{#items}}{{>h}}{{/items}}", "RR", d,
+    [](auto const& data) { return case_partial_root_explicit::case_partial_root_explicit(data); });
+  live_expect_check("global partial compare root rhs not shadowed",
+    "{{#partialdef h}}{{#if name == root.name}}Y{{else}}N{{/if}}{{/partialdef}}{{#items}}{{>h}}{{/items}}", "NN", d,
+    [](auto const& data) { return case_partial_root_cmp::case_partial_root_cmp(data); });
   return 0;
 }
 

@@ -640,6 +640,11 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
       else if constexpr (ct_is_set_like<FT>) { result = !field.empty(); }
       found = true;
     };
+    /** 明示 root.X はルート型のみを走査し、値側・束縛へフォールバックしない */
+    if (!ref.binding_first && ref.root_fallback == root_fb_proven && ref.is_explicit_root) {
+      (void)for_each_root_field_ref(ex, ref, eval_field);
+      return found ? result : false;
+    }
     /** root. 明示 / コンパイル時実証済みはルート側を優先（要素フィールドで影にならない）。
      *  束縛名と一致する参照は束縛が優先（{{#row}}{{#if row}} は現在要素の真偽）。 */
     if (!ref.binding_first && ref.root_fallback == root_fb_proven && for_each_root_field_ref(ex, ref, eval_field)) {
@@ -1540,6 +1545,15 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
       ++pc;
       return {};
     }
+    if (ref.root_fallback == root_fb_proven && ref.is_explicit_root) {
+      /** 明示 root.X: ルート型のみを走査し、値側・束縛へフォールバックしない */
+      bool root_found = false;
+      auto rr = for_each_field_ref(ex.root_value_, ref, [&](auto const& field) { root_found = true; ex.emit_var_value(field, raw); });
+      if (!rr) return std::unexpected(rr.error());
+      if (!root_found) return std::unexpected(error_ctx{.position = pc, .ec = error_code::unknown_key});
+      ++pc;
+      return {};
+    }
     if (ref.root_fallback == root_fb_proven &&
         for_each_root_field_ref(ex, ref, [&](auto const& field) { ex.emit_var_value(field, raw); })) {
       /** 実証済みルート参照: 要素型の走査をスキップしてルート型を直接走査 */
@@ -1568,6 +1582,15 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
     if (ref.is_dead) { ++pc; return {}; }
     if (ref.is_loop_parent && resolve_loop_parent_var(ex, ref.special, raw)) { ++pc; return {}; }
     if (ref.binding_first && ref.special == special_var_kind::none && try_resolve_loop_binding(ex, ref, raw)) {
+      ++pc;
+      return {};
+    }
+    if (ref.root_fallback == root_fb_proven && ref.is_explicit_root) {
+      /** 明示 root.X: ルート型のみを走査し、値側・束縛へフォールバックしない */
+      bool root_found = false;
+      auto rr = for_each_field_ref(ex.root_value_, ref, [&](auto const& field) { root_found = true; ex.emit_var_value(field, raw); });
+      if (!rr) return std::unexpected(rr.error());
+      if (!root_found) return std::unexpected(error_ctx{.position = pc, .ec = error_code::unknown_key});
       ++pc;
       return {};
     }
@@ -1656,6 +1679,8 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
     if (ref.root_fallback == root_fb_proven && for_each_root_field_ref(ex, ref, visit)) {
       return true;
     }
+    /** 明示 root.X.size はルート型のみを走査する（値側・束縛へフォールバックしない） */
+    if (ref.root_fallback == root_fb_proven && ref.is_explicit_root) return false;
     bool found = false;
     auto visit_found = [&](auto const& field) { found = true; fn(size_of_field(field)); };
     auto r = for_each_field_ref(ex.value_, ref, visit_found);
@@ -1908,6 +1933,12 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
           if constexpr (std::is_arithmetic_v<inner_t> || std::is_enum_v<inner_t>) {
             if constexpr (std::floating_point<inner_t>) { rhs_dbl = static_cast<double>(*f); rhs_is_float = true; }
             else if constexpr (std::is_enum_v<inner_t>) { rhs_num = static_cast<long long>(static_cast<std::underlying_type_t<inner_t>>(*f)); }
+            else if constexpr (std::is_unsigned_v<inner_t> && sizeof(inner_t) == 8) {
+              /** optional<unsigned 64bit> も桁落ちしないよう u64 で保持する */
+              rhs_num    = static_cast<long long>(*f);
+              rhs_u64    = static_cast<unsigned long long>(*f);
+              rhs_is_u64 = true;
+            }
             else { rhs_num = static_cast<long long>(*f); }
             rhs_num_ok = true;
             rhs_active = true;
@@ -1958,7 +1989,9 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
           bc_var_ref base_ref;
           std::string_view base_key = rhs_text.substr(0, rhs_text.size() - 5);
           /** root.X.size はルート値の X サイズ（値側走査を skip） */
-          if (base_key.starts_with("root.") && base_key.size() > 5) {
+          if (ref.compare_rhs_root) {
+            base_ref.root_fallback = root_fb_proven;
+          } else if (base_key.starts_with("root.") && base_key.size() > 5) {
             base_key = base_key.substr(5);
             base_ref.root_fallback = root_fb_proven;
           } else {
@@ -1975,11 +2008,14 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
           }
           if (rhs_found) break;
         }
-        (void)for_each_field(ex.value_, ref.compare_rhs_text, ref.compare_rhs_field_index, ref.compare_rhs_has_dot, visit_rhs_found, {});
+        /** 明示 root.X の RHS は値側・束縛を走査せずルートのみ */
+        if (!ref.compare_rhs_root) {
+          (void)for_each_field(ex.value_, ref.compare_rhs_text, ref.compare_rhs_field_index, ref.compare_rhs_has_dot, visit_rhs_found, {});
+        }
         if (!rhs_found) {
           (void)for_each_field(ex.root_value_, ref.compare_rhs_text, ref.compare_rhs_field_index, ref.compare_rhs_has_dot, visit_rhs_found, {});
         }
-        if (!rhs_found && ref.compare_rhs_kind == compare_operand_kind::variable) {
+        if (!rhs_found && !ref.compare_rhs_root && ref.compare_rhs_kind == compare_operand_kind::variable) {
           /** 変数右辺がループ束縛（内包セクションの要素）の場合: 親スタックから数値/文字列を取り出して比較。
            *  binding_resolve は完全キーを受け取り内部で束縛名を除去する契約（eval_var_truthy と同一） */
           for (auto* lp = ex.loop_; lp && !rhs_found; lp = lp->parent) {
@@ -2074,7 +2110,8 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
           cond = compare_values<double>(instr.op, static_cast<double>(field), rhs_dbl);
         } else if (rhs_num_ok) {
           if constexpr (std::floating_point<FT>) {
-            cond = compare_values<double>(instr.op, static_cast<double>(field), static_cast<double>(rhs_num));
+            cond = compare_values<double>(instr.op, static_cast<double>(field),
+                                          rhs_is_u64 ? static_cast<double>(rhs_u64) : static_cast<double>(rhs_num));
           } else if constexpr (std::is_unsigned_v<FT> && sizeof(FT) == 8) {
             /** unsigned 64bit 同士はそのまま、符号付き RHS は混在比較（桁落ち防止） */
             if (rhs_is_u64) {
@@ -2115,16 +2152,24 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
           default: break;
           }
         } else if (rhs_num_ok) {
-          /** RHS が数値: LHS 文字列が数値として解釈できるなら数値比較（整数・浮動小数を分離） */
+          /** RHS が数値: LHS 文字列が数値として解釈できるなら数値比較（整数・浮動小数を分離）。
+           *  unsigned 64bit RHS は符号/桁落ちしないよう専用経路で比較する（AOT と同一） */
           long long lv{};
+          unsigned long long uv{};
           if (parse_int_strict(sv, lv)) {
             if (rhs_is_float) {
               cond = compare_values<double>(instr.op, static_cast<double>(lv), rhs_dbl);
+            } else if (rhs_is_u64) {
+              cond = compare_ll_vs_unsigned(instr.op, lv, rhs_u64);
             } else {
               cond = compare_values<long long>(instr.op, lv, rhs_num);
             }
+          } else if (rhs_is_u64 && parse_u64_strict(sv, uv)) {
+            cond = compare_values<unsigned long long>(instr.op, uv, rhs_u64);
           } else if (double dv{}; parse_float_strict(sv, dv)) {
-            cond = compare_values<double>(instr.op, dv, rhs_is_float ? rhs_dbl : static_cast<double>(rhs_num));
+            cond = compare_values<double>(instr.op, dv, rhs_is_float ? rhs_dbl
+                                               : rhs_is_u64 ? static_cast<double>(rhs_u64)
+                                                            : static_cast<double>(rhs_num));
           } else if (instr.op == bc_opcode::emit_if_ne) {
             cond = true;
           }
@@ -2164,7 +2209,11 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
         if (rhs_is_float) {
           cond = compare_values<double>(instr.op, static_cast<double>(sz), rhs_dbl);
         } else if (rhs_num_ok) {
-          cond = compare_values<long long>(instr.op, static_cast<long long>(sz), rhs_num);
+          if (rhs_is_u64) {
+            cond = compare_values<unsigned long long>(instr.op, static_cast<unsigned long long>(sz), rhs_u64);
+          } else {
+            cond = compare_unsigned_vs_ll(instr.op, static_cast<unsigned long long>(sz), rhs_num);
+          }
         } else if (rhs_str_ok && instr.op == bc_opcode::emit_if_ne) {
           cond = true;
         }
@@ -2197,7 +2246,8 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
         if (rhs_is_float) {
           cond = compare_values<double>(instr.op, static_cast<double>(lv), rhs_dbl);
         } else if (rhs_num_ok) {
-          cond = compare_values<long long>(instr.op, lv, rhs_num);
+          cond = rhs_is_u64 ? compare_ll_vs_unsigned(instr.op, lv, rhs_u64)
+                            : compare_values<long long>(instr.op, lv, rhs_num);
         } else if (rhs_str_ok && instr.op == bc_opcode::emit_if_ne) {
           cond = true;
         }
@@ -2217,19 +2267,25 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
             if (lp->binding_resolve(scratch, ref.key, false, lp->binding_elem, lp->binding_name, UINT32_MAX)) {
               long long lv{};
               double    dv{};
+              unsigned long long bu{};
               if (parse_int_strict(scratch, lv)) {
                 if (rhs_is_float) {
                   cond = compare_values<double>(instr.op, static_cast<double>(lv), rhs_dbl);
+                } else if (rhs_is_u64) {
+                  cond = compare_ll_vs_unsigned(instr.op, lv, rhs_u64);
                 } else if (rhs_num_ok) {
                   cond = compare_values<long long>(instr.op, lv, rhs_num);
                 } else if (rhs_str_ok && instr.op == bc_opcode::emit_if_ne) {
                   cond = true;
                 }
+              } else if (rhs_is_u64 && parse_u64_strict(scratch, bu)) {
+                cond = compare_values<unsigned long long>(instr.op, bu, rhs_u64);
               } else if (parse_float_strict(scratch, dv)) {
                 if (rhs_is_float) {
                   cond = compare_values<double>(instr.op, dv, rhs_dbl);
                 } else if (rhs_num_ok) {
-                  cond = compare_values<double>(instr.op, dv, static_cast<double>(rhs_num));
+                  cond = compare_values<double>(instr.op, dv, rhs_is_u64 ? static_cast<double>(rhs_u64)
+                                                                          : static_cast<double>(rhs_num));
                 } else if (rhs_str_ok && instr.op == bc_opcode::emit_if_ne) {
                   cond = true;
                 }
@@ -2249,21 +2305,26 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
         }
         return false;
       };
-      if (ref.binding_first && ref.special == special_var_kind::none) {
-        lhs_found = cmp_binding();
-      }
-      if (!lhs_found && ref.root_fallback == root_fb_proven) {
-        lhs_found = for_each_root_field_ref(ex, ref, do_cmp);
-      }
-      if (!lhs_found) {
-        auto do_cmp_found = [&](auto const& field) { lhs_found = true; do_cmp(field); };
-        (void)for_each_field_ref(ex.value_, ref, do_cmp_found);
-      }
-      if (!lhs_found) {
-        lhs_found = cmp_binding();
-      }
-      if (!lhs_found && ref.root_fallback != root_fb_none) {
+      if (ref.root_fallback == root_fb_proven && ref.is_explicit_root) {
+        /** 明示 root.X はルート型のみを走査する（値側・束縛へフォールバックしない） */
         (void)for_each_root_field_ref(ex, ref, do_cmp);
+      } else {
+        if (ref.binding_first && ref.special == special_var_kind::none) {
+          lhs_found = cmp_binding();
+        }
+        if (!lhs_found && ref.root_fallback == root_fb_proven) {
+          lhs_found = for_each_root_field_ref(ex, ref, do_cmp);
+        }
+        if (!lhs_found) {
+          auto do_cmp_found = [&](auto const& field) { lhs_found = true; do_cmp(field); };
+          (void)for_each_field_ref(ex.value_, ref, do_cmp_found);
+        }
+        if (!lhs_found) {
+          lhs_found = cmp_binding();
+        }
+        if (!lhs_found && ref.root_fallback != root_fb_none) {
+          (void)for_each_root_field_ref(ex, ref, do_cmp);
+        }
       }
     }
     if (!cond) { pc = instr.operand; } else { ++pc; }
@@ -2410,9 +2471,18 @@ public:
                 if (ref.is_dead) break;
                 bool raw = (instr.op == bc_opcode::emit_litvar_raw);
                 if (!ref.is_loop_parent || !resolve_loop_parent_var(*this, ref.special, raw)) {
-                  auto r = for_each_field_ref(value_, ref,
-                    [&](auto const& field) { emit_var_value(field, raw); });
-                  if (!r) return r;
+                  if (ref.root_fallback == root_fb_proven && ref.is_explicit_root) {
+                    /** 明示 root.X はルート型のみを走査する（partial 内でも値側へ落とさない） */
+                    bool root_found = false;
+                    auto rr = for_each_field_ref(root_value_, ref,
+                      [&](auto const& field) { root_found = true; emit_var_value(field, raw); });
+                    if (!rr) return std::unexpected(rr.error());
+                    if (!root_found) return std::unexpected(error_ctx{.position = i, .ec = error_code::unknown_key});
+                  } else {
+                    auto r = for_each_field_ref(value_, ref,
+                      [&](auto const& field) { emit_var_value(field, raw); });
+                    if (!r) return r;
+                  }
                 }
                 break;
               }
@@ -2423,7 +2493,13 @@ public:
                 bool raw = (instr.op == bc_opcode::emit_var_raw);
                 if (!ref.is_loop_parent || !resolve_loop_parent_var(*this, ref.special, raw)) {
                   bool        found = false;
-                  if (ref.binding_first && ref.special == special_var_kind::none && try_resolve_loop_binding(*this, ref, raw)) {
+                  if (ref.root_fallback == root_fb_proven && ref.is_explicit_root) {
+                    /** 明示 root.X はルート型のみを走査する（partial 内でも値側へ落とさない） */
+                    auto rr = for_each_field_ref(root_value_, ref,
+                      [&](auto const& field) { found = true; emit_var_value(field, raw); });
+                    if (!rr) return std::unexpected(rr.error());
+                    if (!found) return std::unexpected(error_ctx{.position = i, .ec = error_code::unknown_key});
+                  } else if (ref.binding_first && ref.special == special_var_kind::none && try_resolve_loop_binding(*this, ref, raw)) {
                     found = true;
                   } else {
                     auto r = for_each_field_ref(value_, ref,

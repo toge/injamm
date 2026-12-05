@@ -631,9 +631,10 @@ class bc_compiler {
       std::uint32_t lit_idx = no_str;
       if (!f.str_arg1.empty()) {
         auto i1 = bc_.add_literal(f.str_arg1);
-        if ((f.filter == string_filter::replace || f.filter == string_filter::pluralize) &&
-            !f.str_arg2.empty()) {
-          (void)bc_.add_literal(f.str_arg2);  // str2 は str1 の直後（i1 + 1）
+        if (f.filter == string_filter::replace || f.filter == string_filter::pluralize) {
+          /** str2 は常に str1 の直後（i1 + 1）に置く。空でも literal を確保しないと
+           *  実行時が別フィルタの literal を str2 として読んでしまう（AOT と分岐） */
+          (void)bc_.add_literal(f.str_arg2);
         }
         lit_idx = i1;
       }
@@ -741,6 +742,7 @@ class bc_compiler {
     resolve_ref_indices(idx, effective);
     if (root_forced) {
       bc_.var_refs[idx].root_fallback = root_fb_proven;  // root. 明示は値側を探索しない
+      bc_.var_refs[idx].is_explicit_root = true;
     }
     if (!is_size && !root_forced) {
       mark_binding_first(idx, effective);
@@ -1219,7 +1221,10 @@ class bc_compiler {
              *  現在値へ解決できるキーは field、それ以外は variable（値 → root → 束縛）。 */
             /** root.X はルート値の X を意味する（RHS も全経路で正規化） */
             std::string_view rhs_eff = rhs;
-            if (rhs_eff.starts_with("root.") && rhs_eff.size() > 5) rhs_eff = rhs_eff.substr(5);
+            if (rhs_eff.starts_with("root.") && rhs_eff.size() > 5) {
+              rhs_eff = rhs_eff.substr(5);
+              cmp_ref.compare_rhs_root = true;
+            }
             cmp_ref.compare_rhs_text.assign(rhs_eff.data(), rhs_eff.size());
             cmp_ref.compare_rhs_has_dot = (rhs_eff.find('.') != std::string_view::npos);
             auto const rhs_special = classify_special_var(rhs_eff);

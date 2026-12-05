@@ -1196,6 +1196,40 @@ TEST_CASE("ct_compare_huge_numeric_string", "[injamm][ct][compare]") {
   REQUIRE(*r == "N");
 }
 
+struct CtWideData {
+  unsigned long long                umax     = ~0ull;
+  std::optional<unsigned long long> opt_umax = ~0ull;
+  double                            dmax     = 18446744073709551616.0;
+  std::string                       smax     = "18446744073709551615";
+  double                            ratio    = 15.0;
+};
+
+template <>
+struct glz::meta<CtWideData> {
+  static constexpr auto value = glz::object("umax", &CtWideData::umax, "opt_umax", &CtWideData::opt_umax,
+                                            "dmax", &CtWideData::dmax, "smax", &CtWideData::smax,
+                                            "ratio", &CtWideData::ratio);
+};
+
+TEST_CASE("ct_compare_exponent_optional_unsigned64", "[injamm][ct][compare][v7]") {
+  CtWideData d;
+  auto r = injamm::render<"{{#if ratio == 1.5e1}}Y{{else}}N{{/if}}">(d);
+  REQUIRE(r.has_value());
+  CHECK(*r == "Y");
+
+  auto r2 = injamm::render<"{{#if umax == opt_umax}}Y{{else}}N{{/if}}">(d);
+  REQUIRE(r2.has_value());
+  CHECK(*r2 == "Y");
+
+  auto r3 = injamm::render<"{{#if dmax == umax}}Y{{else}}N{{/if}}">(d);
+  REQUIRE(r3.has_value());
+  CHECK(*r3 == "Y");
+
+  auto r4 = injamm::render<"{{#if smax == umax}}Y{{else}}N{{/if}}">(d);
+  REQUIRE(r4.has_value());
+  CHECK(*r4 == "Y");
+}
+
 TEST_CASE("ct_constfold_no_filter", "[injamm][ct][constfold]") {
   auto constexpr tmpl = injamm::fixed_string("{{ \"hello\" }}");
   auto r              = injamm::render<tmpl>(CtUser{"", 0});
@@ -2654,6 +2688,25 @@ TEST_CASE("ct_simple_partial_with_loop_uses_value_then_root", "[injamm][ct][part
   auto r = injamm::render<tmpl>(data);
   REQUIRE(r.has_value());
   CHECK(*r == "[root|ITEM-A][root|ITEM-B]");
+}
+
+TEST_CASE("ct_partial_explicit_root_not_shadowed", "[injamm][ct][partial][root][v7]") {
+  CtPartialScopeData data{"root", true, 30, {"ROOT"}, {{{"ITEM-A"}}, {{"ITEM-B"}}}};
+
+  /** 明示 root.X は partial 内でも値側を走査しない */
+  auto constexpr t1 = injamm::fixed_string(
+    "{{#partialdef scope}}{{root.profile.name}}{{/partialdef}}{{#items}}[{{>scope}}]{{/items}}");
+  auto r1 = injamm::render<t1>(data);
+  REQUIRE(r1.has_value());
+  CHECK(*r1 == "[ROOT][ROOT]");
+
+  /** 比較 RHS の root.X も要素で影にならない */
+  auto constexpr t2 = injamm::fixed_string(
+    "{{#partialdef scope}}{{#if profile.name == root.profile.name}}Y{{else}}N{{/if}}{{/partialdef}}"
+    "{{#items}}[{{>scope}}]{{/items}}");
+  auto r2 = injamm::render<t2>(data);
+  REQUIRE(r2.has_value());
+  CHECK(*r2 == "[N][N]");
 }
 
 TEST_CASE("ct_partial_render_by_name", "[injamm][ct][partial]") {

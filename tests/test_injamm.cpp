@@ -5226,6 +5226,77 @@ TEST_CASE("bytecode load: invalid compare operand kind", "[bytecode_io][error]")
   REQUIRE(result.error().ec == injamm::error_code::syntax_error);
 }
 
+/** @brief jump target == instruction_count（reach 配列外）を拒否する */
+TEST_CASE("bytecode load: jump target at instruction count rejected", "[bytecode_io][error]") {
+  injamm::detail::bytecode bc;
+  injamm::detail::bc_var_ref ref;
+  ref.key = "app_name";
+  bc.var_refs.push_back(ref);
+
+  injamm::detail::bc_instruction sec{};
+  sec.op       = injamm::detail::bc_opcode::emit_section;
+  sec.operand  = 2;  // emit_end の次（halt）
+  sec.operand2 = 0;
+  sec.operand3 = 3;  // n_ins と同値: 旧実装は reach[3] に書き込んで OOB
+  bc.instructions.push_back(sec);
+
+  injamm::detail::bc_instruction end{};
+  end.op      = injamm::detail::bc_opcode::emit_end;
+  end.operand = 2;
+  bc.instructions.push_back(end);
+  bc.instructions.push_back(injamm::detail::bc_instruction{injamm::detail::bc_opcode::halt, 0, 0, 0});
+
+  std::stringstream ss;
+  REQUIRE(injamm::save_bytecode(bc, ss) == injamm::error_code::none);
+
+  auto result = injamm::load_bytecode<BcRootData>(ss);
+  REQUIRE_FALSE(result.has_value());
+  REQUIRE(result.error().ec == injamm::error_code::syntax_error);
+}
+
+/** @brief filter 命令列と var_ref メタデータの不一致を拒否する */
+TEST_CASE("bytecode load: filter metadata mismatch rejected", "[bytecode_io][error]") {
+  auto eng = injamm::engine<BcRootData>("{{app_name | upper}}");
+  auto bc  = eng.get_bytecode();
+
+  bool changed = false;
+  for (auto& inst : bc.instructions) {
+    if (inst.op == injamm::detail::bc_opcode::filter_string) {
+      inst.operand2 = static_cast<std::uint32_t>(injamm::detail::string_filter::lower);  // メタデータは upper
+      changed       = true;
+    }
+  }
+  REQUIRE(changed);
+
+  std::stringstream ss;
+  REQUIRE(injamm::save_bytecode(bc, ss) == injamm::error_code::none);
+
+  auto result = injamm::load_bytecode<BcRootData>(ss);
+  REQUIRE_FALSE(result.has_value());
+  REQUIRE(result.error().ec == injamm::error_code::syntax_error);
+}
+
+TEST_CASE("bytecode load: filter literal mismatch rejected", "[bytecode_io][error]") {
+  auto eng = injamm::engine<BcRootData>("{{app_name | default(\"x\")}}");
+  auto bc  = eng.get_bytecode();
+
+  bool changed = false;
+  for (auto& inst : bc.instructions) {
+    if (inst.op == injamm::detail::bc_opcode::filter_string) {
+      inst.operand3 = UINT32_MAX;  // メタデータは "x" を要求
+      changed       = true;
+    }
+  }
+  REQUIRE(changed);
+
+  std::stringstream ss;
+  REQUIRE(injamm::save_bytecode(bc, ss) == injamm::error_code::none);
+
+  auto result = injamm::load_bytecode<BcRootData>(ss);
+  REQUIRE_FALSE(result.has_value());
+  REQUIRE(result.error().ec == injamm::error_code::syntax_error);
+}
+
 TEST_CASE("bytecode load: invalid string filter", "[bytecode_io][error]") {
   injamm::detail::bytecode bc;
   bc.is_simple = false;
@@ -5337,10 +5408,12 @@ static std::string make_filter_litidx_fixture(std::uint64_t idx1, std::uint64_t 
   ss.put(0);                                        // compare_rhs_kind
   injamm::detail::write_string(ss, "");             // compare_rhs_text
   ss.put(0);                                        // compare_rhs_has_dot
+  ss.put(0);                                        // compare_rhs_root
   injamm::detail::write_u64_le(ss, 0);              // compare_rhs_float
   ss.put(0);                                        // filter_flags
   ss.put(0);                                        // is_size_ref
   ss.put(0);                                        // binding_first
+  ss.put(0);                                        // is_explicit_root
   ss.put(0);                                        // section_op_count
   injamm::detail::write_u64_le(ss, 1);              // string filter count
   ss.put(0);                                        // string_filter::upper
@@ -5479,10 +5552,12 @@ TEST_CASE("bytecode v7 backward jump rejected", "[bytecode_io][v7][error]") {
   ss.put(0);  // compare_rhs_kind
   injamm::detail::write_string(ss, "");
   ss.put(0);  // compare_rhs_has_dot
+  ss.put(0);  // compare_rhs_root
   injamm::detail::write_u64_le(ss, 0);  // compare_rhs_float
   ss.put(0);  // filter_flags
   ss.put(0);  // is_size_ref
   ss.put(0);  // binding_first
+  ss.put(0);  // is_explicit_root
   ss.put(0);  // section_op_count
   injamm::detail::write_u64_le(ss, 0);  // string filters
   injamm::detail::write_u64_le(ss, 0);  // int filters
@@ -7177,10 +7252,12 @@ TEST_CASE("bytecode v7 deep block nesting rejected", "[bytecode_io][v7][error]")
   ss.put(0);  // compare_rhs_kind
   injamm::detail::write_string(ss, "");
   ss.put(0);  // compare_rhs_has_dot
+  ss.put(0);  // compare_rhs_root
   injamm::detail::write_u64_le(ss, 0);  // compare_rhs_float
   ss.put(0);  // filter_flags
   ss.put(0);  // is_size_ref
   ss.put(0);  // binding_first
+  ss.put(0);  // is_explicit_root
   ss.put(0);  // section_op_count
   injamm::detail::write_u64_le(ss, 0);  // string filters
   injamm::detail::write_u64_le(ss, 0);  // int filters
@@ -7291,6 +7368,34 @@ TEST_CASE("compare huge numeric string is not infinity", "[injamm][compare][v7]"
   CHECK(*r == "N");  // 数値として解釈不能（inf 飽和）→ 比較は偽
 }
 
+/** @brief 指数表記・optional<u64>・符号混在の比較精度（VM/AOT/NTTP で同一規則） */
+struct CmpWideData {
+  unsigned long long                umax     = ~0ull;
+  std::optional<unsigned long long> opt_umax = ~0ull;
+  double                            dmax     = 18446744073709551616.0;  // 2^64
+  std::string                       smax     = "18446744073709551615";
+  double                            ratio    = 15.0;
+};
+template <> struct glz::meta<CmpWideData> {
+  static constexpr auto value = glz::object("umax", &CmpWideData::umax, "opt_umax", &CmpWideData::opt_umax,
+                                            "dmax", &CmpWideData::dmax, "smax", &CmpWideData::smax,
+                                            "ratio", &CmpWideData::ratio);
+};
+
+TEST_CASE("compare exponent optional and unsigned64 precision", "[injamm][compare][v7]") {
+  CmpWideData d;
+  CHECK(*injamm::engine<CmpWideData>("{{#if ratio == 1.5e1}}Y{{else}}N{{/if}}").render(d) == "Y");
+  CHECK(*injamm::engine<CmpWideData>("{{#if ratio != 1.5E+1}}Y{{else}}N{{/if}}").render(d) == "N");
+
+  /** optional<unsigned 64bit> RHS は UINT64_MAX を 0/-1 に潰さない */
+  CHECK(*injamm::engine<CmpWideData>("{{#if umax == opt_umax}}Y{{else}}N{{/if}}").render(d) == "Y");
+
+  /** double/文字列 LHS と UINT64_MAX RHS は double(LLONG_MIN) で比較しない */
+  CHECK(*injamm::engine<CmpWideData>("{{#if dmax == umax}}Y{{else}}N{{/if}}").render(d) == "Y");
+  CHECK(*injamm::engine<CmpWideData>("{{#if smax == umax}}Y{{else}}N{{/if}}").render(d) == "Y");
+  CHECK(*injamm::engine<CmpWideData>("{{#if smax > umax}}Y{{else}}N{{/if}}").render(d) == "N");
+}
+
 /** @brief 要素とルートが同名フィールドを持つ場合に root.X が要素で影にならないこと */
 struct RootShadowItem {
   std::string              name{"item"};
@@ -7326,6 +7431,29 @@ TEST_CASE("root reference is not shadowed by element", "[injamm][root][v7]") {
   auto r4 = injamm::engine<RootShadowData>("{{#items}}{{#root.tags}}[{{.}}]{{/root.tags}}{{/items}}").render(d);
   REQUIRE(r4.has_value());
   CHECK(*r4 == "[rt][rt]");
+
+  /** 比較 RHS の root.X も要素で影にならない（値側走査を skip） */
+  auto r5 = injamm::engine<RootShadowData>("{{#items}}{{#if name == root.name}}Y{{else}}N{{/if}}{{/items}}").render(d);
+  REQUIRE(r5.has_value());
+  CHECK(*r5 == "NN");
+}
+
+/** @brief partial 内の明示 root.X は要素で影にならない（比較 RHS 含む） */
+TEST_CASE("explicit root in partial is not shadowed", "[injamm][root][partial][v7]") {
+  RootShadowData d;
+
+  auto r1 = injamm::engine<RootShadowData>(
+                "{{#partialdef p}}{{root.name}}{{/partialdef}}{{#items}}{{>p}}{{/items}}")
+                .render(d);
+  REQUIRE(r1.has_value());
+  CHECK(*r1 == "rootroot");
+
+  auto r2 = injamm::engine<RootShadowData>(
+                "{{#partialdef p}}{{#if name == root.name}}Y{{else}}N{{/if}}{{/partialdef}}"
+                "{{#items}}{{>p}}{{/items}}")
+                .render(d);
+  REQUIRE(r2.has_value());
+  CHECK(*r2 == "NN");
 }
 
 /** @brief root.X を filter / if / 比較 / section 経路でも解決する */
