@@ -331,7 +331,7 @@ auto r = eng.render(User{"Alice", 30});
 > **[破壊的変更]** バイトコード形式は **v7 のみ** をサポートします。
 > - writer は常に 7 を出力し、loader（stream / span / `injamm_codegen` CLI）は 7 以外を即座に拒否します
 > - v1–v6 の `.bc` に対する互換読み込み・自動変換は提供しません。**既存の `.bc` はテンプレートから再生成してください**
-> - 検証は 3 reader 共通（命令グラフ構造・**ジャンプ先は命令数未満（`target < instruction_count`）**・**非空 graph と最終命令ただ 1 つの halt**・block 対応・到達可能性・比較 payload・`root_fallback` 値域・`binding_first` 復元・**filter_order のタグ別件数と filter 件数の一致**・**filter 命令列と var_ref メタデータの一致（種別・引数・リテラル値。孤立した filter 命令も拒否）**・literal/命令数上限・`literal_total_size` 一致・末尾未消費バイト）で、改竄や不正な .bc は `syntax_error` / `type_mismatch` で拒否されます
+> - 検証は 3 reader 共通（命令グラフ構造・**ジャンプ先は命令数未満（`target < instruction_count`）**・**非空 graph と最終命令ただ 1 つの halt**・block 対応と **closer（`emit_end`/`emit_endif`/`emit_else`）の対応整合**・**else を持たない section の else ジャンプ先 0**・到達可能性・比較 payload・`root_fallback` 値域・`binding_first` 復元・**partial の `has_bc` フラグ（実体のある空 partial は拒否、未コンパイルの自己参照プレースホルダのみ null 許容）**・**filter_order のタグ別件数と filter 件数の一致**・**filter 命令列と var_ref メタデータの一致（種別・引数・リテラル値。`replace`/`pluralize` は空 str1 でも 2 literal 必須。孤立した filter 命令も拒否）**・literal/命令数上限・`literal_total_size` 一致・末尾未消費バイト）で、改竄や不正な .bc は `syntax_error` / `type_mismatch` で拒否されます
 > - C++ API・テンプレート構文は v6 から変更ありません
 
 ### 10. CLI ツール（`injamm_bc` / `injamm_codegen`）

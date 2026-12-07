@@ -55,6 +55,7 @@ struct ct_parsed_template {
   std::array<bool, N>                                                   compare_rhs_is_vars{}; /**< @brief compare_rhs_strs が文字列リテラルではなく変数参照か */
   std::array<std::uint8_t, N>                                           compare_rhs_has_value{}; /**< @brief if_else の RHS 有無（空文字リテラルと「RHS なし」を区別する） */
   std::array<std::uint8_t, N>                                           compare_rhs_str_escapes{}; /**< @brief 文字列リテラル RHS にエスケープ（\n \t \0 等）を含むか（to_bytecode で展開） */
+  std::array<std::uint8_t, N>                                           compare_rhs_int_kinds{}; /**< @brief 64bit 整数リテラル RHS の種別（0=なし, 1=int64, 2=uint64） */
   std::array<double, N>                                                 compare_rhs_floats{};  /**< @brief if_else の浮動小数リテラル RHS */
   std::array<std::uint8_t, N>                                           compare_rhs_is_floats{}; /**< @brief compare_rhs_floats が有効か */
   std::array<std::uint8_t, N>                                           is_size_refs{};        /**< @brief .size 専用オペランドチャンク（key は base キーへ正規化して参照する） */

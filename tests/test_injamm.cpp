@@ -5254,6 +5254,64 @@ TEST_CASE("bytecode load: jump target at instruction count rejected", "[bytecode
   REQUIRE(result.error().ec == injamm::error_code::syntax_error);
 }
 
+/** @brief else を持たない section の残存 else ジャンプ先を拒否する */
+TEST_CASE("bytecode load: else-less section rejects else target", "[bytecode_io][error]") {
+  injamm::detail::bytecode bc;
+  injamm::detail::bc_var_ref ref;
+  ref.key = "items";
+  bc.var_refs.push_back(ref);
+
+  injamm::detail::bc_instruction sec{};
+  sec.op       = injamm::detail::bc_opcode::emit_section;
+  sec.operand  = 2;  // emit_end の次（halt）
+  sec.operand2 = 0;
+  sec.operand3 = 1;  // emit_else が存在しないのに else ジャンプ先が残っている
+  bc.instructions.push_back(sec);
+
+  injamm::detail::bc_instruction end{};
+  end.op      = injamm::detail::bc_opcode::emit_end;
+  end.operand = 0;
+  bc.instructions.push_back(end);
+  bc.instructions.push_back(injamm::detail::bc_instruction{injamm::detail::bc_opcode::halt, 0, 0, 0});
+
+  std::stringstream ss;
+  REQUIRE(injamm::save_bytecode(bc, ss) == injamm::error_code::none);
+
+  auto result = injamm::load_bytecode<BcRootData>(ss);
+  REQUIRE_FALSE(result.has_value());
+  REQUIRE(result.error().ec == injamm::error_code::syntax_error);
+}
+
+/** @brief 実体のある空 partial（halt すら無い）を拒否する */
+TEST_CASE("bytecode load: empty partial body rejected", "[bytecode_io][error]") {
+  injamm::detail::bytecode bc;
+  bc.instructions.push_back(injamm::detail::bc_instruction{injamm::detail::bc_opcode::halt, 0, 0, 0});
+  bc.partial_entries.push_back(injamm::detail::partial_entry{
+      "p", std::make_shared<injamm::detail::bytecode>(), false});
+
+  std::stringstream ss;
+  REQUIRE(injamm::save_bytecode(bc, ss) == injamm::error_code::none);
+
+  auto result = injamm::load_bytecode<BcRootData>(ss);
+  REQUIRE_FALSE(result.has_value());
+  REQUIRE(result.error().ec == injamm::error_code::syntax_error);
+}
+
+/** @brief 未コンパイル partial プレースホルダ（has_bc=0）は null のまま round-trip する */
+TEST_CASE("bytecode load: uncompiled partial placeholder round-trip", "[bytecode_io][v7]") {
+  injamm::detail::bytecode bc;
+  bc.instructions.push_back(injamm::detail::bc_instruction{injamm::detail::bc_opcode::halt, 0, 0, 0});
+  bc.partial_entries.push_back(injamm::detail::partial_entry{"p", nullptr, false});
+
+  std::stringstream ss;
+  REQUIRE(injamm::save_bytecode(bc, ss) == injamm::error_code::none);
+
+  auto result = injamm::load_bytecode<BcRootData>(ss);
+  REQUIRE(result.has_value());
+  REQUIRE(result->partial_entries.size() == 1);
+  REQUIRE(result->partial_entries[0].bc == nullptr);
+}
+
 /** @brief filter 命令列と var_ref メタデータの不一致を拒否する */
 TEST_CASE("bytecode load: filter metadata mismatch rejected", "[bytecode_io][error]") {
   auto eng = injamm::engine<BcRootData>("{{app_name | upper}}");
@@ -7324,7 +7382,7 @@ TEST_CASE("compare unsigned lhs", "[injamm][compare][v7]") {
 
   auto r2 = injamm::engine<CmpUnsignedData>("{{#if big == 9223372036854775808}}Y{{else}}N{{/if}}").render(d);
   REQUIRE(r2.has_value());
-  CHECK(*r2 == "N");  // リテラルは int パース上限のため数値比較にはならない（文字列扱い→偽）
+  CHECK(*r2 == "Y");  // int 範囲外の正値は unsigned 64bit リテラルとして厳密比較する
 
   auto r3 = injamm::engine<CmpUnsignedData>("{{#if small == 3}}Y{{else}}N{{/if}}").render(d);
   REQUIRE(r3.has_value());
@@ -7371,29 +7429,61 @@ TEST_CASE("compare huge numeric string is not infinity", "[injamm][compare][v7]"
 /** @brief 指数表記・optional<u64>・符号混在の比較精度（VM/AOT/NTTP で同一規則） */
 struct CmpWideData {
   unsigned long long                umax     = ~0ull;
+  unsigned long long                umax2    = ~0ull - 1;
   std::optional<unsigned long long> opt_umax = ~0ull;
   double                            dmax     = 18446744073709551616.0;  // 2^64
   std::string                       smax     = "18446744073709551615";
+  std::string                       smax2    = "18446744073709551614";
+  long long                         lmin     = -9223372036854775807LL - 1;
   double                            ratio    = 15.0;
+  bool                              flag     = false;
+  int                               qty      = 3;
+  std::vector<int>                  items{1, 2};
 };
 template <> struct glz::meta<CmpWideData> {
-  static constexpr auto value = glz::object("umax", &CmpWideData::umax, "opt_umax", &CmpWideData::opt_umax,
-                                            "dmax", &CmpWideData::dmax, "smax", &CmpWideData::smax,
-                                            "ratio", &CmpWideData::ratio);
+  static constexpr auto value = glz::object("umax", &CmpWideData::umax, "umax2", &CmpWideData::umax2,
+                                            "opt_umax", &CmpWideData::opt_umax, "dmax", &CmpWideData::dmax,
+                                            "smax", &CmpWideData::smax, "smax2", &CmpWideData::smax2,
+                                            "lmin", &CmpWideData::lmin, "ratio", &CmpWideData::ratio,
+                                            "flag", &CmpWideData::flag, "qty", &CmpWideData::qty,
+                                            "items", &CmpWideData::items);
 };
 
 TEST_CASE("compare exponent optional and unsigned64 precision", "[injamm][compare][v7]") {
   CmpWideData d;
-  CHECK(*injamm::engine<CmpWideData>("{{#if ratio == 1.5e1}}Y{{else}}N{{/if}}").render(d) == "Y");
-  CHECK(*injamm::engine<CmpWideData>("{{#if ratio != 1.5E+1}}Y{{else}}N{{/if}}").render(d) == "N");
+  auto check = [&](std::string_view tmpl, std::string_view expected) {
+    auto r = injamm::engine<CmpWideData>(tmpl).render(d);
+    REQUIRE(r.has_value());
+    CHECK(*r == expected);
+  };
+  check("{{#if ratio == 1.5e1}}Y{{else}}N{{/if}}", "Y");
+  check("{{#if ratio != 1.5E+1}}Y{{else}}N{{/if}}", "N");
 
   /** optional<unsigned 64bit> RHS は UINT64_MAX を 0/-1 に潰さない */
-  CHECK(*injamm::engine<CmpWideData>("{{#if umax == opt_umax}}Y{{else}}N{{/if}}").render(d) == "Y");
+  check("{{#if umax == opt_umax}}Y{{else}}N{{/if}}", "Y");
 
   /** double/文字列 LHS と UINT64_MAX RHS は double(LLONG_MIN) で比較しない */
-  CHECK(*injamm::engine<CmpWideData>("{{#if dmax == umax}}Y{{else}}N{{/if}}").render(d) == "Y");
-  CHECK(*injamm::engine<CmpWideData>("{{#if smax == umax}}Y{{else}}N{{/if}}").render(d) == "Y");
-  CHECK(*injamm::engine<CmpWideData>("{{#if smax > umax}}Y{{else}}N{{/if}}").render(d) == "N");
+  check("{{#if dmax == umax}}Y{{else}}N{{/if}}", "Y");
+  check("{{#if smax == umax}}Y{{else}}N{{/if}}", "Y");
+  check("{{#if smax > umax}}Y{{else}}N{{/if}}", "N");
+
+  /** UINT64_MAX 近傍の整数リテラルを double に丸めない */
+  check("{{#if umax2 == 18446744073709551615}}Y{{else}}N{{/if}}", "N");
+  check("{{#if umax2 < 18446744073709551615}}Y{{else}}N{{/if}}", "Y");
+  check("{{#if smax2 < 18446744073709551615}}Y{{else}}N{{/if}}", "Y");
+  /** int64 リテラル（LLONG_MIN）も double 経由にしない */
+  check("{{#if lmin == -9223372036854775808}}Y{{else}}N{{/if}}", "Y");
+
+  /** 論理 if も root. と .size を通常参照と同じ規則で解決する */
+  check("{{#if root.flag && root.qty}}Y{{else}}N{{/if}}", "N");
+  check("{{#if root.items.size && root.qty}}Y{{else}}N{{/if}}", "Y");
+  check("{{#if !root.flag}}Y{{else}}N{{/if}}", "Y");
+  d.flag = true;
+  check("{{#if root.flag && root.qty}}Y{{else}}N{{/if}}", "Y");
+  check("{{#if !root.flag}}Y{{else}}N{{/if}}", "N");
+
+  /** 空 str1 の pluralize も str2 を失わない */
+  check("{{qty | pluralize(\"\", \"items\")}}", "items");
 }
 
 /** @brief 要素とルートが同名フィールドを持つ場合に root.X が要素で影にならないこと */

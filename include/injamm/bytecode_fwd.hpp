@@ -118,7 +118,9 @@ enum class compare_operand_kind : std::uint8_t {
   field,                /**< コンパイル時に現在値フィールドへ解決済み（field_index 使用。実行時に値 → root） */
   this_,                /**< this（現在要素）。ループ外では未解決（0 と比較しない） */
   loop_special,         /**< loop.* メタ（compare_rhs_text を classify_special_var で分類）。ループ外では未解決 */
-  parent_loop_special   /**< loop.parent.* メタ。親ループが無ければ未解決 */
+  parent_loop_special,  /**< loop.parent.* メタ。親ループが無ければ未解決 */
+  int64_literal,        /**< signed 64bit 整数リテラル（compare_rhs_text に十進表現。int 範囲外） */
+  uint64_literal        /**< unsigned 64bit 整数リテラル（compare_rhs_text に十進表現。LLONG_MAX 超） */
 };
 
 /** @brief セクションフィルタオペコード種別 */

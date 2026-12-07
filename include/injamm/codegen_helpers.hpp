@@ -629,7 +629,7 @@ constexpr bool compareString(bc_opcode op, compare_operand_kind rhs_kind, L cons
       return false;
     }
   }
-  if (rhs_kind == compare_operand_kind::int_literal) {
+  if (rhs_kind == compare_operand_kind::int_literal || rhs_kind == compare_operand_kind::int64_literal) {
     if constexpr (std::is_arithmetic_v<std::remove_cvref_t<R>> || std::is_enum_v<std::remove_cvref_t<R>>) {
       auto parsed = 0LL;
       if (!injamm::detail::parse_int_strict(lhs_view, parsed)) {
@@ -637,6 +637,21 @@ constexpr bool compareString(bc_opcode op, compare_operand_kind rhs_kind, L cons
       }
       auto const rhs_value = static_cast<long long>(rhs);
       return compare_values(op, parsed, rhs_value);
+    } else {
+      return false;
+    }
+  }
+  if (rhs_kind == compare_operand_kind::uint64_literal) {
+    if constexpr (std::is_arithmetic_v<std::remove_cvref_t<R>> || std::is_enum_v<std::remove_cvref_t<R>>) {
+      auto parsed_i = 0LL;
+      if (injamm::detail::parse_int_strict(lhs_view, parsed_i)) {
+        return injamm::detail::compare_ll_vs_unsigned(op, parsed_i, static_cast<unsigned long long>(rhs));
+      }
+      auto parsed_u = 0ULL;
+      if (injamm::detail::parse_u64_strict(lhs_view, parsed_u)) {
+        return compare_values(op, parsed_u, static_cast<unsigned long long>(rhs));
+      }
+      return op == bc_opcode::emit_if_ne;
     } else {
       return false;
     }
@@ -809,9 +824,13 @@ constexpr bool codegen_compare(bc_opcode op, compare_operand_kind rhs_kind, L co
       }
     }
     if constexpr (std::is_arithmetic_v<rhs_type> || std::is_enum_v<rhs_type>) {
-      if (rhs_kind == compare_operand_kind::int_literal || rhs_kind == compare_operand_kind::none) {
+      if (rhs_kind == compare_operand_kind::int_literal || rhs_kind == compare_operand_kind::int64_literal ||
+          rhs_kind == compare_operand_kind::none) {
         return codegen_compare_detail::compare_values(
           op, lhs_value, static_cast<long long>(rhs));
+      }
+      if (rhs_kind == compare_operand_kind::uint64_literal) {
+        return injamm::detail::compare_ll_vs_unsigned(op, lhs_value, static_cast<unsigned long long>(rhs));
       }
       if (rhs_kind == compare_operand_kind::float_literal) {
         return false;  // enum と浮動小数は比較しない（VM と同一）
@@ -833,7 +852,8 @@ constexpr bool codegen_compare(bc_opcode op, compare_operand_kind rhs_kind, L co
         /** 浮動小数リテラル RHS は double で比較 */
         return codegen_compare_detail::compare_values(op, static_cast<double>(lhs), static_cast<double>(rhs));
       }
-      if (rhs_kind == compare_operand_kind::int_literal || rhs_kind == compare_operand_kind::none) {
+      if (rhs_kind == compare_operand_kind::int_literal || rhs_kind == compare_operand_kind::int64_literal ||
+          rhs_kind == compare_operand_kind::none) {
         if constexpr (std::floating_point<lhs_type>) {
           return codegen_compare_detail::compare_values(op, static_cast<double>(lhs), static_cast<double>(rhs));
         } else if constexpr (std::is_unsigned_v<lhs_type> && sizeof(lhs_type) == 8) {
@@ -841,6 +861,17 @@ constexpr bool codegen_compare(bc_opcode op, compare_operand_kind rhs_kind, L co
           return injamm::detail::compare_unsigned_vs_ll(op, lhs, static_cast<long long>(rhs));
         } else {
           return codegen_compare_detail::compare_values(op, static_cast<long long>(lhs), static_cast<long long>(rhs));
+        }
+      }
+      if (rhs_kind == compare_operand_kind::uint64_literal) {
+        if constexpr (std::floating_point<lhs_type>) {
+          return codegen_compare_detail::compare_values(op, static_cast<double>(lhs), static_cast<double>(rhs));
+        } else if constexpr (std::is_unsigned_v<lhs_type> && sizeof(lhs_type) == 8) {
+          return codegen_compare_detail::compare_values(op, static_cast<unsigned long long>(lhs),
+                                                        static_cast<unsigned long long>(rhs));
+        } else {
+          return injamm::detail::compare_ll_vs_unsigned(op, static_cast<long long>(lhs),
+                                                         static_cast<unsigned long long>(rhs));
         }
       }
     }

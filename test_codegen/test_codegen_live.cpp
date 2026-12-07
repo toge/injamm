@@ -61,6 +61,13 @@
 #include "case_constfold_mixed.hpp"
 #include "case_cmp_unsigned_mix.hpp"
 #include "case_cmp_optional_u64.hpp"
+#include "case_cmp_u64_literal_near.hpp"
+#include "case_cmp_u64_literal_lt.hpp"
+#include "case_cmp_str_u64_literal.hpp"
+#include "case_cmp_i64_literal_min.hpp"
+#include "case_logic_root.hpp"
+#include "case_logic_not_root.hpp"
+#include "case_pluralize_empty.hpp"
 #include "case_cmp_double_u64.hpp"
 #include "case_cmp_string_u64.hpp"
 #include "case_cmp_exponent.hpp"
@@ -537,7 +544,25 @@ int main() {
     live_expect_check("compare string vs unsigned64",
       "{{#if smax == umax}}Y{{else}}N{{/if}}", "Y", u,
       [](auto const& data) { return generated::case_cmp_string_u64(data); });
+    live_expect_check("compare uint64 literal near max",
+      "{{#if umax2 == 18446744073709551615}}Y{{else}}N{{/if}}", "N", u,
+      [](auto const& data) { return generated::case_cmp_u64_literal_near(data); });
+    live_expect_check("compare uint64 literal less",
+      "{{#if umax2 < 18446744073709551615}}Y{{else}}N{{/if}}", "Y", u,
+      [](auto const& data) { return generated::case_cmp_u64_literal_lt(data); });
+    live_expect_check("compare string vs uint64 literal",
+      "{{#if smax2 < 18446744073709551615}}Y{{else}}N{{/if}}", "Y", u,
+      [](auto const& data) { return generated::case_cmp_str_u64_literal(data); });
+    live_expect_check("compare int64 literal min",
+      "{{#if lmin == -9223372036854775808}}Y{{else}}N{{/if}}", "Y", u,
+      [](auto const& data) { return generated::case_cmp_i64_literal_min(data); });
   }
+  live_expect_check("logical if root &&", "{{#if root.active && root.qty}}Y{{else}}N{{/if}}", "Y", d,
+    [](auto const& data) { return generated::case_logic_root(data); });
+  live_expect_check("logical if !root", "{{#if !root.active}}Y{{else}}N{{/if}}", "N", d,
+    [](auto const& data) { return generated::case_logic_not_root(data); });
+  live_expect_check("pluralize empty str1", "{{qty | pluralize(\"\", \"items\")}}", "items", d,
+    [](auto const& data) { return generated::case_pluralize_empty(data); });
   live_expect_check("compare exponent literal", "{{#if ratio == 1.5e0}}Y{{else}}N{{/if}}", "Y", d, d,
     [](auto const& data) { return generated::case_cmp_exponent(data); });
   {

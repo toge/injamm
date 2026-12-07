@@ -46,6 +46,8 @@ struct ct_var_ref {
   bool compare_rhs_is_var = false;
   /** @brief 文字列リテラル RHS にエスケープを含むか（to_bytecode で unescape_string_literal を適用） */
   bool has_compare_rhs_str_escapes = false;
+  /** @brief 64bit 整数リテラル RHS の種別（0=なし, 1=int64, 2=uint64。to_bytecode で型付き種別へ変換） */
+  std::uint8_t compare_rhs_int_kind = 0;
   /** @brief セクションフィルタパイプライン */
   bc_var_ref::section_op section_ops[bc_var_ref::max_section_ops]{};
   std::uint8_t section_op_count = 0;
@@ -198,11 +200,17 @@ bytecode to_bytecode(ct_bytecode<N> const& ct) {
     }
     if (ct.var_refs[i].has_compare_rhs_str) {
       ref.compare_rhs_text.assign(ct.var_refs[i].compare_rhs_str.data, ct.var_refs[i].compare_rhs_str.size);
-      if (ct.var_refs[i].has_compare_rhs_str_escapes && ct.var_refs[i].compare_rhs_is_var == false) {
+      if (ct.var_refs[i].compare_rhs_int_kind == 1) {
+        ref.compare_rhs_kind = compare_operand_kind::int64_literal;
+      } else if (ct.var_refs[i].compare_rhs_int_kind == 2) {
+        ref.compare_rhs_kind = compare_operand_kind::uint64_literal;
+      } else if (ct.var_refs[i].has_compare_rhs_str_escapes && ct.var_refs[i].compare_rhs_is_var == false) {
         /** VM compile（parse_string_literal）と同一の固定長エスケープ展開 */
         ref.compare_rhs_text = unescape_string_literal(ref.compare_rhs_text);
       }
-      if (ct.var_refs[i].compare_rhs_is_var) {
+      if (ct.var_refs[i].compare_rhs_int_kind != 0) {
+        /** 64bit 整数リテラル: 文字列/変数分類は行わない */
+      } else if (ct.var_refs[i].compare_rhs_is_var) {
         ref.compare_rhs_has_dot = (ref.compare_rhs_text.find('.') != std::string::npos);
         auto const sp = classify_special_var(ref.compare_rhs_text);
         bool const meta_known = (sp != special_var_kind::none &&
@@ -431,6 +439,27 @@ constexpr ct_parsed_template<N> resolve_field_indices(ct_parsed_template<N> tmpl
               tmpl.int_filters[i][0] = int_filter_entry{int_filter::eq, *int_val};
               tmpl.int_filter_count[i] = 1;
               tmpl.compare_rhs_has_value[i] = 1;
+              idx = lhs_idx;
+              break;
+            }
+          }
+
+          /** 64bit 整数リテラル（int 範囲外）。double へ丸めずテキストで保持する */
+          if (!resolved && (cmp.op == bc_opcode::emit_if_gt || cmp.op == bc_opcode::emit_if_gte ||
+                            cmp.op == bc_opcode::emit_if_lt || cmp.op == bc_opcode::emit_if_lte ||
+                            cmp.op == bc_opcode::emit_if_eq || cmp.op == bc_opcode::emit_if_ne)) {
+            std::uint8_t int_kind = 0;
+            if (long long i64 = 0; parse_int_strict(rhs, i64)) {
+              int_kind = 1;
+            } else if (unsigned long long u64 = 0; parse_u64_strict(rhs, u64)) {
+              int_kind = 2;
+            }
+            if (int_kind != 0) {
+              tmpl.texts[i] = lhs;
+              tmpl.flags[i] = static_cast<std::uint8_t>(cmp.op);
+              tmpl.compare_rhs_strs[i] = rhs;
+              tmpl.compare_rhs_has_value[i] = 1;
+              tmpl.compare_rhs_int_kinds[i] = int_kind;
               idx = lhs_idx;
               break;
             }
@@ -971,8 +1000,53 @@ consteval void compile_chunk_range(ct_bytecode_builder<N>& b,
     case ct_chunk_kind::if_else: {
       auto sv = chunks.texts[i];
 
+      /** 論理式（&& / ||）は VM compile_if と同じ emit_if_and/or へ脱糖する。
+       *  オペランドも root. / .size の正規化を通す（旧実装は式全体を 1 キーとして
+       *  解決しようとし、root.flag && root.n が常に偽になっていた）。 */
+      auto add_logic_ref = [&](std::string_view raw) -> std::uint32_t {
+        raw = trim_sv(raw);
+        bool const explicit_root = raw.starts_with("root.") && raw.size() > 5;
+        auto key = explicit_root ? raw.substr(5) : raw;
+        bool is_size = false;
+        auto const sp = classify_special_var(key);
+        if ((sp == special_var_kind::none || sp == special_var_kind::loop_unknown ||
+             sp == special_var_kind::lp_unknown) &&
+            key.size() > 5 && key.ends_with(".size")) {
+          key = key.substr(0, key.size() - 5);
+          is_size = true;
+        }
+        auto vridx = b.add_var_ref({key.data(), key.size()}, UINT32_MAX,
+                                   explicit_root ? root_fb_proven : root_fb_unproven,
+                                   explicit_root);
+        if (is_size) b.bc.var_refs[vridx].is_size_ref = true;
+        return vridx;
+      };
+      auto const expr_trimmed = trim_sv(sv);
+      bool has_logic = false;
+      bc_opcode logic_op = bc_opcode::emit_if_and;
+      std::uint32_t logic_lhs = 0, logic_rhs = 0;
+      if (auto p = expr_trimmed.find("||"); p != std::string_view::npos) {
+        auto l = trim_sv(expr_trimmed.substr(0, p));
+        auto r = trim_sv(expr_trimmed.substr(p + 2));
+        if (!l.empty() && !r.empty()) {
+          logic_lhs = add_logic_ref(l);
+          logic_rhs = add_logic_ref(r);
+          logic_op  = bc_opcode::emit_if_or;
+          has_logic = true;
+        }
+      } else if (auto p = expr_trimmed.find("&&"); p != std::string_view::npos) {
+        auto l = trim_sv(expr_trimmed.substr(0, p));
+        auto r = trim_sv(expr_trimmed.substr(p + 2));
+        if (!l.empty() && !r.empty()) {
+          logic_lhs = add_logic_ref(l);
+          logic_rhs = add_logic_ref(r);
+          logic_op  = bc_opcode::emit_if_and;
+          has_logic = true;
+        }
+      }
+
       /** 定数条件の最適化: リテラル整数はコンパイル時に真偽判定し、到達不可能な分岐のバイトコード生成を省略 */
-      if (chunks.flags[i] == 0 && chunks.filter_count[i] == 0 &&
+      if (!has_logic && chunks.flags[i] == 0 && chunks.filter_count[i] == 0 &&
           chunks.int_filter_count[i] == 0 && chunks.float_filter_count[i] == 0) {
         auto check_expr = sv;
         bool negate = false;
@@ -1013,7 +1087,9 @@ consteval void compile_chunk_range(ct_bytecode_builder<N>& b,
         }
         b.bc.var_refs[vridx].is_explicit_root = lhs_root;
       };
-      if (effective_flags != 0 && chunks.int_filter_count[i] > 0) {
+      if (has_logic) {
+        b.emit(logic_op, 0, logic_lhs, logic_rhs);
+      } else if (effective_flags != 0 && chunks.int_filter_count[i] > 0) {
         /** 比較演算子が解決済み（enum 文字列→int 変換済み / 整数リテラル）: emit_if_cmp を発行 */
         auto cmp_op = static_cast<bc_opcode>(effective_flags);
         auto vridx  = b.add_var_ref_cmp({lhs_key.data(), lhs_key.size()}, field_idx,
@@ -1043,6 +1119,7 @@ consteval void compile_chunk_range(ct_bytecode_builder<N>& b,
           auto const raw_rhs = chunks.compare_rhs_strs[i];
           b.bc.var_refs[vridx].compare_rhs_root = raw_rhs.starts_with("root.") && raw_rhs.size() > 5;
         }
+        b.bc.var_refs[vridx].compare_rhs_int_kind = chunks.compare_rhs_int_kinds[i];
         mark_lhs_size(vridx);
         b.emit(cmp_op, 0, vridx);
       } else if (negated) {

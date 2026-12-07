@@ -168,8 +168,11 @@ struct CaseUnsignedData {
   unsigned long long big  = (1ull << 63);
   unsigned int       small = 3;
   std::optional<unsigned long long> opt_umax = ~0ull;
+  unsigned long long umax2 = ~0ull - 1;
+  long long          lmin  = -9223372036854775807LL - 1;
   double             dmax = 18446744073709551616.0;  // 2^64
   std::string        smax = "18446744073709551615";
+  std::string        smax2 = "18446744073709551614";
 };
 
 /** @brief size() を持たないコンテナ（forward_list）のセクション検証用データ */

@@ -926,6 +926,16 @@ class code_generator {
       case injamm::detail::compare_operand_kind::int_literal: {
         return std::to_string(ref.int_filters[0].arg);
       }
+      case injamm::detail::compare_operand_kind::int64_literal: {
+        /** LLONG_MIN は -9223372036854775808LL が符号なしリテラルになるため分割して埋め込む */
+        if (ref.compare_rhs_text == "-9223372036854775808") {
+          return "std::int64_t{-9223372036854775807LL - 1}";
+        }
+        return "std::int64_t{" + ref.compare_rhs_text + "LL}";
+      }
+      case injamm::detail::compare_operand_kind::uint64_literal: {
+        return "std::uint64_t{" + ref.compare_rhs_text + "ull}";
+      }
       case injamm::detail::compare_operand_kind::float_literal: {
         /** 値をビット列で正確に埋め込む（十進リテラル化の丸め問題を回避） */
         char buf[32];
@@ -1072,6 +1082,12 @@ class code_generator {
       }
       case injamm::detail::compare_operand_kind::parent_loop_special: {
         return "compare_operand_kind::parent_loop_special";
+      }
+      case injamm::detail::compare_operand_kind::int64_literal: {
+        return "compare_operand_kind::int64_literal";
+      }
+      case injamm::detail::compare_operand_kind::uint64_literal: {
+        return "compare_operand_kind::uint64_literal";
       }
       case injamm::detail::compare_operand_kind::none: {
         return "compare_operand_kind::none";
@@ -3289,7 +3305,7 @@ bc::bytecode to_bc_bytecode(injamm::detail::bytecode const& src) {
     bc::partial_entry e;
     e.name  = pe.name;
     e.local = pe.local;
-    e.bc = std::make_unique<bc::bytecode>(to_bc_bytecode(*pe.bc));
+    if (pe.bc) e.bc = std::make_unique<bc::bytecode>(to_bc_bytecode(*pe.bc));
     out.partial_entries.push_back(std::move(e));
   }
   return out;

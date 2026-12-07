@@ -1198,17 +1198,26 @@ TEST_CASE("ct_compare_huge_numeric_string", "[injamm][ct][compare]") {
 
 struct CtWideData {
   unsigned long long                umax     = ~0ull;
+  unsigned long long                umax2    = ~0ull - 1;
   std::optional<unsigned long long> opt_umax = ~0ull;
   double                            dmax     = 18446744073709551616.0;
   std::string                       smax     = "18446744073709551615";
+  std::string                       smax2    = "18446744073709551614";
+  long long                         lmin     = -9223372036854775807LL - 1;
   double                            ratio    = 15.0;
+  bool                              flag     = false;
+  int                               qty      = 3;
+  std::vector<int>                  items{1, 2};
 };
 
 template <>
 struct glz::meta<CtWideData> {
-  static constexpr auto value = glz::object("umax", &CtWideData::umax, "opt_umax", &CtWideData::opt_umax,
-                                            "dmax", &CtWideData::dmax, "smax", &CtWideData::smax,
-                                            "ratio", &CtWideData::ratio);
+  static constexpr auto value = glz::object("umax", &CtWideData::umax, "umax2", &CtWideData::umax2,
+                                            "opt_umax", &CtWideData::opt_umax, "dmax", &CtWideData::dmax,
+                                            "smax", &CtWideData::smax, "smax2", &CtWideData::smax2,
+                                            "lmin", &CtWideData::lmin, "ratio", &CtWideData::ratio,
+                                            "flag", &CtWideData::flag, "qty", &CtWideData::qty,
+                                            "items", &CtWideData::items);
 };
 
 TEST_CASE("ct_compare_exponent_optional_unsigned64", "[injamm][ct][compare][v7]") {
@@ -1228,6 +1237,44 @@ TEST_CASE("ct_compare_exponent_optional_unsigned64", "[injamm][ct][compare][v7]"
   auto r4 = injamm::render<"{{#if smax == umax}}Y{{else}}N{{/if}}">(d);
   REQUIRE(r4.has_value());
   CHECK(*r4 == "Y");
+
+  /** UINT64_MAX 近傍の整数リテラルを double に丸めない */
+  auto r5 = injamm::render<"{{#if umax2 == 18446744073709551615}}Y{{else}}N{{/if}}">(d);
+  REQUIRE(r5.has_value());
+  CHECK(*r5 == "N");
+  auto r6 = injamm::render<"{{#if umax2 < 18446744073709551615}}Y{{else}}N{{/if}}">(d);
+  REQUIRE(r6.has_value());
+  CHECK(*r6 == "Y");
+  auto r7 = injamm::render<"{{#if smax2 < 18446744073709551615}}Y{{else}}N{{/if}}">(d);
+  REQUIRE(r7.has_value());
+  CHECK(*r7 == "Y");
+  auto r8 = injamm::render<"{{#if lmin == -9223372036854775808}}Y{{else}}N{{/if}}">(d);
+  REQUIRE(r8.has_value());
+  CHECK(*r8 == "Y");
+
+  /** 論理 if も root. と .size を通常参照と同じ規則で解決する */
+  auto r9 = injamm::render<"{{#if root.flag && root.qty}}Y{{else}}N{{/if}}">(d);
+  REQUIRE(r9.has_value());
+  CHECK(*r9 == "N");
+  auto r10 = injamm::render<"{{#if root.items.size && root.qty}}Y{{else}}N{{/if}}">(d);
+  REQUIRE(r10.has_value());
+  CHECK(*r10 == "Y");
+  auto r11 = injamm::render<"{{#if !root.flag}}Y{{else}}N{{/if}}">(d);
+  REQUIRE(r11.has_value());
+  CHECK(*r11 == "Y");
+
+  d.flag = true;
+  auto r12 = injamm::render<"{{#if root.flag && root.qty}}Y{{else}}N{{/if}}">(d);
+  REQUIRE(r12.has_value());
+  CHECK(*r12 == "Y");
+  auto r13 = injamm::render<"{{#if !root.flag}}Y{{else}}N{{/if}}">(d);
+  REQUIRE(r13.has_value());
+  CHECK(*r13 == "N");
+
+  /** 空 str1 の pluralize も str2 を失わない */
+  auto r14 = injamm::render<"{{qty | pluralize(\"\", \"items\")}}">(d);
+  REQUIRE(r14.has_value());
+  CHECK(*r14 == "items");
 }
 
 TEST_CASE("ct_constfold_no_filter", "[injamm][ct][constfold]") {

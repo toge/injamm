@@ -295,6 +295,7 @@ std::string make_bad_partial_fixture() {
   put_u64(data, 1);    // partial count
   put_string(data, "p");
   data.push_back(0);   // local
+  data.push_back(1);   // has_bc（実体あり）
   // partial 本体（write_bytecode 形式 = header なし）
   data.push_back(0);   // is_simple
   put_u64(data, 0);    // literal_total_size

@@ -33,6 +33,7 @@
 #include <vector>
 
 #include "bytecode.hpp"
+#include "compare_ops.hpp"
 #include "glz_dispatch.hpp"
 
 namespace injamm {
@@ -183,12 +184,9 @@ void write_partial_entry(std::ostream& os, partial_entry const& pe);
 inline void write_partial_entry(std::ostream& os, partial_entry const& pe) {
   write_string(os, pe.name);
   write_u8(os, pe.local ? 1 : 0);
-  if (pe.bc) {
-    write_bytecode(os, *pe.bc);
-  } else {
-    bytecode empty;
-    write_bytecode(os, empty);
-  }
+  /** 未コンパイル（自己参照プレースホルダ）と空本体を区別する */
+  write_u8(os, pe.bc ? 1 : 0);
+  if (pe.bc) write_bytecode(os, *pe.bc);
 }
 
 /** @brief bytecode 全体を書き込み（シンプルフラグ・命令列・リテラル・変数参照・partial） */
@@ -263,7 +261,7 @@ inline bool is_valid_float_filter(float_filter f) noexcept {
 inline bool is_valid_compare_operand_kind(compare_operand_kind k) noexcept {
   auto const value = static_cast<std::underlying_type_t<compare_operand_kind>>(k);
   auto const min = static_cast<std::underlying_type_t<compare_operand_kind>>(compare_operand_kind::none);
-  auto const max = static_cast<std::underlying_type_t<compare_operand_kind>>(compare_operand_kind::parent_loop_special);
+  auto const max = static_cast<std::underlying_type_t<compare_operand_kind>>(compare_operand_kind::uint64_literal);
   return value >= min && value <= max;
 }
 
@@ -423,7 +421,9 @@ void write_partial_entry(std::vector<std::uint8_t>& buf, partial_entry const& pe
 inline void write_partial_entry(std::vector<std::uint8_t>& buf, partial_entry const& pe) {
   write_string(buf, pe.name);
   write_u8(buf, pe.local ? 1 : 0);
-  if (pe.bc) { write_bytecode(buf, *pe.bc); } else { bytecode empty; write_bytecode(buf, empty); }
+  /** 未コンパイル（自己参照プレースホルダ）と空本体を区別する */
+  write_u8(buf, pe.bc ? 1 : 0);
+  if (pe.bc) write_bytecode(buf, *pe.bc);
 }
 
 inline void write_bytecode(std::vector<std::uint8_t>& buf, bytecode const& bc) {
@@ -717,6 +717,16 @@ inline bool is_valid_compare_ref(bc_var_ref const& ref) noexcept {
     case compare_operand_kind::int_literal:
       return ref.compare_rhs_text.empty() && !ref.compare_rhs_has_dot &&
              ref.int_filters.size() == 1 && ref.int_filters[0].filter == static_cast<int_filter>(eq_kind);
+    case compare_operand_kind::int64_literal: {
+      long long v = 0;
+      return !ref.compare_rhs_text.empty() && !ref.compare_rhs_has_dot &&
+             ref.int_filters.empty() && parse_int_strict(ref.compare_rhs_text, v);
+    }
+    case compare_operand_kind::uint64_literal: {
+      unsigned long long v = 0;
+      return !ref.compare_rhs_text.empty() && !ref.compare_rhs_has_dot &&
+             ref.int_filters.empty() && parse_u64_strict(ref.compare_rhs_text, v);
+    }
     case compare_operand_kind::string_literal:
       return ref.int_filters.empty() && !ref.compare_rhs_has_dot;
     case compare_operand_kind::float_literal:
@@ -737,7 +747,7 @@ inline bool is_valid_compare_ref(bc_var_ref const& ref) noexcept {
  *           block 対応（emit_else/emit_endif/emit_end のネストと二重 else）・
  *           比較 var_ref の payload 整合・root_fallback の値域を検証する。
  *  @return エラー時は syntax_error、正常時は none */
-inline error_code validate_bc_one(bytecode const& b, bool allow_empty = false) {
+inline error_code validate_bc_one(bytecode const& b) {
     auto const n_lit = b.literals.size();
     auto const n_var = b.var_refs.size();
     auto const n_ins = b.instructions.size();
@@ -837,15 +847,19 @@ inline error_code validate_bc_one(bytecode const& b, bool allow_empty = false) {
         }
         case bc_opcode::emit_end: {
           if (blocks.empty() || blocks.back().kind != block_kind::section_like) return error_code::syntax_error;
-          if (inst.operand != 0 && inst.operand >= n_ins) return error_code::syntax_error;
-          /** 構造整合: section の本体終端（operand）は emit_end の次、
-           *  else の endif 跳び（operand）も emit_end の次でなければならない */
           auto const& top = blocks.back();
           auto const& opener = b.instructions[top.opener];
+          /** closer 自体の operand は 0（VM 生成）または opener の命令インデックス（NTTP 生成）のみ */
+          if (inst.operand != 0 && inst.operand != top.opener) return error_code::syntax_error;
+          /** 構造整合: section の本体終端（operand）は emit_end の次、
+           *  else の endif 跳び（operand）も emit_end の次でなければならない */
           if (opener.operand != i + 1) return error_code::syntax_error;
           if (top.else_index != 0) {
             if (b.instructions[top.else_index].operand != i + 1) return error_code::syntax_error;
             if (opener.operand3 != top.else_index + 1) return error_code::syntax_error;
+          } else {
+            /** else を持たない section に else ジャンプ先が残っていると VM だけ else 側へ飛ぶ */
+            if (opener.operand3 != 0) return error_code::syntax_error;
           }
           blocks.pop_back();
           --nesting;
@@ -853,7 +867,8 @@ inline error_code validate_bc_one(bytecode const& b, bool allow_empty = false) {
         }
         case bc_opcode::emit_endif: {
           if (blocks.empty() || blocks.back().kind != block_kind::condition) return error_code::syntax_error;
-          if (inst.operand != 0 && inst.operand >= n_ins) return error_code::syntax_error;
+          /** endif は jump payload を持たない */
+          if (inst.operand != 0) return error_code::syntax_error;
           /** 構造整合: 条件の false ジャンプ先（emit_if.operand）は
            *  else 本体の先頭（else あり）または emit_endif の次（else なし）。
            *  emit_else.operand は emit_endif の次。 */
@@ -863,6 +878,11 @@ inline error_code validate_bc_one(bytecode const& b, bool allow_empty = false) {
             if (b.instructions[top.else_index].operand != i + 1) return error_code::syntax_error;
           } else {
             if (opener.operand != i + 1) return error_code::syntax_error;
+            /** and/or 以外の条件は operand3 を使わない（else ジャンプ先の残存を拒否） */
+            if (opener.op != bc_opcode::emit_if_or && opener.op != bc_opcode::emit_if_and &&
+                opener.operand3 != 0) {
+              return error_code::syntax_error;
+            }
           }
           blocks.pop_back();
           --nesting;
@@ -975,6 +995,10 @@ inline error_code validate_bc_one(bytecode const& b, bool allow_empty = false) {
                   }
                 } else if (finst.operand3 == UINT32_MAX) {
                   if (!fe.str_arg1.empty()) return error_code::syntax_error;
+                  /** replace/pluralize は空 str1 でも str1+str2 の 2 literal を必須にする */
+                  if (kind == string_filter::replace || kind == string_filter::pluralize) {
+                    return error_code::syntax_error;
+                  }
                 } else {
                   if (finst.operand3 >= n_lit) return error_code::syntax_error;
                   if (std::string_view{b.literals[finst.operand3]} != fe.str_arg1) return error_code::syntax_error;
@@ -1032,10 +1056,9 @@ inline error_code validate_bc_one(bytecode const& b, bool allow_empty = false) {
       if (inst.op == bc_opcode::halt) ++halt_count;
     }
     /** 非空 graph かつ halt はちょうど 1 つで最終命令。
-     *  ただし partial の自己参照プレースホルダ（未コンパイル = 空 bc）は許容する。 */
-    if (n_ins == 0) {
-      if (!allow_empty || halt_count != 0) return error_code::syntax_error;
-    } else if (halt_count != 1 || b.instructions[n_ins - 1].op != bc_opcode::halt) {
+     *  未コンパイル partial は partial_entry の has_bc フラグで表現するため、
+     *  実体のある bytecode が空になることはない。 */
+    if (n_ins == 0 || halt_count != 1 || b.instructions[n_ins - 1].op != bc_opcode::halt) {
       return error_code::syntax_error;
     }
 
@@ -1084,12 +1107,12 @@ inline error_code validate_bc_one(bytecode const& b, bool allow_empty = false) {
 }
 
 /** @brief validate_bc_one を本体と各 partial に再帰適用する */
-inline error_code validate_bytecode_graph(bytecode const& bc, bool is_partial = false) {
-  auto ec = validate_bc_one(bc, is_partial);
+inline error_code validate_bytecode_graph(bytecode const& bc) {
+  auto ec = validate_bc_one(bc);
   if (ec != error_code::none) return ec;
   for (auto const& pe : bc.partial_entries) {
     if (pe.bc) {
-      ec = validate_bytecode_graph(*pe.bc, true);
+      ec = validate_bytecode_graph(*pe.bc);
       if (ec != error_code::none) return ec;
     }
   }
@@ -1285,8 +1308,13 @@ bytecode read_bytecode_body(span_cursor& cur, int depth) {
     if (!cur.ok) break;
     auto local = read_u8(cur) != 0;
     if (!cur.ok) break;
-    auto partial_bc = std::make_shared<bytecode>(read_bytecode_body<T>(cur, depth + 1));
+    auto has_bc = read_u8(cur) != 0;
     if (!cur.ok) break;
+    std::shared_ptr<bytecode> partial_bc;
+    if (has_bc) {
+      partial_bc = std::make_shared<bytecode>(read_bytecode_body<T>(cur, depth + 1));
+      if (!cur.ok) break;
+    }
     bc.partial_entries.push_back(partial_entry{std::move(name), std::move(partial_bc), local});
   }
   if (!cur.ok) return bc;
@@ -1315,8 +1343,8 @@ bytecode read_bytecode_body(span_cursor& cur, int depth) {
     }
   }
 
-  // 命令グラフ検証（3 reader 共通）。depth > 0 は partial 本体（空の自己参照プレースホルダ許容）
-  auto graph_ec = validate_bytecode_graph(bc, depth > 0);
+  // 命令グラフ検証（3 reader 共通）
+  auto graph_ec = validate_bytecode_graph(bc);
   if (graph_ec != error_code::none) { cur.ok = false; cur.ec = graph_ec; return bc; }
 
   // 末尾に未消費バイトがある形式は拒否する（partial 内部は後続データが続くためトップレベルのみ）

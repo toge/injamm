@@ -1966,6 +1966,26 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
         rhs_num_ok = true;
         rhs_active = true;
         break;
+      case compare_operand_kind::int64_literal: {
+        long long v = 0;
+        if (parse_int_strict(ref.compare_rhs_text, v)) {
+          rhs_num    = v;
+          rhs_num_ok = true;
+          rhs_active = true;
+        }
+        break;
+      }
+      case compare_operand_kind::uint64_literal: {
+        unsigned long long v = 0;
+        if (parse_u64_strict(ref.compare_rhs_text, v)) {
+          rhs_num    = static_cast<long long>(v);
+          rhs_u64    = v;
+          rhs_is_u64 = true;
+          rhs_num_ok = true;
+          rhs_active = true;
+        }
+        break;
+      }
       case compare_operand_kind::float_literal:
         rhs_dbl     = ref.compare_rhs_float;
         rhs_is_float = true;
@@ -2133,7 +2153,9 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
       } else if constexpr (std::is_enum_v<FT>) {
         /** enum LHS: underlying 整数に変換して算術比較と同じロジックで評価 */
         if (rhs_num_ok) {
-          cond = compare_values<long long>(instr.op, static_cast<long long>(static_cast<std::underlying_type_t<FT>>(field)), rhs_num);
+          auto const ev = static_cast<long long>(static_cast<std::underlying_type_t<FT>>(field));
+          cond = rhs_is_u64 ? compare_ll_vs_unsigned(instr.op, ev, rhs_u64)
+                            : compare_values<long long>(instr.op, ev, rhs_num);
         } else if (rhs_str_ok) {
           /** 文字列 RHS は列挙子名として解決する（{{#if color == color_name}}） */
           if (auto ev = enum_name_to_int<FT>(rhs_str)) {
@@ -2153,7 +2175,12 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
           }
         } else if (rhs_num_ok) {
           /** RHS が数値: LHS 文字列が数値として解釈できるなら数値比較（整数・浮動小数を分離）。
-           *  unsigned 64bit RHS は符号/桁落ちしないよう専用経路で比較する（AOT と同一） */
+           *  unsigned 64bit RHS は符号/桁落ちしないよう専用経路で比較する（AOT と同一）。
+           *  int/int64/uint64 リテラル RHS に対して LHS が整数として解釈できない場合は
+           *  AOT と同じく浮動小数へフォールバックせず「等しくない」とする。 */
+          bool const rhs_integer_literal = (ref.compare_rhs_kind == compare_operand_kind::int_literal ||
+                                            ref.compare_rhs_kind == compare_operand_kind::int64_literal ||
+                                            ref.compare_rhs_kind == compare_operand_kind::uint64_literal);
           long long lv{};
           unsigned long long uv{};
           if (parse_int_strict(sv, lv)) {
@@ -2166,7 +2193,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
             }
           } else if (rhs_is_u64 && parse_u64_strict(sv, uv)) {
             cond = compare_values<unsigned long long>(instr.op, uv, rhs_u64);
-          } else if (double dv{}; parse_float_strict(sv, dv)) {
+          } else if (double dv{}; !rhs_integer_literal && parse_float_strict(sv, dv)) {
             cond = compare_values<double>(instr.op, dv, rhs_is_float ? rhs_dbl
                                                : rhs_is_u64 ? static_cast<double>(rhs_u64)
                                                             : static_cast<double>(rhs_num));

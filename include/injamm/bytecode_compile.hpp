@@ -629,14 +629,14 @@ class bc_compiler {
     auto emit_string_one = [this, &emit](string_filter_entry const& f) {
       auto const no_str = UINT32_MAX;
       std::uint32_t lit_idx = no_str;
-      if (!f.str_arg1.empty()) {
+      if (f.filter == string_filter::replace || f.filter == string_filter::pluralize) {
+        /** replace/pluralize は str1 が空でも str1+str2 の 2 literal を必ず確保する。
+         *  空 str1 を UINT32_MAX にすると実行時が空 str2 を失い、AOT と分岐する。 */
         auto i1 = bc_.add_literal(f.str_arg1);
-        if (f.filter == string_filter::replace || f.filter == string_filter::pluralize) {
-          /** str2 は常に str1 の直後（i1 + 1）に置く。空でも literal を確保しないと
-           *  実行時が別フィルタの literal を str2 として読んでしまう（AOT と分岐） */
-          (void)bc_.add_literal(f.str_arg2);
-        }
+        (void)bc_.add_literal(f.str_arg2);
         lit_idx = i1;
+      } else if (!f.str_arg1.empty()) {
+        lit_idx = bc_.add_literal(f.str_arg1);
       }
       switch (f.filter) {
         case string_filter::upper:      emit(bc_opcode::filter_string, static_cast<std::uint32_t>(f.arg1), static_cast<std::uint32_t>(string_filter::upper), no_str); break;
@@ -1081,10 +1081,9 @@ class bc_compiler {
       }
     };
 
+    /** 論理 if のオペランドも通常参照と同じ解決規則（root. / .size / 束縛）を通す */
     auto add_if_var_ref = [this](std::string_view key) {
-      auto idx = bc_.add_var_ref(key);
-      resolve_ref_indices(idx, key);
-      return idx;
+      return add_resolved_var_ref(key);
     };
 
     auto expr_trimmed = trim_sv(expr_full);
@@ -1191,6 +1190,14 @@ class bc_compiler {
           if (lit_val) {
             cmp_ref.compare_rhs_kind = compare_operand_kind::int_literal;
             cmp_ref.int_filters.push_back({int_filter::eq, *lit_val});
+          } else if (long long i64 = 0; parse_int_strict(rhs, i64)) {
+            /** int 範囲外の符号付き整数リテラルは double へ丸めず 64bit のまま保持 */
+            cmp_ref.compare_rhs_kind = compare_operand_kind::int64_literal;
+            cmp_ref.compare_rhs_text.assign(rhs.data(), rhs.size());
+          } else if (unsigned long long u64 = 0; parse_u64_strict(rhs, u64)) {
+            /** LLONG_MAX 超の正値は unsigned 64bit のまま保持（UINT64_MAX 近傍の比較） */
+            cmp_ref.compare_rhs_kind = compare_operand_kind::uint64_literal;
+            cmp_ref.compare_rhs_text.assign(rhs.data(), rhs.size());
           } else if (double flt_val = 0.0; parse_float_strict(rhs, flt_val)) {
             /** 浮動小数リテラル（{{#if price == 19.99}}） */
             cmp_ref.compare_rhs_kind = compare_operand_kind::float_literal;
