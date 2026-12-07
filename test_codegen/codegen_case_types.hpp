@@ -173,6 +173,9 @@ struct CaseUnsignedData {
   double             dmax = 18446744073709551616.0;  // 2^64
   std::string        smax = "18446744073709551615";
   std::string        smax2 = "18446744073709551614";
+  double             rounded_u64 = 12724082419301259838.0;
+  std::string        near_u64 = "12724082419301259838";
+  CaseLevel          level_n = none;
 };
 
 /** @brief size() を持たないコンテナ（forward_list）のセクション検証用データ */

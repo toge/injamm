@@ -1922,6 +1922,11 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
         if (parse_int_strict(rhs_str, parsed)) {
           rhs_num = parsed;
           rhs_num_ok = true;
+        } else if (unsigned long long parsed_u = 0; parse_u64_strict(rhs_str, parsed_u)) {
+          rhs_num    = static_cast<long long>(parsed_u);
+          rhs_u64    = parsed_u;
+          rhs_is_u64 = true;
+          rhs_num_ok = true;
         } else if (double parsed_f = 0.0; parse_float_strict(rhs_str, parsed_f)) {
           rhs_dbl = parsed_f;
           rhs_is_float = true;
@@ -1949,6 +1954,11 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
             long long parsed = 0;
             if (parse_int_strict(rhs_str, parsed)) {
               rhs_num = parsed;
+              rhs_num_ok = true;
+            } else if (unsigned long long parsed_u = 0; parse_u64_strict(rhs_str, parsed_u)) {
+              rhs_num    = static_cast<long long>(parsed_u);
+              rhs_u64    = parsed_u;
+              rhs_is_u64 = true;
               rhs_num_ok = true;
             } else if (double parsed_f = 0.0; parse_float_strict(rhs_str, parsed_f)) {
               rhs_dbl = parsed_f;
@@ -2052,6 +2062,11 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
                 if (parse_int_strict(scratch, lv)) {
                   rhs_num    = lv;
                   rhs_num_ok = true;
+                } else if (unsigned long long uv{}; parse_u64_strict(scratch, uv)) {
+                  rhs_num    = static_cast<long long>(uv);
+                  rhs_u64    = uv;
+                  rhs_is_u64 = true;
+                  rhs_num_ok = true;
                 } else if (parse_float_strict(scratch, dv)) {
                   rhs_dbl     = dv;
                   rhs_is_float = true;
@@ -2152,10 +2167,21 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
         /** 未解決 RHS（inactive な loop メタ等）は値 0 と比較せず cond は false のまま */
       } else if constexpr (std::is_enum_v<FT>) {
         /** enum LHS: underlying 整数に変換して算術比較と同じロジックで評価 */
-        if (rhs_num_ok) {
-          auto const ev = static_cast<long long>(static_cast<std::underlying_type_t<FT>>(field));
-          cond = rhs_is_u64 ? compare_ll_vs_unsigned(instr.op, ev, rhs_u64)
-                            : compare_values<long long>(instr.op, ev, rhs_num);
+        if (rhs_is_float) {
+          cond = compare_values<double>(
+              instr.op, static_cast<double>(static_cast<std::underlying_type_t<FT>>(field)), rhs_dbl);
+        } else if (rhs_num_ok) {
+          using underlying_type = std::underlying_type_t<FT>;
+          auto const ev = static_cast<underlying_type>(field);
+          if constexpr (std::is_unsigned_v<underlying_type>) {
+            auto const uev = static_cast<unsigned long long>(ev);
+            cond = rhs_is_u64 ? compare_values<unsigned long long>(instr.op, uev, rhs_u64)
+                              : compare_unsigned_vs_ll(instr.op, uev, rhs_num);
+          } else {
+            auto const sev = static_cast<long long>(ev);
+            cond = rhs_is_u64 ? compare_ll_vs_unsigned(instr.op, sev, rhs_u64)
+                              : compare_values<long long>(instr.op, sev, rhs_num);
+          }
         } else if (rhs_str_ok) {
           /** 文字列 RHS は列挙子名として解決する（{{#if color == color_name}}） */
           if (auto ev = enum_name_to_int<FT>(rhs_str)) {
@@ -2191,8 +2217,14 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
             } else {
               cond = compare_values<long long>(instr.op, lv, rhs_num);
             }
-          } else if (rhs_is_u64 && parse_u64_strict(sv, uv)) {
-            cond = compare_values<unsigned long long>(instr.op, uv, rhs_u64);
+          } else if (parse_u64_strict(sv, uv)) {
+            if (rhs_is_float) {
+              cond = compare_values<double>(instr.op, static_cast<double>(uv), rhs_dbl);
+            } else if (rhs_is_u64) {
+              cond = compare_values<unsigned long long>(instr.op, uv, rhs_u64);
+            } else {
+              cond = compare_unsigned_vs_ll(instr.op, uv, rhs_num);
+            }
           } else if (double dv{}; !rhs_integer_literal && parse_float_strict(sv, dv)) {
             cond = compare_values<double>(instr.op, dv, rhs_is_float ? rhs_dbl
                                                : rhs_is_u64 ? static_cast<double>(rhs_u64)
@@ -2204,8 +2236,11 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
           /** RHS が浮動小数リテラル（{{#if s != 1.5}}）: LHS を数値として解釈して比較
            *  （AOT compareString の float_literal 経路と同一規則） */
           long long lv{};
+          unsigned long long uv{};
           if (parse_int_strict(sv, lv)) {
             cond = compare_values<double>(instr.op, static_cast<double>(lv), rhs_dbl);
+          } else if (parse_u64_strict(sv, uv)) {
+            cond = compare_values<double>(instr.op, static_cast<double>(uv), rhs_dbl);
           } else if (double dv{}; parse_float_strict(sv, dv)) {
             cond = compare_values<double>(instr.op, dv, rhs_dbl);
           } else if (instr.op == bc_opcode::emit_if_ne) {
@@ -2305,8 +2340,16 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
                 } else if (rhs_str_ok && instr.op == bc_opcode::emit_if_ne) {
                   cond = true;
                 }
-              } else if (rhs_is_u64 && parse_u64_strict(scratch, bu)) {
-                cond = compare_values<unsigned long long>(instr.op, bu, rhs_u64);
+              } else if (parse_u64_strict(scratch, bu)) {
+                if (rhs_is_float) {
+                  cond = compare_values<double>(instr.op, static_cast<double>(bu), rhs_dbl);
+                } else if (rhs_is_u64) {
+                  cond = compare_values<unsigned long long>(instr.op, bu, rhs_u64);
+                } else if (rhs_num_ok) {
+                  cond = compare_unsigned_vs_ll(instr.op, bu, rhs_num);
+                } else if (rhs_str_ok && instr.op == bc_opcode::emit_if_ne) {
+                  cond = true;
+                }
               } else if (parse_float_strict(scratch, dv)) {
                 if (rhs_is_float) {
                   cond = compare_values<double>(instr.op, dv, rhs_dbl);

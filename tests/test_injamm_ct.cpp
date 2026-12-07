@@ -1196,6 +1196,8 @@ TEST_CASE("ct_compare_huge_numeric_string", "[injamm][ct][compare]") {
   REQUIRE(*r == "N");
 }
 
+enum class CtWideLevel : int { zero = 0 };
+
 struct CtWideData {
   unsigned long long                umax     = ~0ull;
   unsigned long long                umax2    = ~0ull - 1;
@@ -1205,6 +1207,9 @@ struct CtWideData {
   std::string                       smax2    = "18446744073709551614";
   long long                         lmin     = -9223372036854775807LL - 1;
   double                            ratio    = 15.0;
+  double                            rounded_u64 = 12724082419301259838.0;
+  std::string                       near_u64    = "12724082419301259838";
+  CtWideLevel                       color       = CtWideLevel::zero;
   bool                              flag     = false;
   int                               qty      = 3;
   std::vector<int>                  items{1, 2};
@@ -1216,6 +1221,8 @@ struct glz::meta<CtWideData> {
                                             "opt_umax", &CtWideData::opt_umax, "dmax", &CtWideData::dmax,
                                             "smax", &CtWideData::smax, "smax2", &CtWideData::smax2,
                                             "lmin", &CtWideData::lmin, "ratio", &CtWideData::ratio,
+                                            "rounded_u64", &CtWideData::rounded_u64, "near_u64", &CtWideData::near_u64,
+                                            "color", &CtWideData::color,
                                             "flag", &CtWideData::flag, "qty", &CtWideData::qty,
                                             "items", &CtWideData::items);
 };
@@ -1237,6 +1244,27 @@ TEST_CASE("ct_compare_exponent_optional_unsigned64", "[injamm][ct][compare][v7]"
   auto r4 = injamm::render<"{{#if smax == umax}}Y{{else}}N{{/if}}">(d);
   REQUIRE(r4.has_value());
   CHECK(*r4 == "Y");
+
+  /** 動的な u64 文字列 RHS も double へ丸めず、近傍値を区別する */
+  auto r4a = injamm::render<"{{#if umax == smax2}}Y{{else}}N{{/if}}">(d);
+  REQUIRE(r4a.has_value());
+  CHECK(*r4a == "N");
+  auto r4b = injamm::render<"{{#if umax > smax2}}Y{{else}}N{{/if}}">(d);
+  REQUIRE(r4b.has_value());
+  CHECK(*r4b == "Y");
+  auto r4c = injamm::render<"{{#if smax2 < umax}}Y{{else}}N{{/if}}">(d);
+  REQUIRE(r4c.has_value());
+  CHECK(*r4c == "Y");
+  auto r4d = injamm::render<"{{#if near_u64 == rounded_u64}}Y{{else}}N{{/if}}">(d);
+  REQUIRE(r4d.has_value());
+  CHECK(*r4d == "Y");
+  auto r4d2 =
+      injamm::render<"{{#if near_u64 == 12724082419301259838.0}}Y{{else}}N{{/if}}">(d);
+  REQUIRE(r4d2.has_value());
+  CHECK(*r4d2 == "N");
+  auto r4e = injamm::render<"{{#if color < smax2}}Y{{else}}N{{/if}}">(d);
+  REQUIRE(r4e.has_value());
+  CHECK(*r4e == "Y");
 
   /** UINT64_MAX 近傍の整数リテラルを double に丸めない */
   auto r5 = injamm::render<"{{#if umax2 == 18446744073709551615}}Y{{else}}N{{/if}}">(d);

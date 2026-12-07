@@ -5188,6 +5188,34 @@ TEST_CASE("bytecode load: invalid partial reference", "[bytecode_io][error]") {
   auto result = injamm::load_bytecode<BcRootData>(ss);
   REQUIRE_FALSE(result.has_value());
   REQUIRE(result.error().ec == injamm::error_code::syntax_error);
+
+  std::vector<std::uint8_t> bytes;
+  REQUIRE(injamm::save_bytecode(bc, bytes) == injamm::error_code::none);
+  auto span_result = injamm::load_bytecode<BcRootData>(std::span<std::uint8_t const>{bytes});
+  REQUIRE_FALSE(span_result.has_value());
+  REQUIRE(span_result.error().ec == injamm::error_code::syntax_error);
+}
+
+TEST_CASE("bytecode load: reachable null partial reference rejected", "[bytecode_io][error][v7]") {
+  injamm::detail::bytecode bc;
+  bc.instructions.push_back(injamm::detail::bc_instruction{
+      injamm::detail::bc_opcode::call_partial, 0, 0, 0});
+  bc.instructions.push_back(injamm::detail::bc_instruction{
+      injamm::detail::bc_opcode::halt, 0, 0, 0});
+  bc.partial_entries.push_back(injamm::detail::partial_entry{"p", nullptr, false});
+
+  std::stringstream ss;
+  REQUIRE(injamm::save_bytecode(bc, ss) == injamm::error_code::none);
+
+  auto result = injamm::load_bytecode<BcRootData>(ss);
+  REQUIRE_FALSE(result.has_value());
+  REQUIRE(result.error().ec == injamm::error_code::syntax_error);
+
+  std::vector<std::uint8_t> bytes;
+  REQUIRE(injamm::save_bytecode(bc, bytes) == injamm::error_code::none);
+  auto span_result = injamm::load_bytecode<BcRootData>(std::span<std::uint8_t const>{bytes});
+  REQUIRE_FALSE(span_result.has_value());
+  REQUIRE(span_result.error().ec == injamm::error_code::syntax_error);
 }
 
 TEST_CASE("bytecode load: is_simple opcode mismatch", "[bytecode_io][error]") {
@@ -7436,6 +7464,9 @@ struct CmpWideData {
   std::string                       smax2    = "18446744073709551614";
   long long                         lmin     = -9223372036854775807LL - 1;
   double                            ratio    = 15.0;
+  double                            rounded_u64 = 12724082419301259838.0;
+  std::string                       near_u64    = "12724082419301259838";
+  BindColor                         color       = BindColor::red;
   bool                              flag     = false;
   int                               qty      = 3;
   std::vector<int>                  items{1, 2};
@@ -7445,6 +7476,8 @@ template <> struct glz::meta<CmpWideData> {
                                             "opt_umax", &CmpWideData::opt_umax, "dmax", &CmpWideData::dmax,
                                             "smax", &CmpWideData::smax, "smax2", &CmpWideData::smax2,
                                             "lmin", &CmpWideData::lmin, "ratio", &CmpWideData::ratio,
+                                            "rounded_u64", &CmpWideData::rounded_u64, "near_u64", &CmpWideData::near_u64,
+                                            "color", &CmpWideData::color,
                                             "flag", &CmpWideData::flag, "qty", &CmpWideData::qty,
                                             "items", &CmpWideData::items);
 };
@@ -7466,6 +7499,14 @@ TEST_CASE("compare exponent optional and unsigned64 precision", "[injamm][compar
   check("{{#if dmax == umax}}Y{{else}}N{{/if}}", "Y");
   check("{{#if smax == umax}}Y{{else}}N{{/if}}", "Y");
   check("{{#if smax > umax}}Y{{else}}N{{/if}}", "N");
+
+  /** 動的な u64 文字列 RHS は int64 失敗後に uint64 として保持し、double に丸めない */
+  check("{{#if umax == smax2}}Y{{else}}N{{/if}}", "N");
+  check("{{#if umax > smax2}}Y{{else}}N{{/if}}", "Y");
+  check("{{#if smax2 < umax}}Y{{else}}N{{/if}}", "Y");
+  check("{{#if near_u64 == rounded_u64}}Y{{else}}N{{/if}}", "Y");
+  check("{{#if near_u64 == 12724082419301259838.0}}Y{{else}}N{{/if}}", "N");
+  check("{{#if color < smax2}}Y{{else}}N{{/if}}", "Y");
 
   /** UINT64_MAX 近傍の整数リテラルを double に丸めない */
   check("{{#if umax2 == 18446744073709551615}}Y{{else}}N{{/if}}", "N");

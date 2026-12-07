@@ -2,6 +2,8 @@
 
 ## 2026-12-07
 
+- `fix: 到達可能な null partial の読み込み拒否と動的 uint64 数値文字列比較を厳密化` — v7 ローダは `call_partial` が指す partial entry の実体を検証し、未コンパイル null placeholder は到達可能な呼び出しから参照されない場合だけ round-trip 可能にした。VM / NTTP / AOT の動的な数値文字列は `int64 → uint64 → finite float` の順で分類し、`UINT64_MAX == "18446744073709551614"` を double に丸めず非等価と判定する。stream/span/CLI、VM/AOT live、README/SYNTAX の回帰を追加。
+
 - `fix: 指摘対応 5 ラウンド目 — 制御グラフ closer/空 partial・空 str1 フィルタ・論理 if の root 正規化・64bit 整数リテラル比較` — レビュー指摘 5 件を修正。(1) **制御グラフ**: else を持たない section に非ゼロの `operand3`（else ジャンプ先）が残る bytecode を拒否。`emit_end` の operand を 0 または opener インデックス、`emit_endif` の operand を 0 に制限し、closer と opener/else の対応を厳格化。partial エントリに `has_bc` フラグを追加し、未コンパイルの自己参照プレースホルダ（null）だけを許容、実体のある空 partial（halt すら無い）は拒否。(2) **空文字列フィルタ引数**: `pluralize("", "items")` / `replace("", "x")` で空 str1 のとき VM が str2 を失い、NTTP/AOT と出力が分岐していた。VM コンパイラも str1+str2 の 2 literal を常に確保・照合するよう修正。(3) **論理 if の root 正規化**: VM の `&&`/`||`/`!` が `add_var_ref` を直接使い `root.` / `.size` / 束縛正規化を迂回していたため、通常参照と同じ `add_resolved_var_ref` に統一。NTTP も `&&` / `||` を `emit_if_and` / `emit_if_or` へ脱糖し、両オペランドを root / `.size` 正規化。`root.flag && root.n` / `root.items.size && root.n` / `!root.flag` を VM/NTTP/AOT で一致。(4) **64bit 整数リテラル**: `int` 範囲外の比較 RHS を `int64_literal` / `uint64_literal` として型付き保持（`compare_rhs_text` に十進表現）。VM/NTTP/AOT は `long long`/`unsigned long long` で厳密比較し、`UINT64_MAX` 近傍や `LLONG_MIN` を `double` に丸めない。ローダも literal の parse を検証。(5) README/SYNTAX/CHANGELOG を実装保証に同期。回帰テスト: else 無し section の残存 else ターゲット拒否、空 partial 拒否・null プレースホルダ round-trip、`pluralize("", "items")`、論理 root/`!root`/`.size` 論理条件、`UINT64_MAX-1 == UINT64_MAX` の非等価、文字列 vs `UINT64_MAX` literal、`LLONG_MIN` literal（VM/NTTP/AOT 明示期待値）。
 
 ## 2026-12-05

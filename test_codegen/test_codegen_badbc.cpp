@@ -319,6 +319,26 @@ std::string make_bad_partial_fixture() {
   return data;
 }
 
+std::string make_referenced_null_partial_fixture() {
+  std::string data = make_header(0);
+  put_u64(data, 2);
+  data.push_back(42);  // call_partial
+  put_u32(data, 0);
+  put_u32(data, 0);
+  put_u32(data, 0);
+  data.push_back(43);  // halt
+  put_u32(data, 0);
+  put_u32(data, 0);
+  put_u32(data, 0);
+  put_u64(data, 0);  // literal count
+  put_u64(data, 0);  // var count
+  put_u64(data, 1);  // partial count
+  put_string(data, "p");
+  data.push_back(0);  // local
+  data.push_back(0);  // has_bc=false
+  return data;
+}
+
 int run_case(std::string const& cli, std::string const& name, std::string const& data) {
   std::string const path     = "codegen_bad_fixture.bc";
   std::string const out_path = "codegen_bad_fixture.hpp";
@@ -796,6 +816,7 @@ int main(int argc, char** argv) {
                        make_bad_if_target_fixture());
   failures += run_case(cli, "partial body with invalid emit_if target",
                        make_bad_partial_fixture());
+  failures += run_case(cli, "call_partial references null partial", make_referenced_null_partial_fixture());
   failures += run_case(cli, "filter_order tag count mismatches filters",
                        make_bad_filter_order_fixture());
   failures += run_case(cli, "filter_string literal operand out of range",

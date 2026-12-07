@@ -70,6 +70,9 @@
 #include "case_pluralize_empty.hpp"
 #include "case_cmp_double_u64.hpp"
 #include "case_cmp_string_u64.hpp"
+#include "case_cmp_u64_dynamic_str.hpp"
+#include "case_cmp_u64_float_string.hpp"
+#include "case_cmp_enum_u64_string.hpp"
 #include "case_cmp_exponent.hpp"
 #include "case_cmp_huge_string.hpp"
 #include "case_size_if.hpp"
@@ -544,6 +547,15 @@ int main() {
     live_expect_check("compare string vs unsigned64",
       "{{#if smax == umax}}Y{{else}}N{{/if}}", "Y", u,
       [](auto const& data) { return generated::case_cmp_string_u64(data); });
+    live_expect_check("compare unsigned64 vs dynamic u64 string",
+      "{{#if umax == smax2}}Y{{else}}N{{/if}}{{#if umax > smax2}}Y{{else}}N{{/if}}", "NY", u,
+      [](auto const& data) { return generated::case_cmp_u64_dynamic_str(data); });
+    live_expect_check("compare u64 string vs float",
+      "{{#if near_u64 == rounded_u64}}Y{{else}}N{{/if}}{{#if near_u64 == 12724082419301259838.0}}Y{{else}}N{{/if}}", "YN", u,
+      [](auto const& data) { return generated::case_cmp_u64_float_string(data); });
+    live_expect_check("compare enum vs u64 string",
+      "{{#if level_n < smax2}}Y{{else}}N{{/if}}", "Y", u,
+      [](auto const& data) { return generated::case_cmp_enum_u64_string(data); });
     live_expect_check("compare uint64 literal near max",
       "{{#if umax2 == 18446744073709551615}}Y{{else}}N{{/if}}", "N", u,
       [](auto const& data) { return generated::case_cmp_u64_literal_near(data); });

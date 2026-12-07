@@ -331,7 +331,7 @@ auto r = eng.render(User{"Alice", 30});
 > **[破壊的変更]** バイトコード形式は **v7 のみ** をサポートします。
 > - writer は常に 7 を出力し、loader（stream / span / `injamm_codegen` CLI）は 7 以外を即座に拒否します
 > - v1–v6 の `.bc` に対する互換読み込み・自動変換は提供しません。**既存の `.bc` はテンプレートから再生成してください**
-> - 検証は 3 reader 共通（命令グラフ構造・**ジャンプ先は命令数未満（`target < instruction_count`）**・**非空 graph と最終命令ただ 1 つの halt**・block 対応と **closer（`emit_end`/`emit_endif`/`emit_else`）の対応整合**・**else を持たない section の else ジャンプ先 0**・到達可能性・比較 payload・`root_fallback` 値域・`binding_first` 復元・**partial の `has_bc` フラグ（実体のある空 partial は拒否、未コンパイルの自己参照プレースホルダのみ null 許容）**・**filter_order のタグ別件数と filter 件数の一致**・**filter 命令列と var_ref メタデータの一致（種別・引数・リテラル値。`replace`/`pluralize` は空 str1 でも 2 literal 必須。孤立した filter 命令も拒否）**・literal/命令数上限・`literal_total_size` 一致・末尾未消費バイト）で、改竄や不正な .bc は `syntax_error` / `type_mismatch` で拒否されます
+> - 検証は 3 reader 共通（命令グラフ構造・**ジャンプ先は命令数未満（`target < instruction_count`）**・**非空 graph と最終命令ただ 1 つの halt**・block 対応と **closer（`emit_end`/`emit_endif`/`emit_else`）の対応整合**・**else を持たない section の else ジャンプ先 0**・到達可能性・比較 payload・`root_fallback` 値域・`binding_first` 復元・**partial の `has_bc` フラグ（実体のある空 partial は拒否。null プレースホルダは到達可能な `call_partial` から参照されない場合だけ許容し、参照された null partial は拒否）**・**filter_order のタグ別件数と filter 件数の一致**・**filter 命令列と var_ref メタデータの一致（種別・引数・リテラル値。`replace`/`pluralize` は空 str1 でも 2 literal 必須。孤立した filter 命令も拒否）**・literal/命令数上限・`literal_total_size` 一致・末尾未消費バイト）で、改竄や不正な .bc は `syntax_error` / `type_mismatch` で拒否されます
 > - C++ API・テンプレート構文は v6 から変更ありません
 
 ### 10. CLI ツール（`injamm_bc` / `injamm_codegen`）
@@ -906,7 +906,8 @@ for (auto& t : threads) {
 
 - **比較の RHS は型付きオペランド**（整数リテラル / 浮動小数リテラル / 文字列リテラル / フィールド / `this` / `loop.*` メタ / `loop.parent.*` メタ / 変数）。inactive な loop メタ（ループ外の `loop.index` 等）は **0 と比較せず未解決** として扱い、比較は常に偽になります
 - 空文字リテラル比較（`{{#if s == ""}}`）は「RHS なし」とは別の比較として扱われます
-- 文字列 → 数値の変換は整数と浮動小数を分離して解釈します（`"1.5"` は浮動小数比較に使えます）
+- 文字列 → 数値の変換は **signed 64bit → unsigned 64bit → 有限浮動小数** の順で解釈します
+  （`"1.5"` は浮動小数、`"18446744073709551614"` は unsigned 64bit として比較されます）
 - **`.size` は専用オペランド**（base 参照 + size 操作）として正規化され、emit / raw / filter / if / 比較 / セクション / 逆セクション / partial の全経路で同一の解決規則（`.size()` → iterator distance）を使います
 - **参照解決の canonical 順**（全エンジン共通）: 既知 loop メタ → 現在値フィールド → 外側ループ束縛 → 親 loop メタ → root フィールド → absent。同一セクション名の `.size`（`{{#fl}}[{{fl.size}}]`）は root 側コンテナのサイズを指します
 - AOT（`injamm_codegen`）は `loop.key` / `@key` 等の map 反復キー参照と、浮動小数列挙子比較をサポートしません（`unsupported_feature` で拒否）

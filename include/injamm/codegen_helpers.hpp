@@ -567,15 +567,27 @@ constexpr bool compareStringVariable(bc_opcode op, std::string_view lhs, R const
     if (injamm::detail::parse_int_strict(lhs, parsed)) {
       return compare_values(op, parsed, rhs_value);
     }
+    auto parsed_u = 0ULL;
+    if (injamm::detail::parse_u64_strict(lhs, parsed_u)) {
+      return injamm::detail::compare_unsigned_vs_ll(op, parsed_u, rhs_value);
+    }
     auto parsed_f = 0.0;
     if (injamm::detail::parse_float_strict(lhs, parsed_f)) {
       return compare_values(op, parsed_f, static_cast<double>(rhs_value));
     }
     return op == bc_opcode::emit_if_ne;
   } else if constexpr (std::floating_point<rhs_type>) {
+    auto parsed_i = 0LL;
+    if (injamm::detail::parse_int_strict(lhs, parsed_i)) {
+      return compare_values(op, static_cast<double>(parsed_i), static_cast<double>(rhs));
+    }
+    auto parsed_u = 0ULL;
+    if (injamm::detail::parse_u64_strict(lhs, parsed_u)) {
+      return compare_values(op, static_cast<double>(parsed_u), static_cast<double>(rhs));
+    }
     auto parsed_f = 0.0;
     if (injamm::detail::parse_float_strict(lhs, parsed_f)) {
-      return compare_values(op, parsed_f, rhs);
+      return compare_values(op, parsed_f, static_cast<double>(rhs));
     }
     return op == bc_opcode::emit_if_ne;
   } else if constexpr (std::is_arithmetic_v<rhs_type>) {
@@ -588,10 +600,12 @@ constexpr bool compareStringVariable(bc_opcode op, std::string_view lhs, R const
         return compare_values(op, parsed, static_cast<long long>(rhs));
       }
     }
-    if constexpr (std::is_unsigned_v<rhs_type> && sizeof(rhs_type) == 8) {
-      auto parsed_u = 0ULL;
-      if (injamm::detail::parse_u64_strict(lhs, parsed_u)) {
+    auto parsed_u = 0ULL;
+    if (injamm::detail::parse_u64_strict(lhs, parsed_u)) {
+      if constexpr (std::is_unsigned_v<rhs_type>) {
         return compare_values(op, parsed_u, static_cast<unsigned long long>(rhs));
+      } else {
+        return injamm::detail::compare_unsigned_vs_ll(op, parsed_u, static_cast<long long>(rhs));
       }
     }
     auto parsed_f = 0.0;
@@ -633,6 +647,10 @@ constexpr bool compareString(bc_opcode op, compare_operand_kind rhs_kind, L cons
     if constexpr (std::is_arithmetic_v<std::remove_cvref_t<R>> || std::is_enum_v<std::remove_cvref_t<R>>) {
       auto parsed = 0LL;
       if (!injamm::detail::parse_int_strict(lhs_view, parsed)) {
+        auto parsed_u = 0ULL;
+        if (injamm::detail::parse_u64_strict(lhs_view, parsed_u)) {
+          return injamm::detail::compare_unsigned_vs_ll(op, parsed_u, static_cast<long long>(rhs));
+        }
         return op == bc_opcode::emit_if_ne;
       }
       auto const rhs_value = static_cast<long long>(rhs);
@@ -662,6 +680,10 @@ constexpr bool compareString(bc_opcode op, compare_operand_kind rhs_kind, L cons
       auto parsed_i = 0LL;
       if (injamm::detail::parse_int_strict(lhs_view, parsed_i)) {
         return compare_values(op, static_cast<double>(parsed_i), static_cast<double>(rhs));
+      }
+      auto parsed_u = 0ULL;
+      if (injamm::detail::parse_u64_strict(lhs_view, parsed_u)) {
+        return compare_values(op, static_cast<double>(parsed_u), static_cast<double>(rhs));
       }
       auto parsed_f = 0.0;
       if (injamm::detail::parse_float_strict(lhs_view, parsed_f)) {
@@ -733,10 +755,14 @@ constexpr bool compareArithmeticVariable(bc_opcode op, L lhs, R const& rhs) noex
         return compare_values(op, static_cast<long long>(lhs), parsed_i);
       }
     }
-    if constexpr (std::is_unsigned_v<L> && sizeof(L) == 8) {
-      auto parsed_u = 0ULL;
-      if (injamm::detail::parse_u64_strict(sv, parsed_u)) {
+    auto parsed_u = 0ULL;
+    if (injamm::detail::parse_u64_strict(sv, parsed_u)) {
+      if constexpr (std::floating_point<L>) {
+        return compare_values(op, static_cast<double>(lhs), static_cast<double>(parsed_u));
+      } else if constexpr (std::is_unsigned_v<L>) {
         return compare_values(op, static_cast<unsigned long long>(lhs), parsed_u);
+      } else {
+        return injamm::detail::compare_ll_vs_unsigned(op, static_cast<long long>(lhs), parsed_u);
       }
     }
     auto parsed_f = 0.0;
@@ -773,8 +799,33 @@ constexpr bool compareEnumVariable(bc_opcode op, L lhs, R const& rhs) noexcept {
   } else if constexpr (std::is_arithmetic_v<rhs_type>) {
     return compare_values(op, lhs_value, static_cast<long long>(rhs));
   } else if constexpr (string_value_v<rhs_type>) {
-    /** VM handle_emit_if_cmp と同一規則: 文字列 RHS は列挙子名として解決する */
+    /** 数値文字列を先に分類し、VM と同じ int64/u64/float 規則で比較する。
+     *  いずれにもならない場合だけ列挙子名として解決する。 */
     auto const sv = string_view_of(rhs);
+    using underlying_type = std::underlying_type_t<lhs_type>;
+    auto parsed_i = 0LL;
+    if (injamm::detail::parse_int_strict(sv, parsed_i)) {
+      if constexpr (std::is_unsigned_v<underlying_type>) {
+        return injamm::detail::compare_unsigned_vs_ll(
+            op, static_cast<unsigned long long>(static_cast<underlying_type>(lhs)), parsed_i);
+      } else {
+        return compare_values(op, static_cast<long long>(static_cast<underlying_type>(lhs)), parsed_i);
+      }
+    }
+    auto parsed_u = 0ULL;
+    if (injamm::detail::parse_u64_strict(sv, parsed_u)) {
+      if constexpr (std::is_unsigned_v<underlying_type>) {
+        return compare_values(
+            op, static_cast<unsigned long long>(static_cast<underlying_type>(lhs)), parsed_u);
+      } else {
+        return injamm::detail::compare_ll_vs_unsigned(
+            op, static_cast<long long>(static_cast<underlying_type>(lhs)), parsed_u);
+      }
+    }
+    auto parsed_f = 0.0;
+    if (injamm::detail::parse_float_strict(sv, parsed_f)) {
+      return compare_values(op, static_cast<double>(static_cast<underlying_type>(lhs)), parsed_f);
+    }
     if (auto ev = injamm::detail::enum_name_to_int<lhs_type>(sv)) {
       return compare_values(op, lhs_value, *ev);
     }

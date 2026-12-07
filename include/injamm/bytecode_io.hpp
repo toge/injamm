@@ -826,7 +826,9 @@ inline error_code validate_bc_one(bytecode const& b) {
           if (inst.operand2 >= n_var) return error_code::syntax_error;
           break;
         case bc_opcode::call_partial:
-          if (inst.operand >= n_par) return error_code::syntax_error;
+          if (inst.operand >= n_par || !b.partial_entries[inst.operand].bc) {
+            return error_code::syntax_error;
+          }
           break;
         case bc_opcode::emit_else: {
           if (blocks.empty() || blocks.back().else_index != 0) return error_code::syntax_error;
