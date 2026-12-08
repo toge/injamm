@@ -173,9 +173,19 @@ if(BUILD_TEST)
   endif()
 
   if(NOT CMAKE_SYSTEM_NAME STREQUAL "WASI")
+    # test_injamm*.cpp は 1 TU のコンパイラメモリが大きく（GCC -O0 で 15GB 超）、
+    # 16GB の CI ランナーで OOM するため、後半を複数 TU に分割する（fixture は共有ヘッダへ）。
     add_executable(injamm_tests
       tests/test_injamm.cpp
+      tests/test_injamm_part2a.cpp
+      tests/test_injamm_part2b.cpp
+      tests/test_injamm_part2c.cpp
+      tests/test_injamm_part2d.cpp
+      tests/test_injamm_part2e.cpp
+      tests/test_injamm_part2f.cpp
       tests/test_injamm_ct.cpp
+      tests/test_injamm_ct_part2a.cpp
+      tests/test_injamm_ct_part2b.cpp
       tests/test_injamm_ja.cpp
       tests/test_ct_overload.cpp
       tests/test_ct_exec_crosscheck.cpp

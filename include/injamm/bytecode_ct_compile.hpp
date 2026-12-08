@@ -314,7 +314,7 @@ template <class V>
 consteval bool ct_root_path_exists(std::string_view path) {
   if constexpr (ct_glz_reflectable<V>) {
     constexpr auto count = glz::reflect<V>::size;
-    auto const     dot   = path.find('.');
+    auto const     dot   = constexpr_find(path, '.');
     auto const     seg   = path.substr(0, dot);
     int            idx   = -1;
     [&]<std::size_t... I>(std::index_sequence<I...>) {
@@ -424,7 +424,7 @@ constexpr ct_parsed_template<N> resolve_field_indices(ct_parsed_template<N> tmpl
             tmpl.flags[i] = static_cast<std::uint8_t>(cmp.op);
             tmpl.compare_rhs_strs[i] = rhs_unescaped;
             tmpl.compare_rhs_has_value[i] = 1;
-            tmpl.compare_rhs_str_escapes[i] = (rhs_unescaped.find('\\') != std::string_view::npos) ? 1 : 0;
+            tmpl.compare_rhs_str_escapes[i] = (constexpr_find(rhs_unescaped, '\\') != std::string_view::npos) ? 1 : 0;
             idx = lhs_idx;
             break;
           }
@@ -1025,7 +1025,7 @@ consteval void compile_chunk_range(ct_bytecode_builder<N>& b,
       bool has_logic = false;
       bc_opcode logic_op = bc_opcode::emit_if_and;
       std::uint32_t logic_lhs = 0, logic_rhs = 0;
-      if (auto p = expr_trimmed.find("||"); p != std::string_view::npos) {
+      if (auto p = constexpr_find(expr_trimmed, "||"); p != std::string_view::npos) {
         auto l = trim_sv(expr_trimmed.substr(0, p));
         auto r = trim_sv(expr_trimmed.substr(p + 2));
         if (!l.empty() && !r.empty()) {
@@ -1034,7 +1034,7 @@ consteval void compile_chunk_range(ct_bytecode_builder<N>& b,
           logic_op  = bc_opcode::emit_if_or;
           has_logic = true;
         }
-      } else if (auto p = expr_trimmed.find("&&"); p != std::string_view::npos) {
+      } else if (auto p = constexpr_find(expr_trimmed, "&&"); p != std::string_view::npos) {
         auto l = trim_sv(expr_trimmed.substr(0, p));
         auto r = trim_sv(expr_trimmed.substr(p + 2));
         if (!l.empty() && !r.empty()) {

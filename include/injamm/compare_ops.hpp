@@ -46,6 +46,12 @@ constexpr bool parse_u64_strict(std::string_view s, unsigned long long& out) noe
   return ec == std::errc{} && p == s.data() + s.size();
 }
 
+/** @brief double が有限か（IEEE754 の指数部が全て 1 でないこと）。
+ *  MSVC の std::isfinite は非 constexpr で NTTP 文脈で使えないためビット判定する。 */
+constexpr bool is_finite_double(double v) noexcept {
+  return ((bits_of_double(v) >> 52) & 0x7FFu) != 0x7FFu;
+}
+
 /** @brief 文字列 → 浮動小数（厳格: 全体が十進実数として解釈できる場合のみ成功）。
  *  std::from_chars の浮動小数版は constexpr ではないため、NTTP からも使える
  *  自前実装（符号 + 整数部 + 任意の小数部 + 任意の十進指数）。 */
@@ -85,7 +91,7 @@ constexpr bool parse_float_strict(std::string_view s, double& out) noexcept {
     std::size_t exp_digits = 0;
     long        exp10      = 0;
     for (; i < s.size() && s[i] >= '0' && s[i] <= '9'; ++i) {
-      /** 飽和させる（過大指数は下の isfinite で拒否される。ループ回数を有界にする） */
+      /** 飽和させる（過大指数は下の有限性判定で拒否される。ループ回数を有界にする） */
       if (exp10 < 100000) exp10 = exp10 * 10 + (s[i] - '0');
       ++exp_digits;
     }
@@ -98,7 +104,7 @@ constexpr bool parse_float_strict(std::string_view s, double& out) noexcept {
     } else {
       for (long k = 0; k < exp10; ++k) {
         value *= 10.0;
-        if (!std::isfinite(value)) return false;
+        if (!is_finite_double(value)) return false;
         if (value == 0.0) break;
       }
     }
@@ -106,7 +112,7 @@ constexpr bool parse_float_strict(std::string_view s, double& out) noexcept {
   if (i != s.size()) return false;                        // 末尾に非数字が残る
   /** 桁数が多すぎて double に表現できない（inf に飽和する）場合は数値として
    *  扱わない（inf との比較が常に真/偽になる誤判定を防ぐ） */
-  if (!std::isfinite(value)) return false;
+  if (!is_finite_double(value)) return false;
   out = neg ? -value : value;
   return true;
 }

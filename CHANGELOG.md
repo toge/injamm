@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-08
+
+- `fix: CI 失敗の修正（MSVC constexpr・no-enum テスト・テスト TU 分割）` — (1) `parse_float_strict` の `std::isfinite` をビット判定（`is_finite_double`）へ置換。MSVC の `std::isfinite` は非 constexpr で、指数表記リテラルを含む NTTP テンプレートが `C2131` でコンパイル不能だった（`{{#if ratio == 1.5e1}}`）。(2) 要素 enum と列挙子名リテラルの比較テスト（VM/NTTP）を `#ifndef INJAMM_NO_ENUM_REGISTRY` でガード。`ENABLE_ENUM=OFF` では列挙子名を解決できないため従来の enum テストと同方針に統一。(3) テスト TU のコンパイラメモリ肥大（GCC -O0 で 15GB 超）による CI OOM 対策として、`test_injamm.cpp` / `test_injamm_ct.cpp` の後半を複数 TU へ分割し共有 fixture をヘッダへ抽出。CI の GCC ビルドは `--parallel 2` に制限し、wasip1/wasip2 の wasmtime 取得を固定バージョンの直接 URL（`curl -f`）へ変更（GitHub API のレート制限で空バージョンになり 404 を取得していた）。(4) NTTP コンパイル時評価で `string_view::find(char)` / `find(文字列)` を使っていた箇所（`ct_root_path_exists` のドット探索・比較 RHS のエスケープ判定・論理 if の `||` / `&&` 分割）を既存の手書き `constexpr_find` へ置換。GCC 16 + UBSan では libstdc++ の `find` が定数評価できず、`{{#if loop.foo}}` 等の NTTP テンプレートが sanitizer ビルドでコンパイル不能だった。
+
 ## 2026-12-07
 
 - `fix: 到達可能な null partial の読み込み拒否と動的 uint64 数値文字列比較を厳密化` — v7 ローダは `call_partial` が指す partial entry の実体を検証し、未コンパイル null placeholder は到達可能な呼び出しから参照されない場合だけ round-trip 可能にした。VM / NTTP / AOT の動的な数値文字列は `int64 → uint64 → finite float` の順で分類し、`UINT64_MAX == "18446744073709551614"` を double に丸めず非等価と判定する。stream/span/CLI、VM/AOT live、README/SYNTAX の回帰を追加。
