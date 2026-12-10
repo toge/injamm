@@ -183,9 +183,9 @@ bytecode to_bytecode(ct_bytecode<N> const& ct) {
     ref.key.assign(ct.var_refs[i].key.data, ct.var_refs[i].key.size);
     ref.field_index = ct.var_refs[i].field_index;
     ref.has_dot = (ref.key.find('.') != std::string::npos);
-    ref.special = classify_special_var(ref.key);
-    ref.is_loop_parent = ref.key.starts_with("loop.parent.");
     ref.is_explicit_root = ct.var_refs[i].is_explicit_root;
+    ref.special = ref.is_explicit_root ? special_var_kind::none : classify_special_var(ref.key);
+    ref.is_loop_parent = !ref.is_explicit_root && ref.key.starts_with("loop.parent.");
     ref.compare_rhs_root = ct.var_refs[i].compare_rhs_root;
     /** 比較演算子の RHS 種別を確定する（VM compile_if と同一分類）:
      *  int_literal / float_literal / string_literal / variable（→ this / loop.* メタも
@@ -216,9 +216,9 @@ bytecode to_bytecode(ct_bytecode<N> const& ct) {
         bool const meta_known = (sp != special_var_kind::none &&
                                  sp != special_var_kind::loop_unknown &&
                                  sp != special_var_kind::lp_unknown);
-        if (sp == special_var_kind::this_) {
+        if (!ref.compare_rhs_root && sp == special_var_kind::this_) {
           ref.compare_rhs_kind = compare_operand_kind::this_;
-        } else if (meta_known && sp != special_var_kind::loop_key && sp != special_var_kind::lp_key) {
+        } else if (!ref.compare_rhs_root && meta_known && sp != special_var_kind::loop_key && sp != special_var_kind::lp_key) {
           ref.compare_rhs_kind = ref.compare_rhs_text.starts_with("loop.parent.")
                                      ? compare_operand_kind::parent_loop_special
                                      : compare_operand_kind::loop_special;
@@ -392,33 +392,48 @@ constexpr ct_parsed_template<N> resolve_field_indices(ct_parsed_template<N> tmpl
           /** RHS が文字列リテラルの場合: enum 解決を試みる（special 左辺は enum 解決スキップ） */
           auto str_lit = parse_string_literal(rhs);
           bool resolved = false;
-#ifndef INJAMM_NO_ENUM_REGISTRY
+          bool lhs_is_enum = false;
           if (str_lit && lhs_idx >= 0) {
             [&]<std::size_t... I>(std::index_sequence<I...>) {
               (([&] {
                  if (static_cast<std::size_t>(lhs_idx) != I) return;
                  using FT = std::remove_cvref_t<decltype(glz::get<I>(glz::to_tie(std::declval<T const&>())))>;
                  if constexpr (std::is_enum_v<FT>) {
-                   if (auto ev = enum_name_to_int<FT>(std::string_view{str_lit->data(), str_lit->size()})) {
-                     tmpl.texts[i]    = lhs;
-                     tmpl.flags[i]    = static_cast<std::uint8_t>(cmp.op);
-                     tmpl.int_filters[i][0] = int_filter_entry{int_filter::eq, static_cast<int>(*ev)};
-                     tmpl.int_filter_count[i] = 1;
-                     idx = lhs_idx;
-                     resolved = true;
+                   lhs_is_enum = true;
+#ifndef INJAMM_NO_ENUM_REGISTRY
+                   if (auto ev = enum_name_to_underlying<FT>(std::string_view{str_lit->data(), str_lit->size()})) {
+                     using U = std::underlying_type_t<FT>;
+                     bool fits_int = false;
+                     if constexpr (std::is_unsigned_v<U>) {
+                       fits_int = static_cast<unsigned long long>(*ev) <=
+                                  static_cast<unsigned long long>(std::numeric_limits<int>::max());
+                     } else {
+                       auto const sv_i = static_cast<long long>(*ev);
+                       fits_int = sv_i >= static_cast<long long>(std::numeric_limits<int>::min()) &&
+                                  sv_i <= static_cast<long long>(std::numeric_limits<int>::max());
+                     }
+                     if (fits_int) {
+                       tmpl.texts[i]            = lhs;
+                       tmpl.flags[i]            = static_cast<std::uint8_t>(cmp.op);
+                       tmpl.int_filters[i][0]   = int_filter_entry{int_filter::eq, static_cast<int>(*ev)};
+                       tmpl.int_filter_count[i] = 1;
+                       idx                      = lhs_idx;
+                       resolved                 = true;
+                     }
                    }
+#endif
                  }
                }()),
                ...);
             }(std::make_index_sequence<count>{});
           }
-#endif
           if (resolved) break;
 
-          /** 非 enum で == / != の場合: 文字列比較として扱う（空文字リテラルも has_value で区別する）。
-           *  エスケープ（\n \t \0 等）を含む場合は to_bytecode で展開する（string_view は
-           *  テンプレートを指すため、ここではフラグのみ立てる） */
-          if (!resolved && (cmp.op == bc_opcode::emit_if_eq || cmp.op == bc_opcode::emit_if_ne) && str_lit) {
+          /** 文字列リテラル比較（int 範囲外 64bit enum の列挙子名比較も string_literal 経由で
+           *  実行時に enum_name_to_underlying で解決する。空文字リテラルも has_value で区別） */
+          if (!resolved &&
+              (lhs_is_enum || cmp.op == bc_opcode::emit_if_eq || cmp.op == bc_opcode::emit_if_ne) &&
+              str_lit) {
             auto rhs_unescaped = rhs.substr(1, rhs.size() - 2);
             tmpl.texts[i] = lhs;
             tmpl.flags[i] = static_cast<std::uint8_t>(cmp.op);
@@ -758,9 +773,9 @@ consteval void compile_chunk_range(ct_bytecode_builder<N>& b,
         }
         bool use_raw = raw || has_safe;
 
-        // {{this}} / {{.}} → emit_this（コンテキストのシリアライズ）
-        if (sv == "this" || sv == ".") {
-          b.emit(bc_opcode::emit_this);
+        // {{this}} / {{.}} / {{{this}}} / {{{.}}} → emit_this（operand=0: escaped, operand=1: raw）
+        if ((sv == "this" || sv == ".") && !has_filters) {
+          b.emit(bc_opcode::emit_this, use_raw ? 1u : 0u);
           break;
         }
 

@@ -296,6 +296,9 @@ if(BUILD_UTIL)
   target_link_libraries(injamm_codegen PRIVATE injamm)
   target_include_directories(injamm_codegen PRIVATE include)
   target_compile_features(injamm_codegen PRIVATE cxx_std_23)
+  if(MSVC)
+    target_compile_options(injamm_codegen PRIVATE /utf-8)
+  endif()
 
   # codegen 動作テスト
   if(BUILD_TEST)
@@ -305,6 +308,9 @@ if(BUILD_UTIL)
     target_link_libraries(test_codegen PRIVATE injamm)
     target_include_directories(test_codegen PRIVATE include test_codegen)
     target_compile_features(test_codegen PRIVATE cxx_std_23)
+    if(MSVC)
+      target_compile_options(test_codegen PRIVATE /utf-8)
+    endif()
     add_test(NAME codegen_test COMMAND test_codegen)
 
 
@@ -314,6 +320,9 @@ if(BUILD_UTIL)
     target_link_libraries(test_ct_if PRIVATE injamm)
     target_include_directories(test_ct_if PRIVATE include)
     target_compile_features(test_ct_if PRIVATE cxx_std_23)
+    if(MSVC)
+      target_compile_options(test_ct_if PRIVATE /utf-8)
+    endif()
     add_test(NAME ct_if_test COMMAND test_ct_if)
 
     add_executable(test_codegen_ext
@@ -322,6 +331,9 @@ if(BUILD_UTIL)
     target_link_libraries(test_codegen_ext PRIVATE injamm)
     target_include_directories(test_codegen_ext PRIVATE include test_codegen)
     target_compile_features(test_codegen_ext PRIVATE cxx_std_23)
+    if(MSVC)
+      target_compile_options(test_codegen_ext PRIVATE /utf-8)
+    endif()
     add_test(NAME codegen_ext_test COMMAND test_codegen_ext)
 
     add_executable(test_codegen_nosimd
@@ -330,6 +342,9 @@ if(BUILD_UTIL)
     target_link_libraries(test_codegen_nosimd PRIVATE injamm)
     target_include_directories(test_codegen_nosimd PRIVATE include test_codegen)
     target_compile_features(test_codegen_nosimd PRIVATE cxx_std_23)
+    if(MSVC)
+      target_compile_options(test_codegen_nosimd PRIVATE /utf-8)
+    endif()
     add_test(NAME codegen_nosimd_test COMMAND test_codegen_nosimd)
 
     add_executable(test_codegen_badbc
@@ -338,6 +353,9 @@ if(BUILD_UTIL)
     target_link_libraries(test_codegen_badbc PRIVATE injamm)
     target_include_directories(test_codegen_badbc PRIVATE include)
     target_compile_features(test_codegen_badbc PRIVATE cxx_std_23)
+    if(MSVC)
+      target_compile_options(test_codegen_badbc PRIVATE /utf-8)
+    endif()
     add_test(NAME codegen_badbc_test COMMAND test_codegen_badbc $<TARGET_FILE:injamm_codegen>)
 
     # codegen ライブテスト: 各ケースのヘッダをビルド時に injamm_codegen で生成し、
@@ -723,6 +741,64 @@ if(BUILD_UTIL)
       "{{#partialdef stop}}P{{#break}}{{/partialdef}}{{#items}}{{>stop}}TAIL{{/items}}Z")
     add_codegen_case(control_partial_continue_trailing
       "{{#partialdef skip}}P{{#continue}}{{/partialdef}}{{#items}}{{>skip}}TAIL{{/items}}Z")
+    add_codegen_case(bind_conflict_var
+      "{{#items}}[{{items.name}}]{{/items}}")
+    add_codegen_case(bind_conflict_filter
+      "{{#items}}[{{items.name | upper}}]{{/items}}")
+    add_codegen_case(bind_conflict_section
+      "{{#items}}({{#items.children}}[{{this}}]{{else}}E{{/items.children}}){{/items}}")
+    add_codegen_case(bind_conflict_inverted
+      "{{#items}}({{^items.children}}E{{else}}N{{/items.children}}){{/items}}")
+    add_codegen_case(bind_conflict_fallback
+      "{{#items}}[{{items.label}}|{{items.label | upper}}]{{/items}}")
+    add_codegen_case(bind_loop_filter
+      "{{#items}}[{{items.name | upper}}]{{/items}}")
+    add_codegen_case(bind_loop_section
+      "{{#items}}({{#items.children}}[{{this}}]{{else}}NONE{{/items.children}}){{/items}}")
+    add_codegen_case(bind_loop_inverted
+      "{{#items}}({{^items.children}}EMPTY{{else}}HAS{{/items.children}}/{{^items.active}}OFF{{else}}ON{{/items.active}}){{/items}}")
+    add_codegen_case(bind_loop_nested
+      "{{#groups}}{{#items}}{{groups.title | upper}}:{{#groups.tags}}[{{this}}]{{else}}-{{/groups.tags}}:{{^groups.tags}}NO{{else}}YES{{/groups.tags}}|{{/items}}{{/groups}}")
+    add_codegen_case(cmp_rhs_this_vs_items
+      "{{#items}}{{#if this == items}}Y{{else}}N{{/if}}{{/items}}")
+    add_codegen_case(cmp_rhs_this_ne_items
+      "{{#items}}{{#if this != items}}Y{{else}}N{{/if}}{{/items}}")
+    add_codegen_case(cmp_rhs_loop_bind_subkey
+      "{{#items}}{{#if name == items.name}}Y{{else}}N{{/if}}{{/items}}")
+    add_codegen_case(loop_unknown_cmp_lhs
+      "{{#items}}{{#if loop.foo == \"REAL\"}}Y{{else}}N{{/if}}{{/items}}")
+    add_codegen_case(loop_unknown_cmp_rhs
+      "{{#items}}{{#if name == loop.foo}}Y{{else}}N{{/if}}{{/items}}")
+    add_codegen_case(loop_index_size_err
+      "{{#items}}{{loop.index.size}}{{/items}}")
+    add_codegen_case(loop_parent_index_size_err
+      "{{#groups}}{{#items}}{{loop.parent.index.size}}{{/items}}{{/groups}}")
+    add_codegen_case(root_explicit_loop_meta
+      "{{#groups}}{{#items}}[{{root.loop.index}},{{root.loop.parent.index}},{{#if root.loop.index}}T{{else}}F{{/if}},{{#if root.loop.index == 42}}E{{else}}X{{/if}},{{#if root.loop.parent.index == 77}}P{{else}}Q{{/if}},{{#if tag == root.loop.index}}M{{else}}N{{/if}},{{root.loop.index | add(1)}}]{{/items}}{{/groups}}")
+    add_codegen_case(enum_float_cmp
+      "{{#if level == 1.0}}A{{else}}a{{/if}}{{#if level == 1.5}}B{{else}}b{{/if}}{{#if level != 1.5}}C{{else}}c{{/if}}{{#if level < 1.5}}D{{else}}d{{/if}}{{#if level == ratio_one}}E{{else}}e{{/if}}{{#if level == ratio_half}}F{{else}}f{{/if}}")
+    add_codegen_case(cmp_rhs_this_enum
+      "{{#vals}}{{#if level == this}}Y{{else}}N{{/if}}{{/vals}}")
+    add_codegen_case(cmp_rhs_loop_index_only
+      "{{#vals}}{{#if target == loop.index}}Y{{else}}N{{/if}}{{/vals}}")
+    add_codegen_case(cmp_lhs_loop_is_first
+      "{{#vals}}{{#if loop.is_first == 1}}F{{else}}O{{/if}}{{/vals}}")
+    add_codegen_case(enum_this_float
+      "{{#dvals}}{{#if level == this}}Y{{else}}N{{/if}}{{/dvals}}")
+    add_codegen_case(enum_signed_u64_cmp
+      "{{#if neg_enum == umax}}A{{else}}a{{/if}}{{#if neg_enum < umax}}B{{else}}b{{/if}}{{#if neg_enum != umax}}C{{else}}c{{/if}}{{#if umax == neg_enum}}D{{else}}d{{/if}}{{#if umax > neg_enum}}E{{else}}e{{/if}}{{#if u64_enum == neg_i}}F{{else}}f{{/if}}{{#if u64_enum > neg_i}}G{{else}}g{{/if}}")
+    add_codegen_case(glz_alias_fields
+      "{{alias}}|{{nested.display}}|{{#items}}[{{alias}}:{{items.alias}}:{{alias | upper}}]{{/items}}|{{#if alias == \"ROOT_ALIAS\"}}Y{{else}}N{{/if}}")
+    add_codegen_case(enum_emit_output
+      "{{level}}|{{{level}}}|{{level | upper}}|{{unknown_level}}|{{{unknown_level}}}")
+    add_codegen_case(raw_this_tags
+      "{{#tags}}{{this}}|{{{this}}}|{{&this}};{{/tags}}")
+    add_codegen_case(raw_this_vals
+      "{{#vals}}{{this}}|{{{this}}};{{/vals}}")
+    add_codegen_case(opt_enum_filter
+      "{{opt_level | upper}}|{{opt_empty | default(\"NONE\")}}|{{opt_num | add(5)}}")
+    add_codegen_case(u64_enum_name_cmp
+      "{{#if u64_enum == \"max\"}}A{{else}}a{{/if}}{{#if u64_enum != \"near_max\"}}B{{else}}b{{/if}}{{#if u64_enum == max_name}}C{{else}}c{{/if}}{{#if u64_zero < \"max\"}}D{{else}}d{{/if}}")
     # partial の通常ケースはスコープごとに個別名前空間へ生成し、
     # test_codegen_live_partials.cpp で VM と比較する。
     function(add_codegen_case_partial name tmpl)
@@ -776,6 +852,7 @@ if(BUILD_UTIL)
       test_codegen/test_codegen_live.cpp
       test_codegen/test_codegen_live_partials.cpp
       test_codegen/test_codegen_live_namespaces.cpp
+      test_codegen/test_codegen_live_bindings.cpp
       ${CG_LIVE_HEADERS}
     )
     target_link_libraries(test_codegen_live PRIVATE injamm)
@@ -788,8 +865,33 @@ if(BUILD_UTIL)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
       target_compile_options(test_codegen_live PRIVATE -Wall -Wextra -Werror
         -Wno-unused-parameter -Wno-unused-but-set-variable -Wno-missing-field-initializers)
+    elseif(MSVC)
+      target_compile_options(test_codegen_live PRIVATE /utf-8 /bigobj)
     endif()
     add_test(NAME codegen_live_test COMMAND test_codegen_live)
+
+    # Glaze 非依存 AOT 回帰テスト: glaze / enchantum のインクルードパスを意図的に与えず、
+    # 生成ヘッダが通常構造体向けに Glaze なしでコンパイル・実行できることを検証する。
+    set(CG_NOGLAZE_HDR ${CG_LIVE_DIR}/case_noglaze_smoke.hpp)
+    add_custom_command(OUTPUT ${CG_NOGLAZE_HDR}
+      COMMAND $<TARGET_FILE:injamm_codegen>
+        -e "{{title}}|{{{raw_tag}}}|{{sub.label | upper}}|{{count | add(1)}}|{{#items}}[{{loop.index}}:{{name | upper}}:{{score}}]{{/items}}|{{#if level == 1.0}}Y{{else}}N{{/if}}|{{opt_num}}|{{items.size}}"
+        -t NoGlazeData -n generated_noglaze -p render_noglaze -o ${CG_NOGLAZE_HDR}
+      DEPENDS injamm_codegen
+      VERBATIM)
+    add_executable(test_codegen_noglaze
+      test_codegen/test_codegen_noglaze.cpp
+      ${CG_NOGLAZE_HDR}
+    )
+    target_include_directories(test_codegen_noglaze PRIVATE include ${CG_LIVE_DIR})
+    target_compile_features(test_codegen_noglaze PRIVATE cxx_std_23)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+      target_compile_options(test_codegen_noglaze PRIVATE -Wall -Wextra -Werror
+        -Wno-unused-parameter -Wno-unused-but-set-variable -Wno-missing-field-initializers)
+    elseif(MSVC)
+      target_compile_options(test_codegen_noglaze PRIVATE /utf-8)
+    endif()
+    add_test(NAME codegen_noglaze_test COMMAND test_codegen_noglaze)
   endif()
 
   install(

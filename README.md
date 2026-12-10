@@ -366,7 +366,7 @@ injamm_bc -i page.html -o page.bc -D title="My Page" -D footer="© 2026"
 
 #### injamm_codegen — バイトコード/テンプレート → C++ ヘッダ（AOT）
 
-`injamm_bc` の出力（`.bc`）またはテンプレート文字列から、glaze 非依存の C++ レンダリング関数を生成します。生成された関数は VM を介さず直接フィールドアクセスするため高速です。
+`injamm_bc` の出力（`.bc`）またはテンプレート文字列から、C++ レンダリング関数を生成します。生成された関数は VM を介さず直接フィールドアクセスするため高速です。生成ヘッダは `<glaze/glaze.hpp>` が無い環境でも通常構造体向けに **Glaze 非依存** でコンパイルでき（`__has_include` で自動判定、`INJAMM_CODEGEN_NO_GLAZE` で明示無効化可能）、Glaze が利用可能な環境では `glz::meta` のメンバ名オーバーライド（`glz::object("alias", &T::internal)`）や構造体 JSON 出力も自動的に有効になります。
 
 ```bash
 # .bc から生成
@@ -453,10 +453,10 @@ C++ の `enum` / `enum class` 型は、Glaze リフレクションで構造体�
 
 | 機能       | 例                            | 説明                                                                           |
 | ---------- | ----------------------------- | ------------------------------------------------------------------------------ |
-| 値の出力   | `{{status}}` → `"Active"`     | 列挙子名を文字列として出力（`{{}}` なら HTML エスケープ、`{{{}}}` なら生出力） |
+| 値の出力   | `{{status}}` → `"Active"`     | 列挙子名を文字列として出力（`{{}}` なら HTML エスケープ、`{{{}}}` なら生出力）。VM / NTTP / AOT 共通（`ENABLE_ENUM=OFF` 時は underlying 整数を10進数で出力） |
 | 真偽判定   | `{{#if status}}`              | 非0の列挙値は真、0は偽                                                         |
-| 文字列比較 | `{{#if status == "Pending"}}` | 列挙子名との等値/不等値比較（`==` / `!=`）が可能。NTTP ではコンパイル時に解決  |
-| 未知値     | `{{unknown_enum}}` → `"42"`   | enchantum が認識しない値は underlying 整数を10進数で出力                       |
+| 文字列比較 | `{{#if status == "Pending"}}` | 列挙子名との等値/不等値比較（`==` / `!=`）に加え、整数・浮動小数との比較も可能（VM / NTTP / AOT 共通） |
+| 未知値     | `{{unknown_enum}}` → `"42"`   | enchantum が認識しない値や `ENABLE_ENUM=OFF` 時は underlying 整数を10進数で出力 |
 
 ```cpp
 enum class Status : int { Unknown = 0, Active = 1, Pending = 2 };
@@ -478,7 +478,7 @@ auto r = bc.render(Task{"write docs", Status::Pending});
 // enum 比較
 auto bc2 = injamm::engine<Task>("{{#if status == \"Active\"}}active{{else}}inactive{{/if}}");
 auto r2 = bc2.render(Task{"review", Status::Pending});
-// r2 == "pending"
+// r2 == "inactive"
 
 // NTTP でも同じ構文が使用可能
 auto r3 = injamm::render<"{{title}}: {{status}}">(Task{"fix bug", Status::Active});
@@ -910,4 +910,5 @@ for (auto& t : threads) {
   （`"1.5"` は浮動小数、`"18446744073709551614"` は unsigned 64bit として比較されます）
 - **`.size` は専用オペランド**（base 参照 + size 操作）として正規化され、emit / raw / filter / if / 比較 / セクション / 逆セクション / partial の全経路で同一の解決規則（`.size()` → iterator distance）を使います
 - **参照解決の canonical 順**（全エンジン共通）: 既知 loop メタ → 現在値フィールド → 外側ループ束縛 → 親 loop メタ → root フィールド → absent。同一セクション名の `.size`（`{{#fl}}[{{fl.size}}]`）は root 側コンテナのサイズを指します
-- AOT（`injamm_codegen`）は `loop.key` / `@key` 等の map 反復キー参照と、浮動小数列挙子比較をサポートしません（`unsupported_feature` で拒否）
+- AOT（`injamm_codegen`）は `loop.key` / `@key` 等の map 反復キー参照および C++ 識別子ドットパス以外のキーをサポートしません（`unsupported_feature` で拒否）。enum と浮動小数リテラル/変数・符号混在整数の比較は VM / NTTP / AOT の 3 経路で共通サポートします。生成ヘッダは通常構造体に対して Glaze 非依存でコンパイル可能（`__has_include(<glaze/glaze.hpp>)` で自動判定、`INJAMM_CODEGEN_NO_GLAZE` で明示無効化可）で、Glaze が存在する環境では `glz::meta` のメンバ名オーバーライド（`glz::object("alias", &T::internal)`）や構造体 JSON 出力も自動で有効になります
+- ストリーム版 `load_bytecode(std::istream&)` は入力上限（64 MiB）・ストリーム状態・割り当て失敗（`std::bad_alloc` / `std::length_error`）を検証し、例外を送出せず `expected` のエラー（`out_of_memory` / `no_read_input`）として返します

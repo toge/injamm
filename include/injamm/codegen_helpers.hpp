@@ -2,17 +2,53 @@
 #ifndef INJAMM_CODEGEN_HELPERS_HPP
 #define INJAMM_CODEGEN_HELPERS_HPP
 
+#include <array>
 #include <charconv>
 #include <cmath>
+#include <cstdio>
 #include <injamm/bytecode_fwd.hpp>
 #include <injamm/compare_ops.hpp>
+#if !defined(INJAMM_CODEGEN_HAS_GLAZE)
+#if !defined(INJAMM_CODEGEN_NO_GLAZE) && __has_include(<glaze/glaze.hpp>)
+#define INJAMM_CODEGEN_HAS_GLAZE 1
+#else
+#define INJAMM_CODEGEN_HAS_GLAZE 0
+#endif
+#endif
+#if !defined(INJAMM_NO_ENUM_REGISTRY) && !__has_include(<enchantum/enchantum.hpp>)
+#define INJAMM_NO_ENUM_REGISTRY 1
+#endif
 #include <injamm/enum_io.hpp>
+#if INJAMM_CODEGEN_HAS_GLAZE
 #include <injamm/glz_dispatch.hpp>
+#endif
+#include <injamm/types.hpp>
 #include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
+#if !INJAMM_CODEGEN_HAS_GLAZE && __has_include(<format>)
+#include <format>
+#endif
+
+#if !INJAMM_CODEGEN_HAS_GLAZE
+namespace injamm::detail {
+
+template <class T>
+struct is_std_optional : std::false_type {};
+template <class T>
+struct is_std_optional<std::optional<T>> : std::true_type {};
+template <class T>
+inline constexpr bool is_std_optional_v = is_std_optional<std::remove_cvref_t<T>>::value;
+
+inline std::string_view to_sv(std::string const& s) noexcept { return s; }
+inline std::string_view to_sv(std::string_view sv) noexcept { return sv; }
+inline std::string_view to_sv(char const* p) noexcept { return p ? std::string_view{p} : std::string_view{}; }
+
+} // namespace injamm::detail
+#endif
 
 #ifndef INJAMM_CODEGEN_DISABLE_SIMD
 #include <injamm/escape.hpp>
@@ -49,8 +85,24 @@ inline void html_escape_append(Buffer& out, std::string_view sv) {
 template <class Buffer, typename N>
 inline void append_number(Buffer& out, N n) {
   char buf[64];
-  auto [ptr, ec] = std::to_chars(buf, buf + sizeof(buf), n);
-  out.append(buf, static_cast<std::size_t>(ptr - buf));
+  if constexpr (std::floating_point<std::remove_cvref_t<N>>) {
+#if defined(__cpp_lib_to_chars) && __cpp_lib_to_chars >= 201611L
+    auto [ptr, ec] = std::to_chars(buf, buf + sizeof(buf), n);
+    if (ec == std::errc{}) {
+      out.append(buf, static_cast<std::size_t>(ptr - buf));
+      return;
+    }
+#endif
+    int len = std::snprintf(buf, sizeof(buf), "%.17g", static_cast<double>(n));
+    if (len > 0) {
+      out.append(buf, static_cast<std::size_t>(len));
+    }
+  } else {
+    auto [ptr, ec] = std::to_chars(buf, buf + sizeof(buf), n);
+    if (ec == std::errc{}) {
+      out.append(buf, static_cast<std::size_t>(ptr - buf));
+    }
+  }
 }
 
 inline void filter_title(std::string& s) {
@@ -562,18 +614,26 @@ constexpr bool compareStringVariable(bc_opcode op, std::string_view lhs, R const
       }
     }
   } else if constexpr (std::is_enum_v<rhs_type>) {
-    auto const rhs_value = static_cast<long long>(static_cast<std::underlying_type_t<rhs_type>>(rhs));
+    using rhs_u = std::underlying_type_t<rhs_type>;
     auto parsed = 0LL;
     if (injamm::detail::parse_int_strict(lhs, parsed)) {
-      return compare_values(op, parsed, rhs_value);
+      if constexpr (std::is_unsigned_v<rhs_u>) {
+        return injamm::detail::compare_ll_vs_unsigned(op, parsed, static_cast<unsigned long long>(static_cast<rhs_u>(rhs)));
+      } else {
+        return compare_values(op, parsed, static_cast<long long>(static_cast<rhs_u>(rhs)));
+      }
     }
     auto parsed_u = 0ULL;
     if (injamm::detail::parse_u64_strict(lhs, parsed_u)) {
-      return injamm::detail::compare_unsigned_vs_ll(op, parsed_u, rhs_value);
+      if constexpr (std::is_unsigned_v<rhs_u>) {
+        return compare_values(op, parsed_u, static_cast<unsigned long long>(static_cast<rhs_u>(rhs)));
+      } else {
+        return injamm::detail::compare_unsigned_vs_ll(op, parsed_u, static_cast<long long>(static_cast<rhs_u>(rhs)));
+      }
     }
     auto parsed_f = 0.0;
     if (injamm::detail::parse_float_strict(lhs, parsed_f)) {
-      return compare_values(op, parsed_f, static_cast<double>(rhs_value));
+      return compare_values(op, parsed_f, static_cast<double>(static_cast<rhs_u>(rhs)));
     }
     return op == bc_opcode::emit_if_ne;
   } else if constexpr (std::floating_point<rhs_type>) {
@@ -711,11 +771,17 @@ constexpr bool compareArithmeticVariable(bc_opcode op, L lhs, R const& rhs) noex
       return compareArithmeticVariable(op, lhs, *rhs);
     }
   } else if constexpr (std::is_enum_v<rhs_type>) {
-    auto const rhs_value = static_cast<long long>(static_cast<std::underlying_type_t<rhs_type>>(rhs));
+    using rhs_u = std::underlying_type_t<rhs_type>;
     if constexpr (std::floating_point<L>) {
-      return compare_values(op, static_cast<double>(lhs), static_cast<double>(rhs_value));
+      return compare_values(op, static_cast<double>(lhs), static_cast<double>(static_cast<rhs_u>(rhs)));
+    } else if constexpr (std::is_unsigned_v<L> && std::is_unsigned_v<rhs_u>) {
+      return compare_values(op, static_cast<unsigned long long>(lhs), static_cast<unsigned long long>(static_cast<rhs_u>(rhs)));
+    } else if constexpr (std::is_unsigned_v<L> && !std::is_unsigned_v<rhs_u>) {
+      return injamm::detail::compare_unsigned_vs_ll(op, static_cast<unsigned long long>(lhs), static_cast<long long>(static_cast<rhs_u>(rhs)));
+    } else if constexpr (!std::is_unsigned_v<L> && std::is_unsigned_v<rhs_u>) {
+      return injamm::detail::compare_ll_vs_unsigned(op, static_cast<long long>(lhs), static_cast<unsigned long long>(static_cast<rhs_u>(rhs)));
     } else {
-      return compare_values(op, static_cast<long long>(lhs), rhs_value);
+      return compare_values(op, static_cast<long long>(lhs), static_cast<long long>(static_cast<rhs_u>(rhs)));
     }
   } else if constexpr (std::floating_point<rhs_type>) {
     return compare_values(op, static_cast<double>(lhs), static_cast<double>(rhs));
@@ -779,7 +845,7 @@ template <class L, class R>
 constexpr bool compareEnumVariable(bc_opcode op, L lhs, R const& rhs) noexcept {
   using lhs_type = std::remove_cvref_t<L>;
   using rhs_type = std::remove_cvref_t<R>;
-  auto const lhs_value = static_cast<long long>(static_cast<std::underlying_type_t<lhs_type>>(lhs));
+  using lhs_u    = std::underlying_type_t<lhs_type>;
   if constexpr (injamm::detail::is_std_optional_v<rhs_type>) {
     if (!rhs.has_value()) {
       return false;
@@ -791,43 +857,68 @@ constexpr bool compareEnumVariable(bc_opcode op, L lhs, R const& rhs) noexcept {
       return compareEnumVariable(op, lhs, *rhs);
     }
   } else if constexpr (std::is_enum_v<rhs_type>) {
-    auto const rhs_value = static_cast<long long>(static_cast<std::underlying_type_t<rhs_type>>(rhs));
-    return compare_values(op, lhs_value, rhs_value);
+    using rhs_u = std::underlying_type_t<rhs_type>;
+    if constexpr (std::is_unsigned_v<lhs_u> && std::is_unsigned_v<rhs_u>) {
+      return compare_values(op, static_cast<unsigned long long>(static_cast<lhs_u>(lhs)),
+                            static_cast<unsigned long long>(static_cast<rhs_u>(rhs)));
+    } else if constexpr (std::is_unsigned_v<lhs_u> && !std::is_unsigned_v<rhs_u>) {
+      return injamm::detail::compare_unsigned_vs_ll(
+          op, static_cast<unsigned long long>(static_cast<lhs_u>(lhs)),
+          static_cast<long long>(static_cast<rhs_u>(rhs)));
+    } else if constexpr (!std::is_unsigned_v<lhs_u> && std::is_unsigned_v<rhs_u>) {
+      return injamm::detail::compare_ll_vs_unsigned(
+          op, static_cast<long long>(static_cast<lhs_u>(lhs)),
+          static_cast<unsigned long long>(static_cast<rhs_u>(rhs)));
+    } else {
+      return compare_values(op, static_cast<long long>(static_cast<lhs_u>(lhs)),
+                            static_cast<long long>(static_cast<rhs_u>(rhs)));
+    }
   } else if constexpr (std::floating_point<rhs_type>) {
-    /** enum と浮動小数: VM handle_emit_if_cmp と同一（long long へ切り捨てて比較） */
-    return compare_values(op, lhs_value, static_cast<long long>(rhs));
+    /** enum と浮動小数: VM handle_emit_if_cmp と同一（underlying 整数を double で比較） */
+    return compare_values(op, static_cast<double>(static_cast<lhs_u>(lhs)), static_cast<double>(rhs));
   } else if constexpr (std::is_arithmetic_v<rhs_type>) {
-    return compare_values(op, lhs_value, static_cast<long long>(rhs));
+    /** enum と整数: 符号混在（enum(-1) vs UINT64_MAX 等）でも桁落ち・符号反転しないよう厳密比較 */
+    if constexpr (std::is_unsigned_v<lhs_u> && std::is_unsigned_v<rhs_type>) {
+      return compare_values(op, static_cast<unsigned long long>(static_cast<lhs_u>(lhs)),
+                            static_cast<unsigned long long>(rhs));
+    } else if constexpr (std::is_unsigned_v<lhs_u> && !std::is_unsigned_v<rhs_type>) {
+      return injamm::detail::compare_unsigned_vs_ll(
+          op, static_cast<unsigned long long>(static_cast<lhs_u>(lhs)), static_cast<long long>(rhs));
+    } else if constexpr (!std::is_unsigned_v<lhs_u> && std::is_unsigned_v<rhs_type>) {
+      return injamm::detail::compare_ll_vs_unsigned(
+          op, static_cast<long long>(static_cast<lhs_u>(lhs)), static_cast<unsigned long long>(rhs));
+    } else {
+      return compare_values(op, static_cast<long long>(static_cast<lhs_u>(lhs)), static_cast<long long>(rhs));
+    }
   } else if constexpr (string_value_v<rhs_type>) {
     /** 数値文字列を先に分類し、VM と同じ int64/u64/float 規則で比較する。
      *  いずれにもならない場合だけ列挙子名として解決する。 */
     auto const sv = string_view_of(rhs);
-    using underlying_type = std::underlying_type_t<lhs_type>;
     auto parsed_i = 0LL;
     if (injamm::detail::parse_int_strict(sv, parsed_i)) {
-      if constexpr (std::is_unsigned_v<underlying_type>) {
+      if constexpr (std::is_unsigned_v<lhs_u>) {
         return injamm::detail::compare_unsigned_vs_ll(
-            op, static_cast<unsigned long long>(static_cast<underlying_type>(lhs)), parsed_i);
+            op, static_cast<unsigned long long>(static_cast<lhs_u>(lhs)), parsed_i);
       } else {
-        return compare_values(op, static_cast<long long>(static_cast<underlying_type>(lhs)), parsed_i);
+        return compare_values(op, static_cast<long long>(static_cast<lhs_u>(lhs)), parsed_i);
       }
     }
     auto parsed_u = 0ULL;
     if (injamm::detail::parse_u64_strict(sv, parsed_u)) {
-      if constexpr (std::is_unsigned_v<underlying_type>) {
+      if constexpr (std::is_unsigned_v<lhs_u>) {
         return compare_values(
-            op, static_cast<unsigned long long>(static_cast<underlying_type>(lhs)), parsed_u);
+            op, static_cast<unsigned long long>(static_cast<lhs_u>(lhs)), parsed_u);
       } else {
         return injamm::detail::compare_ll_vs_unsigned(
-            op, static_cast<long long>(static_cast<underlying_type>(lhs)), parsed_u);
+            op, static_cast<long long>(static_cast<lhs_u>(lhs)), parsed_u);
       }
     }
     auto parsed_f = 0.0;
     if (injamm::detail::parse_float_strict(sv, parsed_f)) {
-      return compare_values(op, static_cast<double>(static_cast<underlying_type>(lhs)), parsed_f);
+      return compare_values(op, static_cast<double>(static_cast<lhs_u>(lhs)), parsed_f);
     }
-    if (auto ev = injamm::detail::enum_name_to_int<lhs_type>(sv)) {
-      return compare_values(op, lhs_value, *ev);
+    if (auto ev = injamm::detail::enum_name_to_underlying<lhs_type>(sv)) {
+      return compare_values(op, static_cast<lhs_u>(lhs), *ev);
     }
     return op == bc_opcode::emit_if_ne;
   } else {
@@ -836,6 +927,64 @@ constexpr bool compareEnumVariable(bc_opcode op, L lhs, R const& rhs) noexcept {
 }
 
 } // namespace codegen_compare_detail
+
+namespace codegen_field_detail {
+
+#if INJAMM_CODEGEN_HAS_GLAZE
+/** @brief 明示的 glz::meta / glz::merge を持つ型か（メンバ名オーバーライド判定に使用） */
+template <class T>
+inline constexpr bool has_explicit_glaze_meta_v =
+    ::glz::glaze_object_t<std::remove_cvref_t<T>> || ::glz::glaze_merge_t<std::remove_cvref_t<T>>;
+
+/** @brief glz::reflect<T>::keys からコンパイル時にキーのインデックスを探索する（無ければ -1） */
+template <class T, injamm::fixed_string Key>
+consteval int reflect_key_index() noexcept {
+  using U = std::remove_cvref_t<T>;
+  if constexpr (injamm::detail::ct_glz_reflectable<U>) {
+    if constexpr (requires { ::glz::reflect<U>::keys; }) {
+      constexpr auto sz = static_cast<std::size_t>(::glz::reflect<U>::size);
+      for (std::size_t i = 0; i < sz; ++i) {
+        if (std::string_view{::glz::reflect<U>::keys[i]} == std::string_view{Key.data, Key.size()}) {
+          return static_cast<int>(i);
+        }
+      }
+    }
+  }
+  return -1;
+}
+
+template <class T, injamm::fixed_string Key>
+inline constexpr int reflect_key_index_v = reflect_key_index<T, Key>();
+
+/** @brief glz::reflect<T> 経由でコンパイル時定数インデックスのメンバへアクセスする */
+template <injamm::fixed_string Key, class T>
+constexpr decltype(auto) reflect_get(T const& obj) noexcept {
+  using U = std::remove_cvref_t<T>;
+  constexpr int idx = reflect_key_index_v<U, Key>;
+  static_assert(idx >= 0, "field not found in glz::reflect<T>");
+  if constexpr (has_explicit_glaze_meta_v<U>) {
+    return ::glz::get_member(obj, ::glz::get<static_cast<std::size_t>(idx)>(::glz::reflect<U>::values));
+  } else {
+    return ::glz::get<static_cast<std::size_t>(idx)>(::glz::to_tie(obj));
+  }
+}
+#else
+/** @brief Glaze 非依存フォールバック: 通常メンバ直接アクセスのみ使用 */
+template <class T>
+inline constexpr bool has_explicit_glaze_meta_v = false;
+
+template <class T, injamm::fixed_string Key>
+inline constexpr int reflect_key_index_v = -1;
+
+template <injamm::fixed_string Key, class T>
+constexpr decltype(auto) reflect_get(T const& obj) noexcept {
+  static_assert(reflect_key_index_v<T, Key> >= 0,
+                "field not found (Glaze reflection disabled via INJAMM_CODEGEN_NO_GLAZE or missing <glaze/glaze.hpp>)");
+  return obj;
+}
+#endif
+
+} // namespace codegen_field_detail
 
 template <class L, class R>
 constexpr bool codegen_compare(bc_opcode op, compare_operand_kind rhs_kind, L const& lhs, R const& rhs) noexcept {
@@ -850,26 +999,20 @@ constexpr bool codegen_compare(bc_opcode op, compare_operand_kind rhs_kind, L co
   } else if constexpr (codegen_compare_detail::string_value_v<lhs_type>) {
     return codegen_compare_detail::compareString(op, rhs_kind, lhs, rhs);
   } else if constexpr (std::is_enum_v<lhs_type>) {
-    auto const lhs_value = static_cast<long long>(static_cast<std::underlying_type_t<lhs_type>>(lhs));
-    if (rhs_kind == compare_operand_kind::variable || rhs_kind == compare_operand_kind::field) {
+    using underlying_type = std::underlying_type_t<lhs_type>;
+    auto const lhs_value = static_cast<long long>(static_cast<underlying_type>(lhs));
+    if (rhs_kind == compare_operand_kind::variable || rhs_kind == compare_operand_kind::field ||
+        rhs_kind == compare_operand_kind::this_ || rhs_kind == compare_operand_kind::loop_special ||
+        rhs_kind == compare_operand_kind::parent_loop_special) {
       return codegen_compare_detail::compareEnumVariable(op, lhs, rhs);
     }
     if (rhs_kind == compare_operand_kind::string_literal) {
       /** 文字列 RHS は列挙子名として実行時解決する（VM handle_emit_if_cmp と同一規則） */
       if constexpr (codegen_compare_detail::string_value_v<rhs_type>) {
-        if (auto ev = injamm::detail::enum_name_to_int<lhs_type>(codegen_compare_detail::string_view_of(rhs))) {
-          return codegen_compare_detail::compare_values(op, lhs_value, *ev);
+        if (auto ev = injamm::detail::enum_name_to_underlying<lhs_type>(codegen_compare_detail::string_view_of(rhs))) {
+          return codegen_compare_detail::compare_values(op, static_cast<underlying_type>(lhs), *ev);
         }
         return op == bc_opcode::emit_if_ne;
-      } else {
-        return false;
-      }
-    }
-    if (rhs_kind == compare_operand_kind::this_ || rhs_kind == compare_operand_kind::loop_special ||
-        rhs_kind == compare_operand_kind::parent_loop_special) {
-      /** loop メタ RHS は数値化された式で渡される */
-      if constexpr (std::is_arithmetic_v<rhs_type> || std::is_enum_v<rhs_type>) {
-        return codegen_compare_detail::compare_values(op, lhs_value, static_cast<long long>(rhs));
       } else {
         return false;
       }
@@ -877,14 +1020,25 @@ constexpr bool codegen_compare(bc_opcode op, compare_operand_kind rhs_kind, L co
     if constexpr (std::is_arithmetic_v<rhs_type> || std::is_enum_v<rhs_type>) {
       if (rhs_kind == compare_operand_kind::int_literal || rhs_kind == compare_operand_kind::int64_literal ||
           rhs_kind == compare_operand_kind::none) {
-        return codegen_compare_detail::compare_values(
-          op, lhs_value, static_cast<long long>(rhs));
+        if constexpr (std::is_unsigned_v<underlying_type>) {
+          return injamm::detail::compare_unsigned_vs_ll(
+            op, static_cast<unsigned long long>(static_cast<underlying_type>(lhs)), static_cast<long long>(rhs));
+        } else {
+          return codegen_compare_detail::compare_values(op, lhs_value, static_cast<long long>(rhs));
+        }
       }
       if (rhs_kind == compare_operand_kind::uint64_literal) {
-        return injamm::detail::compare_ll_vs_unsigned(op, lhs_value, static_cast<unsigned long long>(rhs));
+        if constexpr (std::is_unsigned_v<underlying_type>) {
+          return codegen_compare_detail::compare_values(
+            op, static_cast<unsigned long long>(static_cast<underlying_type>(lhs)), static_cast<unsigned long long>(rhs));
+        } else {
+          return injamm::detail::compare_ll_vs_unsigned(op, lhs_value, static_cast<unsigned long long>(rhs));
+        }
       }
       if (rhs_kind == compare_operand_kind::float_literal) {
-        return false;  // enum と浮動小数は比較しない（VM と同一）
+        /** enum と浮動小数リテラル: VM handle_emit_if_cmp と同一（underlying を double で比較） */
+        return codegen_compare_detail::compare_values(
+          op, static_cast<double>(static_cast<underlying_type>(lhs)), static_cast<double>(rhs));
       }
     }
     return false;
@@ -949,27 +1103,35 @@ inline constexpr bool codegen_unsupported_string_v = [] {
 
 template <class Buffer, typename V>
 inline void append_value(Buffer& out, V const& v) {
-  if constexpr (codegen_unsupported_string_v<V>) {
-    static_assert(!codegen_unsupported_string_v<V>,
+  using U = std::remove_cvref_t<V>;
+  if constexpr (codegen_unsupported_string_v<U>) {
+    static_assert(!codegen_unsupported_string_v<U>,
                   "raw char arrays and volatile C strings are not supported by codegen output");
-  } else if constexpr (std::is_same_v<V, std::string> || std::is_same_v<V, std::string_view>) {
+  } else if constexpr (std::is_same_v<U, std::string> || std::is_same_v<U, std::string_view>) {
     out.append(v);
-  } else if constexpr (codegen_compare_detail::c_string_pointer_v<V>) {
+  } else if constexpr (codegen_compare_detail::c_string_pointer_v<U>) {
     out.append(v ? std::string_view{v} : std::string_view{});
-  } else if constexpr (std::is_same_v<V, bool>) {
+  } else if constexpr (std::is_same_v<U, bool>) {
     out.append(v ? "true" : "false");
-  } else if constexpr (std::is_arithmetic_v<V>) {
+  } else if constexpr (std::is_arithmetic_v<U>) {
     append_number(out, v);
-  } else if constexpr (std::is_enum_v<V>) {
-    out.append(std::to_string(static_cast<std::underlying_type_t<V>>(v)));
-  } else if constexpr (injamm::detail::serializable_v<V>) {
+  } else if constexpr (std::is_enum_v<U>) {
+    /** VM / NTTP と同じく serialize_enum 経由で列挙子名を出力（未知値・ENABLE_ENUM=OFF は underlying 整数） */
+    (void)injamm::detail::serialize_enum(out, v, /*raw=*/true);
+  } else if constexpr (injamm::detail::is_std_optional_v<U>) {
+    if (v.has_value()) {
+      append_value(out, *v);
+    }
+#if INJAMM_CODEGEN_HAS_GLAZE
+  } else if constexpr (injamm::detail::serializable_v<U>) {
     serialize_value(out, v);
-  } else if constexpr (injamm::detail::ct_glz_reflectable<V>) {
-    if constexpr (::glz::write_supported<V, ::glz::JSON>) {
+  } else if constexpr (injamm::detail::ct_glz_reflectable<U>) {
+    if constexpr (::glz::write_supported<U, ::glz::JSON>) {
       std::string scratch;
       (void)::glz::write_json(v, scratch);
       out.append(scratch);
     }
+#endif
   } else {
     out.append(v);
   }
@@ -1021,11 +1183,18 @@ constexpr bool value_empty(V const& v) {
     return v == 0;
   } else if constexpr (injamm::detail::is_std_optional_v<V>) {
     return !v.has_value();
+#if INJAMM_CODEGEN_HAS_GLAZE
   } else if constexpr (injamm::detail::ct_glz_reflectable<V>) {
     // VM と同一: 構造体は空とみなさない（本体は実行されない）
     return false;
-  } else {
+#endif
+  } else if constexpr (requires { v.empty(); }) {
     return v.empty();
+  } else if constexpr (requires { v.begin(); v.end(); }) {
+    return v.begin() == v.end();
+  } else {
+    // 非反復の構造体（Glaze 非依存時含む）は VM と同じく空とみなさない
+    return false;
   }
 }
 
@@ -1044,47 +1213,139 @@ constexpr std::size_t value_size(V const& v) {
     return v.size();
   } else if constexpr (codegen_c_string_pointer_v<V>) {
     return v ? std::string_view{v}.size() : 0;
+#if INJAMM_CODEGEN_HAS_GLAZE
   } else if constexpr (injamm::detail::ct_glz_reflectable<V>) {
     (void)v;
     return 0;
+#endif
   } else if constexpr (requires { v.size(); }) {
     return v.size();
-  } else {
+  } else if constexpr (requires { v.begin(); v.end(); }) {
     /** size() を持たない iterable（std::forward_list 等）は begin()/end() で走査して数える
      *  （VM handle_emit_var_size の forward_iterable フォールバックと同一規則） */
     std::size_t n = 0;
     for (auto it = v.begin(), end = v.end(); it != end; ++it) ++n;
     return n;
+  } else {
+    (void)v;
+    return 0;
   }
 }
 
 template <class Buffer, typename V>
 inline void html_escape_append_value(Buffer& out, V const& v) {
-  if constexpr (codegen_unsupported_string_v<V>) {
-    static_assert(!codegen_unsupported_string_v<V>,
+  using U = std::remove_cvref_t<V>;
+  if constexpr (codegen_unsupported_string_v<U>) {
+    static_assert(!codegen_unsupported_string_v<U>,
                   "raw char arrays and volatile C strings are not supported by codegen output");
-  } else if constexpr (std::is_same_v<V, std::string> || std::is_same_v<V, std::string_view>) {
+  } else if constexpr (std::is_same_v<U, std::string> || std::is_same_v<U, std::string_view>) {
     html_escape_append(out, v);
-  } else if constexpr (codegen_c_string_pointer_v<V>) {
+  } else if constexpr (codegen_c_string_pointer_v<U>) {
     html_escape_append(out, v ? std::string_view{v} : std::string_view{});
-  } else if constexpr (std::is_same_v<V, bool>) {
+  } else if constexpr (std::is_same_v<U, bool>) {
     out.append(v ? "true" : "false");
-  } else if constexpr (std::is_arithmetic_v<V>) {
+  } else if constexpr (std::is_arithmetic_v<U>) {
     append_number(out, v);
-  } else if constexpr (std::is_enum_v<V>) {
-    html_escape_append(out, std::to_string(static_cast<std::underlying_type_t<V>>(v)));
-  } else if constexpr (injamm::detail::serializable_v<V>) {
+  } else if constexpr (std::is_enum_v<U>) {
+    /** VM / NTTP と同じく serialize_enum 経由で列挙子名を HTML エスケープ付き出力 */
+    (void)injamm::detail::serialize_enum(out, v, /*raw=*/false);
+  } else if constexpr (injamm::detail::is_std_optional_v<U>) {
+    if (v.has_value()) {
+      html_escape_append_value(out, *v);
+    }
+#if INJAMM_CODEGEN_HAS_GLAZE
+  } else if constexpr (injamm::detail::serializable_v<U>) {
     std::string scratch;
     serialize_value(scratch, v);
     html_escape_append(out, scratch);
-  } else if constexpr (injamm::detail::ct_glz_reflectable<V>) {
-    if constexpr (::glz::write_supported<V, ::glz::JSON>) {
+  } else if constexpr (injamm::detail::ct_glz_reflectable<U>) {
+    if constexpr (::glz::write_supported<U, ::glz::JSON>) {
       std::string scratch;
       (void)::glz::write_json(v, scratch);
       html_escape_append(out, scratch);
     }
+#endif
   } else {
     html_escape_append(out, v);
+  }
+}
+
+/** @brief フィルタ入力用に任意の値を _filtered へロードする（optional 展開・Glaze 有無の双方に対応） */
+template <class V>
+inline void codegen_load_filtered(std::string& out, V const& v) {
+  using U = std::remove_cvref_t<V>;
+  if constexpr (injamm::detail::is_std_optional_v<U>) {
+    out.clear();
+    if (v.has_value()) {
+      codegen_load_filtered(out, *v);
+    }
+  } else {
+#if INJAMM_CODEGEN_HAS_GLAZE
+    if constexpr (::injamm::detail::serializable_v<U>) {
+      out.clear();
+      ::injamm::detail::serialize_value(out, v);
+    } else if constexpr (::injamm::detail::ct_glz_reflectable<U>) {
+      out.clear();
+      (void)::glz::write_json(v, out);
+    } else {
+      out.assign(v.data(), v.size());
+    }
+#else
+    out.clear();
+    append_value(out, v);
+#endif
+  }
+}
+
+/** @brief to_json フィルタ用に値を _filtered へロードする */
+template <class V>
+inline void codegen_load_filtered_json(std::string& out, V const& v) {
+  codegen_load_filtered(out, v);
+}
+
+/** @brief format フィルタ用に型付き値をフォーマットして _filtered へロードする */
+template <class V>
+inline void codegen_load_filtered_formatted(std::string& out, V const& v, std::string_view fmt_str) {
+  using U = std::remove_cvref_t<V>;
+  if constexpr (injamm::detail::is_std_optional_v<U>) {
+    out.clear();
+    if (v.has_value()) {
+      codegen_load_filtered_formatted(out, *v, fmt_str);
+    }
+  } else {
+#if INJAMM_CODEGEN_HAS_GLAZE
+    if constexpr (::injamm::detail::is_chrono_time_point_v<U>) {
+      out.clear();
+      ::injamm::detail::serialize_chrono(out, v, fmt_str);
+    } else if constexpr (std::is_arithmetic_v<U> && !std::is_same_v<U, bool>) {
+      out.clear();
+      (void)::injamm::detail::serialize_formatted(out, v, fmt_str);
+    } else if constexpr (std::is_same_v<U, std::string> || std::is_same_v<U, std::string_view>) {
+      out.clear();
+      (void)::injamm::detail::serialize_formatted(out, ::injamm::detail::to_sv(v), fmt_str);
+    } else {
+      codegen_load_filtered(out, v);
+    }
+#else
+#if defined(__cpp_lib_format) && __cpp_lib_format >= 201907L
+    if constexpr ((std::is_arithmetic_v<U> && !std::is_same_v<U, bool>) ||
+                  std::is_same_v<U, std::string> || std::is_same_v<U, std::string_view>) {
+      out.clear();
+      std::string spec = "{:";
+      spec.append(fmt_str);
+      spec.push_back('}');
+      if constexpr (std::is_same_v<U, std::string> || std::is_same_v<U, std::string_view>) {
+        auto sv = ::injamm::detail::to_sv(v);
+        out = std::vformat(spec, std::make_format_args(sv));
+      } else {
+        out = std::vformat(spec, std::make_format_args(v));
+      }
+      return;
+    }
+#endif
+    (void)fmt_str;
+    codegen_load_filtered(out, v);
+#endif
   }
 }
 

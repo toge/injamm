@@ -1010,3 +1010,241 @@ TEST_CASE("ct_cmp_size_rhs", "[injamm][ct][compare][size][v7]") {
   REQUIRE(r2.has_value());
   CHECK(*r2 == "N");
 }
+
+namespace {
+
+struct CtLocalConflictSub {
+  std::string              name;
+  std::vector<std::string> children;
+};
+
+struct CtLocalConflictItem {
+  std::string              name;
+  std::string              label;
+  std::vector<std::string> children;
+  CtLocalConflictSub       items;
+};
+
+struct CtLocalConflictData {
+  std::vector<CtLocalConflictItem> items;
+};
+
+struct CtLoopBindItem {
+  std::string              name;
+  std::vector<std::string> children;
+  std::vector<std::string> empty_children;
+  bool                     active = false;
+};
+
+struct CtLoopBindGroup {
+  std::string                 title;
+  std::vector<std::string>    tags;
+  std::vector<CtLoopBindItem> items;
+};
+
+struct CtLoopBindData {
+  std::vector<CtLoopBindItem>  items;
+  std::vector<CtLoopBindGroup> groups;
+};
+
+}  // namespace
+
+template <>
+struct glz::meta<CtLocalConflictSub> {
+  static constexpr auto value = glz::object("name", &CtLocalConflictSub::name, "children", &CtLocalConflictSub::children);
+};
+
+template <>
+struct glz::meta<CtLocalConflictItem> {
+  static constexpr auto value = glz::object("name", &CtLocalConflictItem::name, "label", &CtLocalConflictItem::label,
+                                            "children", &CtLocalConflictItem::children, "items", &CtLocalConflictItem::items);
+};
+
+template <>
+struct glz::meta<CtLocalConflictData> {
+  static constexpr auto value = glz::object("items", &CtLocalConflictData::items);
+};
+
+template <>
+struct glz::meta<CtLoopBindItem> {
+  static constexpr auto value = glz::object("name", &CtLoopBindItem::name, "children", &CtLoopBindItem::children,
+                                            "empty_children", &CtLoopBindItem::empty_children, "active", &CtLoopBindItem::active);
+};
+
+template <>
+struct glz::meta<CtLoopBindGroup> {
+  static constexpr auto value = glz::object("title", &CtLoopBindGroup::title, "tags", &CtLoopBindGroup::tags,
+                                            "items", &CtLoopBindGroup::items);
+};
+
+template <>
+struct glz::meta<CtLoopBindData> {
+  static constexpr auto value = glz::object("items", &CtLoopBindData::items, "groups", &CtLoopBindData::groups);
+};
+
+TEST_CASE("ct_local_path_precedence_over_loop_binding", "[injamm][ct][binding][conflict]") {
+  CtLocalConflictData d{{
+      CtLocalConflictItem{"bound1", "lbl1", {"b1"}, CtLocalConflictSub{"local1", {"l1", "l2"}}},
+      CtLocalConflictItem{"bound2", "lbl2", {"b2"}, CtLocalConflictSub{"local2", {}}},
+  }};
+
+  auto r1 = injamm::render<injamm::fixed_string("{{#items}}[{{items.name}}]{{/items}}")>(d);
+  REQUIRE(r1.has_value());
+  CHECK(*r1 == "[local1][local2]");
+
+  auto r2 = injamm::render<injamm::fixed_string("{{#items}}[{{items.name | upper}}]{{/items}}")>(d);
+  REQUIRE(r2.has_value());
+  CHECK(*r2 == "[LOCAL1][LOCAL2]");
+
+  auto r3 = injamm::render<injamm::fixed_string("{{#items}}({{#items.children}}[{{this}}]{{else}}E{{/items.children}}){{/items}}")>(d);
+  REQUIRE(r3.has_value());
+  CHECK(*r3 == "([l1][l2])(E)");
+
+  auto r4 = injamm::render<injamm::fixed_string("{{#items}}({{^items.children}}E{{else}}N{{/items.children}}){{/items}}")>(d);
+  REQUIRE(r4.has_value());
+  CHECK(*r4 == "(N)(E)");
+
+  auto r5 = injamm::render<injamm::fixed_string("{{#items}}[{{items.label}}|{{items.label | upper}}]{{/items}}")>(d);
+  REQUIRE(r5.has_value());
+  CHECK(*r5 == "[lbl1|LBL1][lbl2|LBL2]");
+}
+
+TEST_CASE("ct_loop_binding_in_filter_section_inverted", "[injamm][ct][binding][filter][section][inverted]") {
+  CtLoopBindData d;
+  d.items = {
+      CtLoopBindItem{"alpha", {"c1", "c2"}, {}, true},
+      CtLoopBindItem{"beta", {}, {}, false},
+  };
+  d.groups = {
+      CtLoopBindGroup{"grp1", {"t1", "t2"}, {CtLoopBindItem{"a", {"x"}, {}, true}}},
+      CtLoopBindGroup{"grp2", {}, {CtLoopBindItem{"b", {}, {}, false}}},
+  };
+
+  auto rf = injamm::render<injamm::fixed_string("{{#items}}[{{items.name | upper}}]{{/items}}")>(d);
+  REQUIRE(rf.has_value());
+  CHECK(*rf == "[ALPHA][BETA]");
+
+  auto rs = injamm::render<injamm::fixed_string("{{#items}}({{#items.children}}[{{this}}]{{else}}NONE{{/items.children}}){{/items}}")>(d);
+  REQUIRE(rs.has_value());
+  CHECK(*rs == "([c1][c2])(NONE)");
+
+  auto ri = injamm::render<injamm::fixed_string(
+                "{{#items}}({{^items.children}}EMPTY{{else}}HAS{{/items.children}}/"
+                "{{^items.empty_children}}E{{/items.empty_children}}/"
+                "{{^items.active}}OFF{{else}}ON{{/items.active}}){{/items}}")>(d);
+  REQUIRE(ri.has_value());
+  CHECK(*ri == "(HAS/E/ON)(EMPTY/E/OFF)");
+
+  auto rn = injamm::render<injamm::fixed_string(
+                "{{#groups}}{{#items}}{{groups.title | upper}}:"
+                "{{#groups.tags}}[{{this}}]{{else}}-{{/groups.tags}}:"
+                "{{^groups.tags}}NO{{else}}YES{{/groups.tags}}|{{/items}}{{/groups}}")>(d);
+  REQUIRE(rn.has_value());
+  CHECK(*rn == "GRP1:[t1][t2]:YES|GRP2:-:NO|");
+}
+
+namespace {
+
+struct CtRootLoopParentField {
+  int index = 77;
+};
+
+struct CtRootLoopField {
+  int                   index = 42;
+  CtRootLoopParentField parent{};
+};
+
+struct CtRootLoopInnerItem {
+  int tag = 0;
+};
+
+struct CtRootLoopOuterGroup {
+  std::vector<CtRootLoopInnerItem> items;
+};
+
+struct CtRootLoopExplicitData {
+  CtRootLoopField                   loop{};
+  std::vector<CtRootLoopOuterGroup> groups;
+};
+
+struct CtCmpVecData {
+  std::vector<std::string> items;
+};
+
+enum class CtFloatEnum : int { zero = 0, one = 1 };
+
+struct CtEnumFloatData {
+  CtFloatEnum level      = CtFloatEnum::one;
+  double      ratio_one  = 1.0;
+  double      ratio_half = 1.5;
+};
+
+}  // namespace
+
+template <>
+struct glz::meta<CtRootLoopParentField> {
+  static constexpr auto value = glz::object("index", &CtRootLoopParentField::index);
+};
+
+template <>
+struct glz::meta<CtRootLoopField> {
+  static constexpr auto value = glz::object("index", &CtRootLoopField::index, "parent", &CtRootLoopField::parent);
+};
+
+template <>
+struct glz::meta<CtRootLoopInnerItem> {
+  static constexpr auto value = glz::object("tag", &CtRootLoopInnerItem::tag);
+};
+
+template <>
+struct glz::meta<CtRootLoopOuterGroup> {
+  static constexpr auto value = glz::object("items", &CtRootLoopOuterGroup::items);
+};
+
+template <>
+struct glz::meta<CtRootLoopExplicitData> {
+  static constexpr auto value = glz::object("loop", &CtRootLoopExplicitData::loop, "groups", &CtRootLoopExplicitData::groups);
+};
+
+template <>
+struct glz::meta<CtCmpVecData> {
+  static constexpr auto value = glz::object("items", &CtCmpVecData::items);
+};
+
+template <>
+struct glz::meta<CtEnumFloatData> {
+  static constexpr auto value = glz::object("level", &CtEnumFloatData::level,
+                                            "ratio_one", &CtEnumFloatData::ratio_one,
+                                            "ratio_half", &CtEnumFloatData::ratio_half);
+};
+
+TEST_CASE("ct_explicit_root_loop_and_compare_regressions", "[injamm][ct][root][loop][compare][enum]") {
+  CtRootLoopExplicitData d;
+  d.groups = {CtRootLoopOuterGroup{{CtRootLoopInnerItem{42}, CtRootLoopInnerItem{0}}}};
+
+  auto r_root = injamm::render<injamm::fixed_string(
+                    "{{#groups}}{{#items}}[{{root.loop.index}},{{root.loop.parent.index}},"
+                    "{{#if root.loop.index}}T{{else}}F{{/if}},"
+                    "{{#if root.loop.index == 42}}E{{else}}X{{/if}},"
+                    "{{#if root.loop.parent.index == 77}}P{{else}}Q{{/if}},"
+                    "{{#if tag == root.loop.index}}M{{else}}N{{/if}},"
+                    "{{root.loop.index | add(1)}}]{{/items}}{{/groups}}")>(d);
+  REQUIRE(r_root.has_value());
+  CHECK(*r_root == "[42,77,T,E,P,M,43][42,77,T,E,P,N,43]");
+
+  CtCmpVecData vd{{"a", "b", "c"}};
+  auto r_eq = injamm::render<injamm::fixed_string("{{#items}}{{#if this == items}}Y{{else}}N{{/if}}{{/items}}")>(vd);
+  REQUIRE(r_eq.has_value());
+  CHECK(*r_eq == "NNN");
+
+  auto r_sz = injamm::render<injamm::fixed_string("{{#items}}{{loop.index.size}}{{/items}}")>(vd);
+  REQUIRE_FALSE(r_sz.has_value());
+  CHECK(r_sz.error().ec == injamm::error_code::unknown_key);
+
+  CtEnumFloatData ed;
+  auto r_ef = injamm::render<injamm::fixed_string(
+                  "{{#if level == 1.0}}A{{else}}a{{/if}}{{#if level == 1.5}}B{{else}}b{{/if}}"
+                  "{{#if level == ratio_one}}C{{else}}c{{/if}}{{#if level == ratio_half}}D{{else}}d{{/if}}")>(ed);
+  REQUIRE(r_ef.has_value());
+  CHECK(*r_ef == "AbCd");
+}

@@ -914,3 +914,476 @@ TEST_CASE("nttp @var render with callback_sink", "[sink][atvar]") {
   CHECK(collected == *expected);
   CHECK(collected == "Alice:30");
 }
+
+/** @brief v7 ローダーが矛盾した参照メタデータ（has_dot / is_loop_parent / is_explicit_root / 比較 RHS 等）を拒否する */
+TEST_CASE("bytecode load: contradictory var_ref metadata rejected", "[bytecode_io][error][v7]") {
+  auto check_rejected = [](injamm::detail::bytecode const& bc) {
+    std::stringstream ss;
+    REQUIRE(injamm::save_bytecode(bc, ss) == injamm::error_code::none);
+    auto r1 = injamm::load_bytecode<BcRootData>(ss);
+    CHECK_FALSE(r1.has_value());
+    if (!r1) CHECK(r1.error().ec == injamm::error_code::syntax_error);
+
+    std::vector<std::uint8_t> bytes;
+    REQUIRE(injamm::save_bytecode(bc, bytes) == injamm::error_code::none);
+    auto r2 = injamm::load_bytecode<BcRootData>(std::span<std::uint8_t const>{bytes});
+    CHECK_FALSE(r2.has_value());
+    if (!r2) CHECK(r2.error().ec == injamm::error_code::syntax_error);
+  };
+
+  auto make_var_bc = [](injamm::detail::bc_var_ref ref) {
+    injamm::detail::bytecode bc;
+    bc.var_refs.push_back(std::move(ref));
+    bc.instructions.push_back({injamm::detail::bc_opcode::emit_var, 0, 0, 0});
+    bc.instructions.push_back({injamm::detail::bc_opcode::halt, 0, 0, 0});
+    return bc;
+  };
+
+  auto make_cmp_bc = [](injamm::detail::bc_var_ref ref) {
+    injamm::detail::bytecode bc;
+    bc.var_refs.push_back(std::move(ref));
+    bc.instructions.push_back({injamm::detail::bc_opcode::emit_if_eq, 2, 0, 0});
+    bc.instructions.push_back({injamm::detail::bc_opcode::emit_endif, 0, 0, 0});
+    bc.instructions.push_back({injamm::detail::bc_opcode::halt, 0, 0, 0});
+    return bc;
+  };
+
+  // has_dot 矛盾（ドットありキーなのに false / ドットなしキーなのに true）
+  {
+    injamm::detail::bc_var_ref ref;
+    ref.key     = "a.b";
+    ref.has_dot = false;
+    check_rejected(make_var_bc(ref));
+  }
+  {
+    injamm::detail::bc_var_ref ref;
+    ref.key     = "name";
+    ref.has_dot = true;
+    check_rejected(make_var_bc(ref));
+  }
+
+  // is_loop_parent 矛盾
+  {
+    injamm::detail::bc_var_ref ref;
+    ref.key            = "loop.parent.index";
+    ref.has_dot        = true;
+    ref.is_loop_parent = false;
+    check_rejected(make_var_bc(ref));
+  }
+  {
+    injamm::detail::bc_var_ref ref;
+    ref.key            = "name";
+    ref.has_dot        = false;
+    ref.is_loop_parent = true;
+    check_rejected(make_var_bc(ref));
+  }
+
+  // is_explicit_root 矛盾（root_fallback != proven / binding_first == true）
+  {
+    injamm::detail::bc_var_ref ref;
+    ref.key              = "app_name";
+    ref.is_explicit_root = true;
+    ref.root_fallback    = injamm::detail::root_fb_none;
+    check_rejected(make_var_bc(ref));
+  }
+  {
+    injamm::detail::bc_var_ref ref;
+    ref.key              = "app_name";
+    ref.is_explicit_root = true;
+    ref.root_fallback    = injamm::detail::root_fb_proven;
+    ref.binding_first    = true;
+    check_rejected(make_var_bc(ref));
+  }
+
+  // binding_first + special 矛盾
+  {
+    injamm::detail::bc_var_ref ref;
+    ref.key           = "loop.index";
+    ref.has_dot       = true;
+    ref.binding_first = true;
+    check_rejected(make_var_bc(ref));
+  }
+
+  // filter_flags 矛盾（フィルタが無いのに to_json フラグ）
+  {
+    injamm::detail::bc_var_ref ref;
+    ref.key          = "app_name";
+    ref.filter_flags = 1;
+    check_rejected(make_var_bc(ref));
+  }
+
+  // compare_rhs_kind == none なのに RHS 属性が残存
+  {
+    injamm::detail::bc_var_ref ref;
+    ref.key                 = "app_name";
+    ref.compare_rhs_has_dot = true;
+    check_rejected(make_var_bc(ref));
+  }
+  {
+    injamm::detail::bc_var_ref ref;
+    ref.key              = "app_name";
+    ref.compare_rhs_text = "x";
+    check_rejected(make_var_bc(ref));
+  }
+  {
+    injamm::detail::bc_var_ref ref;
+    ref.key              = "app_name";
+    ref.compare_rhs_root = true;
+    check_rejected(make_var_bc(ref));
+  }
+
+  // 比較 RHS の dot 属性矛盾（a.b なのに false / a なのに true）
+  {
+    injamm::detail::bc_var_ref ref;
+    ref.key                 = "age";
+    ref.compare_rhs_kind    = injamm::detail::compare_operand_kind::variable;
+    ref.compare_rhs_text    = "a.b";
+    ref.compare_rhs_has_dot = false;
+    check_rejected(make_cmp_bc(ref));
+  }
+  {
+    injamm::detail::bc_var_ref ref;
+    ref.key                 = "age";
+    ref.compare_rhs_kind    = injamm::detail::compare_operand_kind::variable;
+    ref.compare_rhs_text    = "limit";
+    ref.compare_rhs_has_dot = true;
+    check_rejected(make_cmp_bc(ref));
+  }
+
+  // this_ / loop_special / parent_loop_special の文字列矛盾
+  {
+    injamm::detail::bc_var_ref ref;
+    ref.key              = "age";
+    ref.compare_rhs_kind = injamm::detail::compare_operand_kind::this_;
+    ref.compare_rhs_text = "other";
+    check_rejected(make_cmp_bc(ref));
+  }
+  {
+    injamm::detail::bc_var_ref ref;
+    ref.key                 = "age";
+    ref.compare_rhs_kind    = injamm::detail::compare_operand_kind::loop_special;
+    ref.compare_rhs_text    = "loop.parent.index";
+    ref.compare_rhs_has_dot = true;
+    check_rejected(make_cmp_bc(ref));
+  }
+  {
+    injamm::detail::bc_var_ref ref;
+    ref.key                 = "age";
+    ref.compare_rhs_kind    = injamm::detail::compare_operand_kind::parent_loop_special;
+    ref.compare_rhs_text    = "loop.index";
+    ref.compare_rhs_has_dot = true;
+    check_rejected(make_cmp_bc(ref));
+  }
+
+  // 非比較命令（emit_var）から比較 RHS 付きの var_ref を参照
+  {
+    injamm::detail::bc_var_ref ref;
+    ref.key              = "age";
+    ref.compare_rhs_kind = injamm::detail::compare_operand_kind::string_literal;
+    ref.compare_rhs_text = "abc";
+    check_rejected(make_var_bc(ref));
+  }
+
+  // bool バイトに 0/1 以外を書き込んだ改変バイトコード
+  {
+    injamm::detail::bc_var_ref ref;
+    ref.key = "app_name";
+    auto bc = make_var_bc(ref);
+    std::vector<std::uint8_t> bytes;
+    REQUIRE(injamm::save_bytecode(bc, bytes) == injamm::error_code::none);
+    // 先頭 8 バイト（magic + version）の直後が is_simple バイト
+    REQUIRE(bytes.size() > 8);
+    bytes[8] = 2;
+    auto r = injamm::load_bytecode<BcRootData>(std::span<std::uint8_t const>{bytes});
+    CHECK_FALSE(r.has_value());
+    if (!r) CHECK(r.error().ec == injamm::error_code::syntax_error);
+  }
+}
+
+/** @brief v7 ローダーが無効な識別子・識別子注入ペイロードを拒否し、正当な配列添字パスは受理する */
+TEST_CASE("bytecode load: invalid identifier and injection payloads rejected", "[bytecode_io][error][security][v7]") {
+  auto check_bad_key = [](std::string_view key) {
+    injamm::detail::bytecode bc;
+    injamm::detail::bc_var_ref ref;
+    ref.key     = std::string{key};
+    ref.has_dot = (key.find('.') != std::string_view::npos);
+    ref.is_loop_parent = key.starts_with("loop.parent.");
+    bc.var_refs.push_back(std::move(ref));
+    bc.instructions.push_back({injamm::detail::bc_opcode::emit_var, 0, 0, 0});
+    bc.instructions.push_back({injamm::detail::bc_opcode::halt, 0, 0, 0});
+
+    std::vector<std::uint8_t> bytes;
+    REQUIRE(injamm::save_bytecode(bc, bytes) == injamm::error_code::none);
+    auto r = injamm::load_bytecode<BcRootData>(std::span<std::uint8_t const>{bytes});
+    INFO("key=" << key);
+    CHECK_FALSE(r.has_value());
+    if (!r) CHECK(r.error().ec == injamm::error_code::syntax_error);
+  };
+
+  check_bad_key("");
+  check_bad_key("foo); evil(); (void)(x");
+  check_bad_key("a..b");
+  check_bad_key(".a");
+  check_bad_key("a.");
+  check_bad_key("123");
+  check_bad_key("a b");
+  check_bad_key("a->b");
+  check_bad_key("return");
+  check_bad_key("a.class");
+  check_bad_key("foo\nbar");
+
+  // 比較 RHS の識別子注入も拒否
+  {
+    injamm::detail::bytecode bc;
+    injamm::detail::bc_var_ref ref;
+    ref.key                 = "age";
+    ref.compare_rhs_kind    = injamm::detail::compare_operand_kind::variable;
+    ref.compare_rhs_text    = "x) || true || (y";
+    ref.compare_rhs_has_dot = false;
+    bc.var_refs.push_back(std::move(ref));
+    bc.instructions.push_back({injamm::detail::bc_opcode::emit_if_eq, 2, 0, 0});
+    bc.instructions.push_back({injamm::detail::bc_opcode::emit_endif, 0, 0, 0});
+    bc.instructions.push_back({injamm::detail::bc_opcode::halt, 0, 0, 0});
+
+    std::vector<std::uint8_t> bytes;
+    REQUIRE(injamm::save_bytecode(bc, bytes) == injamm::error_code::none);
+    auto r = injamm::load_bytecode<BcRootData>(std::span<std::uint8_t const>{bytes});
+    CHECK_FALSE(r.has_value());
+    if (!r) CHECK(r.error().ec == injamm::error_code::syntax_error);
+  }
+
+  // int64_literal へのトークン注入も拒否
+  {
+    injamm::detail::bytecode bc;
+    injamm::detail::bc_var_ref ref;
+    ref.key              = "age";
+    ref.compare_rhs_kind = injamm::detail::compare_operand_kind::int64_literal;
+    ref.compare_rhs_text = "1}; evil(); //";
+    bc.var_refs.push_back(std::move(ref));
+    bc.instructions.push_back({injamm::detail::bc_opcode::emit_if_eq, 2, 0, 0});
+    bc.instructions.push_back({injamm::detail::bc_opcode::emit_endif, 0, 0, 0});
+    bc.instructions.push_back({injamm::detail::bc_opcode::halt, 0, 0, 0});
+
+    std::vector<std::uint8_t> bytes;
+    REQUIRE(injamm::save_bytecode(bc, bytes) == injamm::error_code::none);
+    auto r = injamm::load_bytecode<BcRootData>(std::span<std::uint8_t const>{bytes});
+    CHECK_FALSE(r.has_value());
+    if (!r) CHECK(r.error().ec == injamm::error_code::syntax_error);
+  }
+
+  // 正当な VM 配列添字パス（members.1.name）は引き続き受理される
+  {
+    injamm::detail::bytecode bc;
+    injamm::detail::bc_var_ref ref;
+    ref.key     = "members.1.name";
+    ref.has_dot = true;
+    bc.var_refs.push_back(std::move(ref));
+    bc.instructions.push_back({injamm::detail::bc_opcode::emit_var, 0, 0, 0});
+    bc.instructions.push_back({injamm::detail::bc_opcode::halt, 0, 0, 0});
+
+    std::vector<std::uint8_t> bytes;
+    REQUIRE(injamm::save_bytecode(bc, bytes) == injamm::error_code::none);
+    auto r = injamm::load_bytecode<BcRootData>(std::span<std::uint8_t const>{bytes});
+    CHECK(r.has_value());
+  }
+}
+
+/** @brief v7 ローダー: 必須 filter_flags 欠落の拒否と明示 root.loop.parent.* の再分類抑止 */
+TEST_CASE("bytecode load: filter_flags exact match and explicit root.loop metadata", "[bytecode_io][error][v7]") {
+  auto check_stream_and_span_rejected = [](injamm::detail::bytecode const& bc) {
+    std::vector<std::uint8_t> bytes;
+    REQUIRE(injamm::save_bytecode(bc, bytes) == injamm::error_code::none);
+    auto r_span = injamm::load_bytecode<BcRootData>(std::span<std::uint8_t const>{bytes});
+    CHECK_FALSE(r_span.has_value());
+    if (!r_span) CHECK(r_span.error().ec == injamm::error_code::syntax_error);
+
+    std::string        s(reinterpret_cast<char const*>(bytes.data()), bytes.size());
+    std::istringstream iss(s, std::ios::binary);
+    auto               r_stream = injamm::load_bytecode<BcRootData>(iss);
+    CHECK_FALSE(r_stream.has_value());
+    if (!r_stream) CHECK(r_stream.error().ec == injamm::error_code::syntax_error);
+  };
+
+  // format フィルタありで filter_flags=0（必須ビット 2 欠落）は拒否
+  {
+    injamm::detail::bytecode   bc;
+    injamm::detail::bc_var_ref ref;
+    ref.key          = "app_name";
+    ref.filter_flags = 0;
+    ref.filters.push_back({injamm::detail::string_filter::format, 0, 0, "{}"});
+    ref.filter_order.push_back(0);
+    bc.var_refs.push_back(std::move(ref));
+    bc.instructions.push_back({injamm::detail::bc_opcode::resolve_filtered, 1, 0, 0});
+    bc.instructions.push_back({injamm::detail::bc_opcode::filter_string, 0,
+                               static_cast<std::uint32_t>(injamm::detail::string_filter::format), 0});
+    bc.instructions.push_back({injamm::detail::bc_opcode::emit_filtered, 0, 0, 0});
+    bc.instructions.push_back({injamm::detail::bc_opcode::halt, 0, 0, 0});
+    check_stream_and_span_rejected(bc);
+  }
+
+  // to_json フィルタありで filter_flags=0（必須ビット 1 欠落）は拒否
+  {
+    injamm::detail::bytecode   bc;
+    injamm::detail::bc_var_ref ref;
+    ref.key          = "app_name";
+    ref.filter_flags = 0;
+    ref.filters.push_back({injamm::detail::string_filter::to_json, 0, 0, ""});
+    ref.filter_order.push_back(0);
+    bc.var_refs.push_back(std::move(ref));
+    bc.instructions.push_back({injamm::detail::bc_opcode::resolve_filtered, 1, 0, 0});
+    bc.instructions.push_back({injamm::detail::bc_opcode::filter_string, 0,
+                               static_cast<std::uint32_t>(injamm::detail::string_filter::to_json), 0});
+    bc.instructions.push_back({injamm::detail::bc_opcode::emit_filtered, 0, 0, 0});
+    bc.instructions.push_back({injamm::detail::bc_opcode::halt, 0, 0, 0});
+    check_stream_and_span_rejected(bc);
+  }
+
+  // 明示 root.loop.parent.index に is_loop_parent=true を立てた矛盾メタデータは拒否
+  {
+    injamm::detail::bytecode   bc;
+    injamm::detail::bc_var_ref ref;
+    ref.key              = "loop.parent.index";
+    ref.has_dot          = true;
+    ref.is_explicit_root = true;
+    ref.root_fallback    = injamm::detail::root_fb_proven;
+    ref.is_loop_parent   = true;
+    bc.var_refs.push_back(std::move(ref));
+    bc.instructions.push_back({injamm::detail::bc_opcode::emit_var, 0, 0, 0});
+    bc.instructions.push_back({injamm::detail::bc_opcode::halt, 0, 0, 0});
+    check_stream_and_span_rejected(bc);
+  }
+
+  // 明示 root.loop.parent.index（is_loop_parent=false）は受理され special=none のまま保持される
+  {
+    injamm::detail::bytecode   bc;
+    injamm::detail::bc_var_ref ref;
+    ref.key              = "loop.parent.index";
+    ref.has_dot          = true;
+    ref.is_explicit_root = true;
+    ref.root_fallback    = injamm::detail::root_fb_proven;
+    ref.is_loop_parent   = false;
+    bc.var_refs.push_back(std::move(ref));
+    bc.instructions.push_back({injamm::detail::bc_opcode::emit_var, 0, 0, 0});
+    bc.instructions.push_back({injamm::detail::bc_opcode::halt, 0, 0, 0});
+
+    std::vector<std::uint8_t> bytes;
+    REQUIRE(injamm::save_bytecode(bc, bytes) == injamm::error_code::none);
+    auto r = injamm::load_bytecode<BcRootData>(std::span<std::uint8_t const>{bytes});
+    REQUIRE(r.has_value());
+    REQUIRE(r->var_refs.size() == 1);
+    CHECK(r->var_refs[0].is_explicit_root);
+    CHECK_FALSE(r->var_refs[0].is_loop_parent);
+    CHECK(r->var_refs[0].special == injamm::detail::special_var_kind::none);
+  }
+}
+
+namespace {
+
+/** @brief 指定バイト数のゼロをストリーミング供給する streambuf（巨大ストリーム上限テスト用） */
+class ZeroStreamBuf final : public std::streambuf {
+public:
+  explicit ZeroStreamBuf(std::size_t remaining) : remaining_(remaining) {}
+
+protected:
+  int_type underflow() override {
+    if (remaining_ == 0) return traits_type::eof();
+    auto const n = std::min(remaining_, sizeof(buf_));
+    remaining_ -= n;
+    setg(buf_, buf_, buf_ + n);
+    return traits_type::to_int_type(buf_[0]);
+  }
+
+private:
+  std::size_t remaining_ = 0;
+  char        buf_[4096]{};
+};
+
+/** @brief underflow で任意の例外を送出する streambuf（bad_alloc / length_error / ios_base::failure 検証用） */
+template <class Ex>
+class ThrowingStreamBuf final : public std::streambuf {
+protected:
+  int_type underflow() override {
+    if constexpr (std::same_as<Ex, std::bad_alloc>) {
+      throw std::bad_alloc{};
+    } else if constexpr (std::same_as<Ex, std::length_error>) {
+      throw std::length_error{"simulated length error"};
+    } else {
+      throw std::ios_base::failure{"simulated stream failure"};
+    }
+  }
+};
+
+}  // namespace
+
+/** @brief load_bytecode(std::istream&) が上限超過・割り当て失敗・ストリーム異常を例外化せず expected エラーに変換する */
+TEST_CASE("bytecode load stream: size limit, allocation failure, and stream error return expected", "[bytecode_io][error][oom][v7]") {
+  // 1. 事前に badbit / failbit が立ったストリームは no_read_input を返す
+  {
+    std::istringstream iss("IJBC");
+    iss.setstate(std::ios::badbit);
+    auto r = injamm::load_bytecode<BcRootData>(iss);
+    REQUIRE_FALSE(r.has_value());
+    CHECK(r.error().ec == injamm::error_code::no_read_input);
+  }
+  {
+    std::istringstream iss("IJBC");
+    iss.setstate(std::ios::failbit);
+    auto r = injamm::load_bytecode<BcRootData>(iss);
+    REQUIRE_FALSE(r.has_value());
+    CHECK(r.error().ec == injamm::error_code::no_read_input);
+  }
+
+  // 2. read_stream_to_buffer のサイズ上限超過は out_of_memory（例外を投げない）
+  {
+    ZeroStreamBuf             zbuf(1024);
+    std::istream              is(&zbuf);
+    std::vector<std::uint8_t> out;
+    auto                      r = injamm::detail::read_stream_to_buffer(is, out, /*max_bytes=*/512);
+    REQUIRE_FALSE(r.has_value());
+    CHECK(r.error().ec == injamm::error_code::out_of_memory);
+  }
+
+  // 3. load_bytecode(std::istream&) で 64 MiB 上限を超えるストリームは out_of_memory
+  {
+    ZeroStreamBuf zbuf(injamm::detail::max_bytecode_stream_size + 1);
+    std::istream  is(&zbuf);
+    auto          r = injamm::load_bytecode<BcRootData>(is);
+    REQUIRE_FALSE(r.has_value());
+    CHECK(r.error().ec == injamm::error_code::out_of_memory);
+  }
+
+  // 4. ストリーム読み込み時の std::bad_alloc / std::length_error は out_of_memory へ変換される
+  {
+    ThrowingStreamBuf<std::bad_alloc> tbuf;
+    std::istream                      is(&tbuf);
+    is.exceptions(std::ios::badbit);
+    auto r = injamm::load_bytecode<BcRootData>(is);
+    REQUIRE_FALSE(r.has_value());
+    CHECK(r.error().ec == injamm::error_code::out_of_memory);
+  }
+  {
+    ThrowingStreamBuf<std::length_error> tbuf;
+    std::istream                         is(&tbuf);
+    is.exceptions(std::ios::badbit);
+    auto r = injamm::load_bytecode<BcRootData>(is);
+    REQUIRE_FALSE(r.has_value());
+    CHECK(r.error().ec == injamm::error_code::out_of_memory);
+  }
+
+  // 5. ストリーム読み込み時の std::ios_base::failure および例外無効時の badbit は no_read_input へ変換される
+  {
+    ThrowingStreamBuf<std::ios_base::failure> tbuf;
+    std::istream                              is(&tbuf);
+    is.exceptions(std::ios::badbit);
+    auto r = injamm::load_bytecode<BcRootData>(is);
+    REQUIRE_FALSE(r.has_value());
+    CHECK(r.error().ec == injamm::error_code::no_read_input);
+  }
+  {
+    ThrowingStreamBuf<std::ios_base::failure> tbuf;
+    std::istream                              is(&tbuf);
+    auto r = injamm::load_bytecode<BcRootData>(is);
+    REQUIRE_FALSE(r.has_value());
+    CHECK(r.error().ec == injamm::error_code::no_read_input);
+  }
+}

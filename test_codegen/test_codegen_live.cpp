@@ -267,6 +267,7 @@ int run_partial_loop_parent_checks(CaseData const& d, CaseData const& d2);
 int run_partial_sec_else_checks(CaseData const& d, CaseData const& d2);
 int run_partial_error_key_checks(CaseData const& d, CaseData const& d2);
 int run_namespace_composition_checks(CaseData const& d);
+int run_binding_regression_checks();
 
 int main() {
   // truthy 側データセット
@@ -1222,6 +1223,7 @@ int main() {
     std::cerr << "FAIL [public partial comparison loop context]\n";
   }
   live_test_count += run_namespace_composition_checks(d);
+  live_test_count += run_binding_regression_checks();
 
   std::cout << "\n=== 結果: " << live_pass_count << "/" << live_test_count << " passed ===\n";
   return (live_pass_count == live_test_count) ? 0 : 1;

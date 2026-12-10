@@ -72,11 +72,11 @@ jobs:
             -DCMAKE_TOOLCHAIN_FILE=$HOME/vcpkg/scripts/buildsystems/vcpkg.cmake
 
       - name: Build
-        # GCC はテスト TU 1 件あたり最大約 6GB 使うため並列 2 に制限する（16GB ランナーでの OOM 回避）。
-        run: cmake --build build --parallel 2
+        # テンプレート実体化のメモリ消費を抑えるため並列度 1 でビルド・テストする。
+        run: cmake --build build --parallel 1
 
       - name: Test
-        run: ctest --test-dir build -V
+        run: ctest --test-dir build -V -j1
 
   build-arm64:
     runs-on: ubuntu-24.04-arm
@@ -121,10 +121,10 @@ jobs:
             -DCMAKE_TOOLCHAIN_FILE=$HOME/vcpkg/scripts/buildsystems/vcpkg.cmake
 
       - name: Build
-        run: cmake --build build-arm64 --parallel 2
+        run: cmake --build build-arm64 --parallel 1
 
       - name: Test
-        run: ctest --test-dir build-arm64 -V
+        run: ctest --test-dir build-arm64 -V -j1
 
   no-enum:
     runs-on: ubuntu-latest
@@ -169,10 +169,10 @@ jobs:
             -DENABLE_ENUM=OFF
 
       - name: Build
-        run: cmake --build build-noenum --parallel 2
+        run: cmake --build build-noenum --parallel 1
 
       - name: Test
-        run: ctest --test-dir build-noenum -V
+        run: ctest --test-dir build-noenum -V -j1
 
   sanitizer:
     runs-on: ubuntu-latest
@@ -223,7 +223,7 @@ jobs:
         run: cmake --build build --parallel 1
 
       - name: Test
-        run: ctest --test-dir build -V
+        run: ctest --test-dir build -V -j1
 
   windows-msvc:
     runs-on: windows-latest
@@ -250,13 +250,13 @@ jobs:
         shell: cmd
 
       - name: Configure
-        run: cmake -B build -S . -DCMAKE_TOOLCHAIN_FILE=C:\vcpkg\scripts\buildsystems\vcpkg.cmake
+        run: cmake -B build -S . -DCMAKE_TOOLCHAIN_FILE=C:\vcpkg\scripts\buildsystems\vcpkg.cmake -DBUILD_UTIL=ON
 
       - name: Build
-        run: cmake --build build --config Release
+        run: cmake --build build --config Release --parallel 1
 
       - name: Test
-        run: ctest --test-dir build -V -C Release
+        run: ctest --test-dir build -V -C Release -j1
 
   windows-no-enum:
     runs-on: windows-latest
@@ -286,10 +286,10 @@ jobs:
         run: cmake -B build-noenum -S . -DCMAKE_TOOLCHAIN_FILE=C:\vcpkg\scripts\buildsystems\vcpkg.cmake -DENABLE_ENUM=OFF
 
       - name: Build
-        run: cmake --build build-noenum --config Release
+        run: cmake --build build-noenum --config Release --parallel 1
 
       - name: Test
-        run: ctest --test-dir build-noenum -V -C Release
+        run: ctest --test-dir build-noenum -V -C Release -j1
 
   linux-clang:
     runs-on: ubuntu-latest
@@ -339,10 +339,10 @@ jobs:
             -DCMAKE_CXX_COMPILER=clang++
 
       - name: Build
-        run: cmake --build build
+        run: cmake --build build --parallel 1
 
       - name: Test
-        run: ctest --test-dir build -V
+        run: ctest --test-dir build -V -j1
 
   clang-no-enum:
     runs-on: ubuntu-latest
@@ -383,10 +383,10 @@ jobs:
             -DENABLE_ENUM=OFF
 
       - name: Build
-        run: cmake --build build-noenum
+        run: cmake --build build-noenum --parallel 1
 
       - name: Test
-        run: ctest --test-dir build-noenum -V
+        run: ctest --test-dir build-noenum -V -j1
 
   emscripten:
     runs-on: ubuntu-latest
@@ -426,11 +426,11 @@ jobs:
       - name: Build
         run: |
           source /opt/emsdk/emsdk_env.sh
-          cmake --build build
+          cmake --build build --parallel 1
       - name: Test
         run: |
           source /opt/emsdk/emsdk_env.sh
-          ctest --test-dir build -V
+          ctest --test-dir build -V -j1
 
   linux-wasip1:
     runs-on: ubuntu-latest
@@ -493,7 +493,7 @@ jobs:
             -DCMAKE_C_FLAGS="-O3 -msimd128" \
             -DBUILD_TEST=OFF \
             -DBUILD_EXAMPLE=OFF
-          cmake --build build
+          cmake --build build --parallel 1
           file build/test_no_exceptions | grep -q WebAssembly
 
       - name: Run WASM binary with wasmtime (wasip1)
@@ -570,7 +570,7 @@ jobs:
             -DCMAKE_C_FLAGS="-O3 -msimd128" \
             -DBUILD_TEST=OFF \
             -DBUILD_EXAMPLE=OFF
-          cmake --build build
+          cmake --build build --parallel 1
           file build/test_no_exceptions | grep -q WebAssembly
 
       - name: Run WASM binary with wasmtime (wasip2)
@@ -609,10 +609,10 @@ jobs:
         run: cmake -B build -S . -G Ninja -DCMAKE_TOOLCHAIN_FILE=$HOME/vcpkg/scripts/buildsystems/vcpkg.cmake
 
       - name: Build
-        run: cmake --build build
+        run: cmake --build build --parallel 1
 
       - name: Test
-        run: ctest --test-dir build -V
+        run: ctest --test-dir build -V -j1
 
   macos-no-enum:
     runs-on: macos-latest
@@ -647,10 +647,10 @@ jobs:
         run: cmake -B build-noenum -S . -G Ninja -DCMAKE_TOOLCHAIN_FILE=$HOME/vcpkg/scripts/buildsystems/vcpkg.cmake -DENABLE_ENUM=OFF
 
       - name: Build
-        run: cmake --build build-noenum
+        run: cmake --build build-noenum --parallel 1
 
       - name: Test
-        run: ctest --test-dir build-noenum -V
+        run: ctest --test-dir build-noenum -V -j1
 
   clang-sanitizer:
     runs-on: ubuntu-latest
@@ -697,4 +697,66 @@ jobs:
         run: cmake --build build --parallel 1
 
       - name: Test
-        run: ctest --test-dir build -V
+        run: ctest --test-dir build -V -j1
+
+  codegen:
+    runs-on: ubuntu-latest
+    container: fedora:44
+
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [gcc, clang]
+
+    env:
+      CC: ${{ matrix.compiler == 'gcc' && 'gcc' || 'clang' }}
+      CXX: ${{ matrix.compiler == 'gcc' && 'g++' || 'clang++' }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          if [ "${{ matrix.compiler }}" = "clang" ]; then
+            dnf install -y clang cmake ninja-build git curl zip unzip tar
+          else
+            dnf install -y gcc-c++ cmake ninja-build git curl zip unzip tar
+          fi
+
+      - name: Check compiler version
+        run: $CXX --version
+
+      - name: Restore vcpkg cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/vcpkg
+            build/vcpkg_installed
+          key: ${{ runner.os }}-fedora-44-codegen-${{ matrix.compiler }}-vcpkg-${{ hashFiles('vcpkg.json') }}
+          restore-keys: |
+            ${{ runner.os }}-fedora-44-codegen-${{ matrix.compiler }}-vcpkg-
+
+      - name: Install vcpkg
+        run: |
+          if [ ! -d ~/vcpkg ]; then
+            git clone https://github.com/microsoft/vcpkg.git ~/vcpkg
+            ~/vcpkg/bootstrap-vcpkg.sh
+          fi
+
+      - name: Configure (BUILD_UTIL=ON)
+        run: |
+          cmake -B build -S . -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE=$HOME/vcpkg/scripts/buildsystems/vcpkg.cmake \
+            -DBUILD_UTIL=ON \
+            -DBUILD_TEST=ON \
+            -DBUILD_EXAMPLE=OFF
+
+      - name: Build codegen utilities and tests
+        # test_codegen_live のテンプレート実体化はメモリ消費が大きいため直列でビルドする。
+        run: |
+          cmake --build build \
+            --target injamm_bc injamm_codegen test_codegen test_ct_if test_codegen_ext test_codegen_nosimd test_codegen_badbc test_codegen_noglaze test_codegen_live \
+            --parallel 1
+
+      - name: Test codegen
+        run: ctest --test-dir build -R 'codegen|ct_if' -V -j1

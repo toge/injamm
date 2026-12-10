@@ -547,3 +547,276 @@ TEST_CASE("constant fold mixed filter order", "[injamm][filter][constfold][v7]")
   REQUIRE(r.has_value());
   CHECK(*r == "44");
 }
+
+namespace {
+
+struct LocalConflictSub {
+  std::string              name;
+  std::vector<std::string> children;
+};
+
+struct LocalConflictItem {
+  std::string              name;
+  std::string              label;
+  std::vector<std::string> children;
+  LocalConflictSub         items;
+};
+
+struct LocalConflictData {
+  std::vector<LocalConflictItem> items;
+};
+
+struct LoopBindItem {
+  std::string              name;
+  std::vector<std::string> children;
+  std::vector<std::string> empty_children;
+  bool                     active = false;
+};
+
+struct LoopBindGroup {
+  std::string               title;
+  std::vector<std::string>  tags;
+  std::vector<LoopBindItem> items;
+};
+
+struct LoopBindData {
+  std::vector<LoopBindItem>  items;
+  std::vector<LoopBindGroup> groups;
+};
+
+}  // namespace
+
+template <>
+struct glz::meta<LocalConflictSub> {
+  static constexpr auto value = glz::object("name", &LocalConflictSub::name, "children", &LocalConflictSub::children);
+};
+
+template <>
+struct glz::meta<LocalConflictItem> {
+  static constexpr auto value = glz::object("name", &LocalConflictItem::name, "label", &LocalConflictItem::label,
+                                            "children", &LocalConflictItem::children, "items", &LocalConflictItem::items);
+};
+
+template <>
+struct glz::meta<LocalConflictData> {
+  static constexpr auto value = glz::object("items", &LocalConflictData::items);
+};
+
+template <>
+struct glz::meta<LoopBindItem> {
+  static constexpr auto value = glz::object("name", &LoopBindItem::name, "children", &LoopBindItem::children,
+                                            "empty_children", &LoopBindItem::empty_children, "active", &LoopBindItem::active);
+};
+
+template <>
+struct glz::meta<LoopBindGroup> {
+  static constexpr auto value = glz::object("title", &LoopBindGroup::title, "tags", &LoopBindGroup::tags,
+                                            "items", &LoopBindGroup::items);
+};
+
+template <>
+struct glz::meta<LoopBindData> {
+  static constexpr auto value = glz::object("items", &LoopBindData::items, "groups", &LoopBindData::groups);
+};
+
+/** @brief ローカルパスとループ束縛の競合: 現在要素の items.* が最優先、無ければ束縛へフォールバック */
+TEST_CASE("local path takes precedence over loop binding", "[injamm][binding][conflict]") {
+  LocalConflictData d{{
+      LocalConflictItem{"bound1", "lbl1", {"b1"}, LocalConflictSub{"local1", {"l1", "l2"}}},
+      LocalConflictItem{"bound2", "lbl2", {"b2"}, LocalConflictSub{"local2", {}}},
+  }};
+
+  auto r1 = injamm::engine<LocalConflictData>("{{#items}}[{{items.name}}]{{/items}}").render(d);
+  REQUIRE(r1.has_value());
+  CHECK(*r1 == "[local1][local2]");
+
+  auto r2 = injamm::engine<LocalConflictData>("{{#items}}[{{items.name | upper}}]{{/items}}").render(d);
+  REQUIRE(r2.has_value());
+  CHECK(*r2 == "[LOCAL1][LOCAL2]");
+
+  auto r3 = injamm::engine<LocalConflictData>("{{#items}}({{#items.children}}[{{this}}]{{else}}E{{/items.children}}){{/items}}").render(d);
+  REQUIRE(r3.has_value());
+  CHECK(*r3 == "([l1][l2])(E)");
+
+  auto r4 = injamm::engine<LocalConflictData>("{{#items}}({{^items.children}}E{{else}}N{{/items.children}}){{/items}}").render(d);
+  REQUIRE(r4.has_value());
+  CHECK(*r4 == "(N)(E)");
+
+  auto r5 = injamm::engine<LocalConflictData>("{{#items}}{{#if items.name == \"local1\"}}Y{{else}}N{{/if}}{{/items}}").render(d);
+  REQUIRE(r5.has_value());
+  CHECK(*r5 == "YN");
+
+  /** ローカル items に label は存在しないため、ループ束縛 Item.label へフォールバック */
+  auto r6 = injamm::engine<LocalConflictData>("{{#items}}[{{items.label}}|{{items.label | upper}}]{{/items}}").render(d);
+  REQUIRE(r6.has_value());
+  CHECK(*r6 == "[lbl1|LBL1][lbl2|LBL2]");
+}
+
+/** @brief filter・section・inverse section のループ束縛解決（単一ループ・ネスト外側ループ・callback_sink） */
+TEST_CASE("loop binding resolved in filter, section, and inverse section", "[injamm][binding][filter][section][inverted]") {
+  LoopBindData d;
+  d.items = {
+      LoopBindItem{"alpha", {"c1", "c2"}, {}, true},
+      LoopBindItem{"beta", {}, {}, false},
+  };
+  d.groups = {
+      LoopBindGroup{"grp1", {"t1", "t2"}, {LoopBindItem{"a", {"x"}, {}, true}}},
+      LoopBindGroup{"grp2", {}, {LoopBindItem{"b", {}, {}, false}}},
+  };
+
+  auto rf = injamm::engine<LoopBindData>("{{#items}}[{{items.name | upper}}]{{/items}}").render(d);
+  REQUIRE(rf.has_value());
+  CHECK(*rf == "[ALPHA][BETA]");
+
+  auto rs = injamm::engine<LoopBindData>("{{#items}}({{#items.children}}[{{this}}]{{else}}NONE{{/items.children}}){{/items}}").render(d);
+  REQUIRE(rs.has_value());
+  CHECK(*rs == "([c1][c2])(NONE)");
+
+  auto ri = injamm::engine<LoopBindData>(
+                "{{#items}}({{^items.children}}EMPTY{{else}}HAS{{/items.children}}/"
+                "{{^items.empty_children}}E{{/items.empty_children}}/"
+                "{{^items.active}}OFF{{else}}ON{{/items.active}}){{/items}}")
+                .render(d);
+  REQUIRE(ri.has_value());
+  CHECK(*ri == "(HAS/E/ON)(EMPTY/E/OFF)");
+
+  /** 外側ループ束縛に対する filter・section・inverse section */
+  auto rn = injamm::engine<LoopBindData>(
+                "{{#groups}}{{#items}}{{groups.title | upper}}:"
+                "{{#groups.tags}}[{{this}}]{{else}}-{{/groups.tags}}:"
+                "{{^groups.tags}}NO{{else}}YES{{/groups.tags}}|{{/items}}{{/groups}}")
+                .render(d);
+  REQUIRE(rn.has_value());
+  CHECK(*rn == "GRP1:[t1][t2]:YES|GRP2:-:NO|");
+
+  /** callback_sink（非 std::string Sink）経由でもループ束縛セクションが正しく出力される */
+  std::string           collected;
+  injamm::callback_sink sink([&](std::string_view sv) { collected.append(sv.data(), sv.size()); }, 4);
+  auto                  eng = injamm::engine<LoopBindData>("{{#items}}({{#items.children}}[{{this}}]{{/items.children}}){{/items}}");
+  auto                  rc  = eng.render(d, sink);
+  REQUIRE(rc.has_value());
+  sink.flush();
+  CHECK(collected == "([c1][c2])()");
+}
+
+namespace {
+
+struct RootLoopParentField {
+  int index = 77;
+};
+
+struct RootLoopField {
+  int                 index = 42;
+  RootLoopParentField parent{};
+};
+
+struct RootLoopInnerItem {
+  int tag = 0;
+};
+
+struct RootLoopOuterGroup {
+  std::vector<RootLoopInnerItem> items;
+};
+
+struct RootLoopExplicitData {
+  RootLoopField                   loop{};
+  std::vector<RootLoopOuterGroup> groups;
+};
+
+struct CmpVecData {
+  std::vector<std::string> items;
+};
+
+enum class VmFloatEnum : int { zero = 0, one = 1 };
+
+struct VmEnumFloatData {
+  VmFloatEnum level      = VmFloatEnum::one;
+  double      ratio_one  = 1.0;
+  double      ratio_half = 1.5;
+};
+
+}  // namespace
+
+template <>
+struct glz::meta<RootLoopParentField> {
+  static constexpr auto value = glz::object("index", &RootLoopParentField::index);
+};
+
+template <>
+struct glz::meta<RootLoopField> {
+  static constexpr auto value = glz::object("index", &RootLoopField::index, "parent", &RootLoopField::parent);
+};
+
+template <>
+struct glz::meta<RootLoopInnerItem> {
+  static constexpr auto value = glz::object("tag", &RootLoopInnerItem::tag);
+};
+
+template <>
+struct glz::meta<RootLoopOuterGroup> {
+  static constexpr auto value = glz::object("items", &RootLoopOuterGroup::items);
+};
+
+template <>
+struct glz::meta<RootLoopExplicitData> {
+  static constexpr auto value = glz::object("loop", &RootLoopExplicitData::loop, "groups", &RootLoopExplicitData::groups);
+};
+
+template <>
+struct glz::meta<CmpVecData> {
+  static constexpr auto value = glz::object("items", &CmpVecData::items);
+};
+
+template <>
+struct glz::meta<VmEnumFloatData> {
+  static constexpr auto value = glz::object("level", &VmEnumFloatData::level,
+                                            "ratio_one", &VmEnumFloatData::ratio_one,
+                                            "ratio_half", &VmEnumFloatData::ratio_half);
+};
+
+/** @brief 明示 root.loop.index / root.loop.parent.index は実フィールドを参照し、loop メタへ再分類されない */
+TEST_CASE("explicit root.loop metadata resolves real root fields", "[injamm][root][loop]") {
+  RootLoopExplicitData d;
+  d.groups = {RootLoopOuterGroup{{RootLoopInnerItem{42}, RootLoopInnerItem{0}}}};
+
+  auto const tmpl =
+      "{{#groups}}{{#items}}[{{root.loop.index}},{{root.loop.parent.index}},"
+      "{{#if root.loop.index}}T{{else}}F{{/if}},"
+      "{{#if root.loop.index == 42}}E{{else}}X{{/if}},"
+      "{{#if root.loop.parent.index == 77}}P{{else}}Q{{/if}},"
+      "{{#if tag == root.loop.index}}M{{else}}N{{/if}},"
+      "{{root.loop.index | add(1)}}]{{/items}}{{/groups}}";
+  auto eng = injamm::engine<RootLoopExplicitData>(tmpl);
+  auto r   = eng.render(d);
+  REQUIRE(r.has_value());
+  CHECK(*r == "[42,77,T,E,P,M,43][42,77,T,E,P,N,43]");
+
+  // シリアライズ→リロード後も同じ結果になる（re_resolve_var_ref が special を再分類しない）
+  std::vector<std::uint8_t> bytes;
+  REQUIRE(injamm::save_bytecode(eng.get_bytecode(), bytes) == injamm::error_code::none);
+  auto loaded = injamm::load_bytecode<RootLoopExplicitData>(std::span<std::uint8_t const>{bytes});
+  REQUIRE(loaded.has_value());
+  auto r2 = injamm::engine<RootLoopExplicitData>(std::move(*loaded)).render(d);
+  REQUIRE(r2.has_value());
+  CHECK(*r2 == *r);
+}
+
+/** @brief 比較 RHS の this == items 解決順・loop.index.size エラー・enum vs float 比較 */
+TEST_CASE("vm compare rhs precedence, loop.index.size error, and enum float compare", "[injamm][compare][enum]") {
+  CmpVecData vd{{"a", "b", "c"}};
+  auto r_eq = injamm::engine<CmpVecData>("{{#items}}{{#if this == items}}Y{{else}}N{{/if}}{{/items}}").render(vd);
+  REQUIRE(r_eq.has_value());
+  CHECK(*r_eq == "NNN");
+
+  auto r_sz = injamm::engine<CmpVecData>("{{#items}}{{loop.index.size}}{{/items}}").render(vd);
+  REQUIRE_FALSE(r_sz.has_value());
+  CHECK(r_sz.error().ec == injamm::error_code::unknown_key);
+
+  VmEnumFloatData ed;
+  auto r_ef = injamm::engine<VmEnumFloatData>(
+                  "{{#if level == 1.0}}A{{else}}a{{/if}}{{#if level == 1.5}}B{{else}}b{{/if}}"
+                  "{{#if level == ratio_one}}C{{else}}c{{/if}}{{#if level == ratio_half}}D{{else}}d{{/if}}")
+                  .render(ed);
+  REQUIRE(r_ef.has_value());
+  CHECK(*r_ef == "AbCd");
+}

@@ -206,3 +206,47 @@ struct CaseNestData {
       CaseNestGroup{{CaseNestItem{"z"}}},
   };
 };
+
+struct CaseBindConflictSub {
+  std::string              name;
+  std::vector<std::string> children;
+};
+
+struct CaseBindConflictItem {
+  std::string              name;
+  std::string              label;
+  std::vector<std::string> children;
+  CaseBindConflictSub      items;
+};
+
+/** @brief ローカルパス（item.items.*）とループ束縛（item.*）の競合検証用データ */
+struct CaseBindConflictData {
+  std::vector<CaseBindConflictItem> items{
+      CaseBindConflictItem{"bound1", "lbl1", {"b1"}, CaseBindConflictSub{"local1", {"l1", "l2"}}},
+      CaseBindConflictItem{"bound2", "lbl2", {"b2"}, CaseBindConflictSub{"local2", {}}},
+  };
+};
+
+struct CaseBindLoopItem {
+  std::string              name;
+  std::vector<std::string> children;
+  bool                     active = false;
+};
+
+struct CaseBindLoopGroup {
+  std::string                   title;
+  std::vector<std::string>      tags;
+  std::vector<CaseBindLoopItem> items;
+};
+
+/** @brief filter・section・inverse section のループ束縛検証用データ */
+struct CaseBindLoopData {
+  std::vector<CaseBindLoopItem> items{
+      CaseBindLoopItem{"alpha", {"c1", "c2"}, true},
+      CaseBindLoopItem{"beta", {}, false},
+  };
+  std::vector<CaseBindLoopGroup> groups{
+      CaseBindLoopGroup{"grp1", {"t1", "t2"}, {CaseBindLoopItem{"a", {"x"}, true}}},
+      CaseBindLoopGroup{"grp2", {}, {CaseBindLoopItem{"b", {}, false}}},
+  };
+};

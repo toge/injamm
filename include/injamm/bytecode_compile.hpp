@@ -149,14 +149,28 @@ void compile_ctx_resolve_path(std::string_view path, std::vector<std::uint32_t>&
   }
 }
 
-/** @brief enum フィールドの列挙子名→整数解決（型消去版の実体） */
+/** @brief enum フィールドの列挙子名→int 範囲内整数解決（型消去版の実体）
+ *  @details int 範囲外の 64bit enum 値（UINT64_MAX 等）は narrowing を防ぐため
+ *           nullopt を返し、実行時の文字列比較（enum_name_to_underlying）へ委ねる。 */
 template <class V>
 std::optional<long long> compile_ctx_enum_lookup(std::uint32_t field_idx, std::string_view name) {
   std::optional<long long> result;
   compile_ctx_with_field_type<V>(field_idx, [&]<class FT>() {
     if constexpr (std::is_enum_v<FT>) {
-      if (auto ev = enum_name_to_int<FT>(name)) {
-        result = static_cast<long long>(*ev);
+      if (auto ev = enum_name_to_underlying<FT>(name)) {
+        using U = std::underlying_type_t<FT>;
+        if constexpr (std::is_unsigned_v<U>) {
+          if (static_cast<unsigned long long>(*ev) <=
+              static_cast<unsigned long long>(std::numeric_limits<int>::max())) {
+            result = static_cast<long long>(*ev);
+          }
+        } else {
+          auto const sv = static_cast<long long>(*ev);
+          if (sv >= static_cast<long long>(std::numeric_limits<int>::min()) &&
+              sv <= static_cast<long long>(std::numeric_limits<int>::max())) {
+            result = sv;
+          }
+        }
       }
     }
   });
@@ -221,7 +235,7 @@ class bc_compiler {
    *          さらにサブパスの field_index を要素型で事前解決する。
    */
   void mark_binding_first(std::uint32_t idx, std::string_view key) {
-    if (section_keys_.empty()) {
+    if (section_keys_.empty() || classify_special_var(key) != special_var_kind::none) {
       return;
     }
     auto first_seg = key.substr(0, key.find('.'));
@@ -727,7 +741,7 @@ class bc_compiler {
       effective = effective.substr(5);
       root_forced = true;
     }
-    auto const    sp = classify_special_var(effective);
+    auto const    sp = root_forced ? special_var_kind::none : classify_special_var(effective);
     if ((sp == special_var_kind::none || sp == special_var_kind::loop_unknown ||
          sp == special_var_kind::lp_unknown) &&
         effective.size() > 5 && effective.ends_with(".size")) {
@@ -739,12 +753,33 @@ class bc_compiler {
     if (is_size) {
       bc_.var_refs[idx].is_size_ref = true;
     }
-    resolve_ref_indices(idx, effective);
     if (root_forced) {
-      bc_.var_refs[idx].root_fallback = root_fb_proven;  // root. 明示は値側を探索しない
-      bc_.var_refs[idx].is_explicit_root = true;
+      /** 明示 root.X はルート構造体の実フィールドであり、loop.* / loop.parent.* / this メタとして分類しない */
+      auto& ref            = bc_.var_refs[idx];
+      ref.is_explicit_root = true;
+      ref.root_fallback    = root_fb_proven;
+      ref.is_loop_parent   = false;
+      ref.special          = special_var_kind::none;
+      if (effective.find('.') == std::string_view::npos) {
+        auto root_idx = resolve_field_index<T>(effective);
+        if (root_idx != UINT32_MAX) {
+          bc_.set_field_index(idx, root_idx);
+        }
+      } else {
+        std::vector<std::uint32_t> out;
+        compile_ctx_resolve_path<T>(effective, out);
+        if (!out.empty() && out[0] != UINT32_MAX) {
+          auto n = std::min<std::size_t>(out.size(), ref.path_indices.size());
+          for (std::size_t i = 0; i < n; ++i) {
+            ref.path_indices[i] = out[i];
+          }
+          ref.path_hint_len = static_cast<std::uint8_t>(n);
+        }
+      }
+      return idx;
     }
-    if (!is_size && !root_forced) {
+    resolve_ref_indices(idx, effective);
+    if (!is_size) {
       mark_binding_first(idx, effective);
     }
     return idx;
@@ -1140,12 +1175,6 @@ class bc_compiler {
       return;
     }
 
-    auto idx = add_resolved_var_ref(expr);
-    bc_.var_refs[idx].filters = filters;
-    bc_.var_refs[idx].int_filters = int_filters;
-    bc_.var_refs[idx].float_filters = float_filters;
-    bc_.var_refs[idx].filter_order = filter_order;
-
     /** {{#if x == N}} / {{#if x != N}} の比較演算子検出 */
     bc_opcode compare_op = bc_opcode::emit_if;
     bool has_filters_local = !filters.empty() || !int_filters.empty() || !float_filters.empty();
@@ -1238,9 +1267,9 @@ class bc_compiler {
             bool const rhs_meta_known = (rhs_special != special_var_kind::none &&
                                          rhs_special != special_var_kind::loop_unknown &&
                                          rhs_special != special_var_kind::lp_unknown);
-            if (rhs_special == special_var_kind::this_) {
+            if (!cmp_ref.compare_rhs_root && rhs_special == special_var_kind::this_) {
               cmp_ref.compare_rhs_kind = compare_operand_kind::this_;
-            } else if (rhs_meta_known && rhs_special != special_var_kind::lp_key &&
+            } else if (!cmp_ref.compare_rhs_root && rhs_meta_known && rhs_special != special_var_kind::lp_key &&
                        rhs_special != special_var_kind::loop_key) {
               cmp_ref.compare_rhs_kind = rhs_eff.starts_with("loop.parent.")
                                              ? compare_operand_kind::parent_loop_special
@@ -1262,7 +1291,18 @@ class bc_compiler {
     /** フィルタがある場合は resolve_filtered → filter_* 命令列を発行し、emit_if_filtered を使う */
     bool has_filters_actual = !filters.empty() || !int_filters.empty() || !float_filters.empty();
     if (compare_op == bc_opcode::emit_if) {
+      auto idx = add_resolved_var_ref(expr);
+      bc_.var_refs[idx].filters = filters;
+      bc_.var_refs[idx].int_filters = int_filters;
+      bc_.var_refs[idx].float_filters = float_filters;
+      bc_.var_refs[idx].filter_order = filter_order;
       if (has_filters_actual) {
+        std::uint8_t flags = 0;
+        for (auto const& f : filters) {
+          if (f.filter == string_filter::to_json) flags |= 1;
+          else if (f.filter == string_filter::format) flags |= 2;
+        }
+        bc_.var_refs[idx].filter_flags = flags;
         auto filter_count = static_cast<std::uint32_t>(filters.size() + int_filters.size() + float_filters.size());
         bc_.add_instruction(bc_opcode::resolve_filtered, filter_count, idx);
         emit_filter_chain([this](bc_opcode op, std::uint32_t a = 0, std::uint32_t a2 = 0, std::uint32_t a3 = 0) {
@@ -1362,8 +1402,11 @@ class bc_compiler {
           bc_.error = error_ctx{tag_start, error_code::unknown_filter, parts[fi]};
           return body_result::eof;
         }
-        // {{{field.size}}} → emit_var_size（raw。loop.parent.size は親メタデータとして分類）
-        if (actual_key.ends_with(".size") && actual_key != "loop.parent.size" && filters.empty() && int_filters.empty() && float_filters.empty()) {
+        // {{{this}}} / {{{.}}} → emit_this(operand=1: 生出力)
+        if ((actual_key == "this" || actual_key == ".") && filters.empty() && int_filters.empty() && float_filters.empty()) {
+          bc_.add_instruction(bc_opcode::emit_this, 1);
+        } else if (actual_key.ends_with(".size") && actual_key != "loop.parent.size" && filters.empty() && int_filters.empty() && float_filters.empty()) {
+          // {{{field.size}}} → emit_var_size（raw。loop.parent.size は親メタデータとして分類）
           emit_var_size(actual_key, true);
         } else if (auto folded = try_fold_string_constant(actual_key, true, filters, int_filters, float_filters, filter_order)) {
           emit_literal(*folded);
@@ -1546,8 +1589,11 @@ class bc_compiler {
           bc_.error = error_ctx{pos_, error_code::unknown_filter, parts[fi]};
           return body_result::eof;
         }
-        // {{field.size}} → emit_var_size（loop.parent.size は親メタデータとして分類）
-        if (key.ends_with(".size") && key != "loop.parent.size" && filters.empty() && int_filters.empty() && float_filters.empty()) {
+        // {{&this}} / {{&.}} → emit_this(operand=1: 生出力)
+        if ((key == "this" || key == ".") && filters.empty() && int_filters.empty() && float_filters.empty()) {
+          bc_.add_instruction(bc_opcode::emit_this, raw_via_ampersand ? 1u : 0u);
+        } else if (key.ends_with(".size") && key != "loop.parent.size" && filters.empty() && int_filters.empty() && float_filters.empty()) {
+          // {{field.size}} → emit_var_size（loop.parent.size は親メタデータとして分類）
           emit_var_size(key, raw_via_ampersand);
         } else if (auto folded = try_fold_string_constant(key, raw_via_ampersand, filters, int_filters, float_filters, filter_order)) {
           emit_literal(*folded);

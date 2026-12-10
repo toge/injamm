@@ -108,6 +108,7 @@ struct var_ref {
   double compare_rhs_float = 0.0;         /**< 右オペランドの浮動小数リテラル値（float_literal 用） */
   std::uint8_t filter_flags = 0;          /**< フィルタ特殊フラグ */
   bool is_size_ref = false;               /**< .size 専用オペランド（key = base キー） */
+  bool binding_first = false;             /**< コンパイル時実証済みの束縛優先フラグ */
   bool is_explicit_root = false;          /**< 明示 root.X（partial 内でも値側へフォールバックしない） */
   /** @brief セクションフィルタパイプライン */
   struct section_op {
@@ -217,6 +218,9 @@ class code_generator {
   std::vector<open_block> open_blocks_;
   std::set<std::string> two_stage_keys_; /**< 二段解決ヘルパを生成するキー一覧（昇順） */
   std::set<std::string> loop_unknown_keys_; /**< 未解決 loop.* の field 走査ヘルパを生成するキー一覧（昇順） */
+  /** Glaze メンバ名オーバーライド対応用のフィールドセグメント / パス一覧 */
+  mutable std::set<std::string> field_segments_;
+  mutable std::set<std::string> field_paths_;
   /** ループ束縛ヘルパ（cg_bind_*）を生成する (束縛名, 完全キー) 一覧。const 参照経由で収集するため mutable */
   mutable std::set<std::pair<std::string, std::string>> binding_keys_;
   std::set<const bc::instruction*> root_param_main_;   /**< 本体ラムダにルート引数が必要なセクション */
@@ -443,6 +447,7 @@ class code_generator {
   }
 
   static loop_parent_meta_kind classify_loop_parent_meta(bc::var_ref const& ref) {
+    if (ref.is_explicit_root) return loop_parent_meta_kind::none;
     if (!ref.is_loop_parent &&
         !(std::string_view{ref.key}.starts_with("loop.parent.") || ref.key == "loop.parent")) {
       return loop_parent_meta_kind::none;
@@ -470,6 +475,7 @@ class code_generator {
 
   /** @brief 型に実在すれば値を参照し、無ければ何もしない未解決 loop.* 参照か */
   static bool is_loop_unknown_ref(bc::var_ref const& ref) {
+    if (ref.is_explicit_root) return false;
     auto const special = injamm::detail::classify_special_var(ref.key);
     return special == injamm::detail::special_var_kind::loop_unknown ||
            special == injamm::detail::special_var_kind::lp_unknown;
@@ -477,6 +483,7 @@ class code_generator {
 
   /** @brief ループ文脈（index/size）を要求する special 参照か */
   static bool uses_loop_special_context(bc::var_ref const& ref) {
+    if (ref.is_explicit_root) return false;
     auto const special = injamm::detail::classify_special_var(ref.key);
     return (special != injamm::detail::special_var_kind::none &&
             special != injamm::detail::special_var_kind::loop_unknown &&
@@ -521,11 +528,15 @@ class code_generator {
          ", [&](const auto& _lv) { " + prefix + "_lv); }, []() {});");
   }
 
-  /** @brief 未解決 loop.* の .size を値側 → ルート側の実在フィールド走査で出力する */
+  /** @brief 未解決 loop.* の .size を値側 → ルート側の実在フィールド走査で出力する。
+   *  @details VM handle_emit_var_size と同一規則で、実在フィールドが無ければ unknown_key を返す。 */
   void emit_loop_unknown_size(bc::var_ref const& ref, bool allow_root = true) {
-    emit(cgns_name() + "::cg_loop_get_" + hex_encode(ref.key) + "(" + value_expr() + ", " +
-         (allow_root ? root_expr() : value_expr()) +
-         ", [&](const auto& _lv) { append_number(out, value_size(_lv)); }, []() {});");
+    auto const stat = "_lsz_stat" + std::to_string(++lambda_seq_);
+    emit("auto " + stat + " = " + cgns_name() + "::cg_loop_get_" + hex_encode(ref.key) + "(" +
+         value_expr() + ", " + (allow_root ? root_expr() : value_expr()) +
+         ", [&](const auto& _lv) -> std::expected<void, injamm::error_ctx> { append_number(out, value_size(_lv)); return {}; }, "
+         "[&]() -> std::expected<void, injamm::error_ctx> { return std::unexpected(injamm::error_ctx{.ec = injamm::error_code::unknown_key}); });");
+    emit("if (!" + stat + ") " + error_return_statement(stat));
   }
 
   /** @brief loop.parent.* / bare loop.* の emit を VM の解決規則で生成する
@@ -536,8 +547,15 @@ class code_generator {
    *  @return 生成した場合は true（呼び出し側は通常の emit をスキップする）
    */
   bool emit_loop_parent_value(bc::var_ref const& ref, bool raw) {
+    if (ref.is_explicit_root) return false;
     if (!ref.is_loop_parent) {
-      if (injamm::detail::classify_special_var(ref.key) != injamm::detail::special_var_kind::none) {
+      auto const sp = injamm::detail::classify_special_var(ref.key);
+      if (sp == injamm::detail::special_var_kind::this_) {
+        auto const fn = raw ? std::string{"append_value(out, "} : std::string{"html_escape_append_value(out, "};
+        emit(fn + value_expr() + ");");
+        return true;
+      }
+      if (sp != injamm::detail::special_var_kind::none) {
         emit_loop_unknown_value(ref, raw);
         return true;
       }
@@ -584,8 +602,8 @@ class code_generator {
    *           生成コードは実行時型で分岐できないため、コンテナ判定を含むヘルパ cg_bind_* 経由で出力する
    *           （スカラー/文字列/optional セクションは VM も束縛を作らないため旧来の full-key 二段解決）。
    *           {{#if n == items.n}} 等の変数 RHS で二重除去（旧実装の OOB / 不正な r.items.n）を起こさない。 */
-  std::string resolve_binding_access(bc::var_ref const& ref) const {
-    if (ref.is_loop_parent ||
+  std::string resolve_binding_access(bc::var_ref const& ref, bool compare_rhs = false) const {
+    if (ref.is_explicit_root || ref.is_loop_parent ||
         injamm::detail::classify_special_var(ref.key) != injamm::detail::special_var_kind::none) {
       return {};
     }
@@ -595,26 +613,63 @@ class code_generator {
       auto const& bn = it->binding_name;
       if (ref.key == bn ||
           (ref.key.size() > bn.size() && ref.key.starts_with(bn) && ref.key[bn.size()] == '.')) {
+        /** .size の自己参照（{{#fl}}[{{fl.size}}]）は root 側コンテナサイズを意味するため、
+         *  binding_first 未実証なら束縛へ落とさない（VM resolve_size_ref_value と同一規則） */
+        if (ref.is_size_ref && ref.key == bn && !ref.binding_first) continue;
         binding_keys_.emplace(bn, ref.key);
         auto const h       = hex_encode(bn + std::string{'\x1f'} + ref.key);
         auto const proven  = ref.root_fallback == injamm::detail::root_fb_proven;
-        /** v は「束縛セクションの現在要素」。祖先束縛（外側ループ）では現在スコープの
-         *  値（内側要素）ではなく、一致したブロックの要素変数 _itemN を渡す
-         *  （VM try_resolve_loop_binding の親チェーン走査と同一規則。自己参照は
-         *  it->idx == 現在深度のため _itemN == value_expr() と一致する） */
+        auto const suffix  = compare_rhs
+                                 ? std::string{"_rhs_"}
+                                 : (ref.binding_first ? std::string{"_bf_"} : (proven ? std::string{"_p_"} : std::string{"_"}));
+        /** cur は現在スコープの値（ローカルパス優先チェック用）、v は束縛セクションの現在要素。
+         *  祖先束縛（外側ループ）では現在要素と束縛要素が異なるため両方渡す
+         *  （VM canonical 順: binding_first 束縛 → root_fb_proven → cur ローカル → 束縛 → root。
+         *  比較 RHS（variable）は cur ローカル → root → 束縛）。 */
         auto const elem_expr = "_item" + std::to_string(it->idx);
-        return cgns_name() + "::cg_bind" + (proven ? "_p_" : "_") + h + "(" +
-               it->access + ", " + elem_expr + ", " + root_expr() + ")";
+        return cgns_name() + "::cg_bind" + suffix + h + "(" +
+               it->access + ", " + value_expr() + ", " + elem_expr + ", " + root_expr() + ")";
       }
     }
     return {};
   }
 
+  /** @brief ドット区切りパスをセグメント列へ分割する */
+  static std::vector<std::string> split_field_segments(std::string_view path) {
+    std::vector<std::string> segs;
+    std::size_t pos = 0;
+    while (pos <= path.size()) {
+      auto const dot = path.find('.', pos);
+      auto const end = (dot == std::string_view::npos) ? path.size() : dot;
+      if (end > pos) {
+        segs.emplace_back(path.substr(pos, end - pos));
+      }
+      if (dot == std::string_view::npos) break;
+      pos = dot + 1;
+    }
+    return segs;
+  }
+
+  /** @brief フィールドパスとその全セグメントをヘルパ生成対象へ登録する */
+  void register_field_path(std::string_view path) const {
+    if (path.empty() || path == "this" || path[0] == '@') return;
+    if (!injamm::detail::is_valid_cpp_dotted_path(path, /*allow_this=*/false)) return;
+    field_paths_.emplace(path);
+    for (auto const& seg : split_field_segments(path)) {
+      field_segments_.insert(seg);
+    }
+  }
+
+  /** @brief Glaze メンバ名オーバーライド対応済みのフィールドパス参照式を返す */
+  std::string field_path_expr(std::string const& base_expr, std::string const& path) const {
+    register_field_path(path);
+    return cgns_name() + "::cg_path_" + hex_encode(path) + "(" + base_expr + ")";
+  }
+
   /**
    * @brief 変数参照を C++ のフィールドアクセス式に変換
-   * @details ループ内では _item{depth}.field、ルートでは data.field を返す。
-   *          ネストパス（ドット区切り）は data.path.to.field に展開する。
-   *          partial 本体では値スコープが value、ルートが root になる。
+   * @details Glaze の glz::meta メンバ名オーバーライド（glz::object("alias", &T::internal)）と
+   *          通常の直接フィールドアクセスの両方をコンパイル時ゼロコストで解決する cg_path_* を返す。
    */
   std::string resolve_access(bc::var_ref const& ref) const {
     if (ref.is_loop_parent) {
@@ -624,22 +679,22 @@ class code_generator {
     /** ルート型フォールバック参照: ルートデータのフィールドを直接アクセスする。
      *  明示 root.X は partial 内でも値側へフォールバックしない */
     if ((ref.root_fallback == injamm::detail::root_fb_proven && !in_partial_) || ref.is_explicit_root) {
-      return root_expr() + "." + ref.key;
+      return field_path_expr(root_expr(), ref.key);
     }
 
     if (is_value_relative(ref)) {
-      return value_expr() + "." + ref.key;
+      return field_path_expr(value_expr(), ref.key);
     }
 
     if (ref.has_dot) {
-      return root_expr() + "." + ref.key;
+      return field_path_expr(root_expr(), ref.key);
     }
 
     if (in_partial_) {
-      return "value." + ref.key;
+      return field_path_expr("value", ref.key);
     }
 
-    return root_expr() + "." + ref.key;
+    return field_path_expr(root_expr(), ref.key);
   }
 
   /**
@@ -701,13 +756,24 @@ class code_generator {
     return prefix == "render" ? std::string{"render_partial"} : prefix + "_partial";
   }
 
-  /** @brief 現在値 → ルートの二段解決を含むアクセス式を返す */
+  /** @brief 現在値 → 束縛 → ルートの優先順位を含むアクセス式を返す */
   std::string resolve_value_access(bc::var_ref const& ref) const {
-    /** .size 参照は束縛に一致させない（{{#fl}}[{{fl.size}}] は root 側コンテナサイズ。
-     *  VM も size 参照には mark_binding_first を適用せず root 実証を優先する） */
-    if (!ref.is_size_ref && !ref.is_explicit_root) {
-      /** ループ束縛を最優先で解決（VM handle_emit_var の binding_first と同一順） */
+    /** 明示 root.X はルートのみ（束縛に一致させない）。
+     *  .size の自己参照は resolve_binding_access 内でスキップされる。 */
+    if (!ref.is_explicit_root) {
       if (auto acc = resolve_binding_access(ref); !acc.empty()) {
+        return acc;
+      }
+    }
+    return is_value_relative(ref) ? two_stage_access(ref.key) : resolve_access(ref);
+  }
+
+  /** @brief 比較 RHS（variable / field）のアクセス式を VM handle_emit_if_cmp の解決順で返す
+   *  @details 明示 root.X はルートのみ。field は現在値 → ルート。
+   *           variable は現在値 → ルート → 外側ループ束縛（cg_bind_rhs_*）。 */
+  std::string resolve_compare_rhs_access(bc::var_ref const& ref, injamm::detail::compare_operand_kind kind) const {
+    if (!ref.is_explicit_root && kind == injamm::detail::compare_operand_kind::variable) {
+      if (auto acc = resolve_binding_access(ref, /*compare_rhs=*/true); !acc.empty()) {
         return acc;
       }
     }
@@ -737,7 +803,14 @@ class code_generator {
   std::string resolve_if_access(bc::var_ref const& ref) {
     /** .size 参照（{{#if items.size}}）: base のサイズが非ゼロなら真（VM eval_var_truthy と同一） */
     if (ref.is_size_ref) {
+      if (!ref.is_explicit_root &&
+          (ref.is_loop_parent || injamm::detail::classify_special_var(ref.key) != injamm::detail::special_var_kind::none)) {
+        return "(" + cgns_name() + "::cg_loop_opt_size_" + hex_encode(ref.key) + "(" + value_expr() + ", " + root_expr() + ").value_or(0) != 0)";
+      }
       return "(value_size(" + resolve_value_access(ref) + ") != 0)";
+    }
+    if (ref.is_explicit_root) {
+      return resolve_value_access(ref);
     }
     auto const parent_loop = parent_loop_context_expr();
     switch (classify_loop_parent_meta(ref)) {
@@ -803,13 +876,20 @@ class code_generator {
   static bool loop_special_requires_active(injamm::detail::special_var_kind special) {
     return special == injamm::detail::special_var_kind::loop_index ||
            special == injamm::detail::special_var_kind::loop_index1 ||
-           special == injamm::detail::special_var_kind::loop_size;
+           special == injamm::detail::special_var_kind::loop_size ||
+           special == injamm::detail::special_var_kind::loop_is_first ||
+           special == injamm::detail::special_var_kind::loop_is_last ||
+           special == injamm::detail::special_var_kind::loop_is_even ||
+           special == injamm::detail::special_var_kind::loop_is_odd;
   }
 
   /** @brief 比較命令の LHS が現在の VM ループ情報を使うか（ガード式が必要か）
-   *  @details loop.parent.* は親ループの active、loop.index/index1/size と this は
+   *  @details loop.parent.* は親ループの active、loop.* と this は
    *          現在ループの active をガードに要求する（VM の ok 判定と同一）。 */
   std::string comparison_guard(bc::var_ref const& ref) const {
+    if (ref.is_explicit_root || ref.is_size_ref) {
+      return {};
+    }
     if (ref.is_loop_parent) {
       auto const kind = classify_loop_parent_meta(ref);
       if (kind == loop_parent_meta_kind::index || kind == loop_parent_meta_kind::index1 ||
@@ -827,34 +907,41 @@ class code_generator {
     return {};
   }
 
-  /** @brief 比較命令がループ文脈（active ガード）を要求するか */
+  /** @brief 比較命令がループ文脈（active ガード）を要求するか（LHS / RHS の両方を含む） */
   bool comparison_needs_loop_context(bc::var_ref const& ref) const {
-    return !comparison_guard(ref).empty();
+    return !comparison_guard_full(ref).empty();
   }
 
   /** @brief 比較のループ文脈依存（LHS / RHS の両方）を判定する
-   *  @details RHS が this / loop.* メタの場合も inactive 時は未解決（VM と同一）なので
-   *  active ガードを要求する。ガードが付いた RHS は inactive 時にガードで偽になるため
-   *  codegen_loop_context{} の既定値（0）と比較されることがない。 */
+   *  @details LHS と RHS の双方がループ文脈に依存する場合（例: loop.index == loop.parent.index）は
+   *  両方の active ガードを結合する。inactive 時に既定値 0 と誤比較されることを防ぐ。 */
   std::string comparison_guard_full(bc::var_ref const& ref) const {
-    auto guard = comparison_guard(ref);
-    if (!guard.empty()) return guard;
-    auto const rhs_kind = static_cast<injamm::detail::compare_operand_kind>(ref.compare_rhs_kind);
+    auto        lhs_guard = comparison_guard(ref);
+    std::string rhs_guard;
+    auto const  rhs_kind = static_cast<injamm::detail::compare_operand_kind>(ref.compare_rhs_kind);
     if (rhs_kind == injamm::detail::compare_operand_kind::this_ ||
         rhs_kind == injamm::detail::compare_operand_kind::loop_special) {
-      return loop_context_expr() + ".active && ";
+      rhs_guard = loop_context_expr() + ".active && ";
+    } else if (rhs_kind == injamm::detail::compare_operand_kind::parent_loop_special) {
+      rhs_guard = parent_loop_context_expr() + ".active && ";
     }
-    if (rhs_kind == injamm::detail::compare_operand_kind::parent_loop_special) {
-      return parent_loop_context_expr() + ".active && ";
-    }
-    return {};
+    if (lhs_guard.empty()) return rhs_guard;
+    if (rhs_guard.empty() || rhs_guard == lhs_guard) return lhs_guard;
+    return lhs_guard + rhs_guard;
   }
 
   /** @brief 比較命令の左辺を C++ 式へ変換する */
   std::string resolve_compare_lhs(bc::var_ref const& ref) const {
     /** .size 左辺（{{#if items.size == 2}}）: サイズ値との数値比較（VM handle_emit_if_cmp と同一） */
     if (ref.is_size_ref) {
+      if (!ref.is_explicit_root &&
+          (ref.is_loop_parent || injamm::detail::classify_special_var(ref.key) != injamm::detail::special_var_kind::none)) {
+        return cgns_name() + "::cg_loop_opt_size_" + hex_encode(ref.key) + "(" + value_expr() + ", " + root_expr() + ")";
+      }
       return "static_cast<long long>(value_size(" + resolve_value_access(ref) + "))";
+    }
+    if (ref.is_explicit_root) {
+      return resolve_value_access(ref);
     }
     if (ref.is_loop_parent) {
       /** loop.parent.* メタ値: 親ループのコンテキスト式へ数値化（真偽系は 0/1） */
@@ -868,7 +955,8 @@ class code_generator {
         case loop_parent_meta_kind::is_last:  return "(" + parent_loop + ".index + 1 == " + parent_loop + ".size)";
         case loop_parent_meta_kind::is_even:  return "(" + parent_loop + ".index % 2 == 0)";
         case loop_parent_meta_kind::is_odd:   return "(" + parent_loop + ".index % 2 == 1)";
-        default: return "std::optional<int>{}";
+        default:
+          return cgns_name() + "::cg_loop_val_" + hex_encode(ref.key) + "(" + value_expr() + ", " + root_expr() + ")";
       }
     }
     auto const special = injamm::detail::classify_special_var(ref.key);
@@ -893,7 +981,7 @@ class code_generator {
       case injamm::detail::special_var_kind::loop_is_odd:
         return "(" + loop + ".index % 2 == 1)";
       default:
-        return "std::optional<int>{}";
+        return cgns_name() + "::cg_loop_val_" + hex_encode(ref.key) + "(" + value_expr() + ", " + root_expr() + ")";
     }
   }
 
@@ -915,7 +1003,7 @@ class code_generator {
     }
     rhs_ref.key.assign(key.data(), key.size());
     rhs_ref.has_dot = key.find('.') != std::string_view::npos;
-    rhs_ref.is_loop_parent = key.starts_with("loop.parent.");
+    rhs_ref.is_loop_parent = !rhs_ref.is_explicit_root && key.starts_with("loop.parent.");
     return rhs_ref;
   }
 
@@ -959,7 +1047,8 @@ class code_generator {
         if ((kind == injamm::detail::compare_operand_kind::variable ||
              kind == injamm::detail::compare_operand_kind::field) &&
             rhs_text.size() > 5 && rhs_text.ends_with(".size") &&
-            injamm::detail::classify_special_var(rhs_text) == injamm::detail::special_var_kind::none) {
+            (ref.compare_rhs_root ||
+             injamm::detail::classify_special_var(rhs_text) == injamm::detail::special_var_kind::none)) {
           auto base_ref       = make_compare_rhs_ref(ref);
           std::string_view base_key = rhs_text.substr(0, rhs_text.size() - 5);
           /** root.X.size はルート値の X サイズ */
@@ -971,52 +1060,57 @@ class code_generator {
             base_ref.root_fallback = injamm::detail::root_fb_proven;
             base_ref.is_explicit_root = true;
           }
-          base_ref.key        = std::string{base_key};
-          base_ref.has_dot    = base_ref.key.find('.') != std::string::npos;
-          return "static_cast<long long>(value_size(" + resolve_value_access(base_ref) + "))";
+          base_ref.key            = std::string{base_key};
+          base_ref.has_dot        = base_ref.key.find('.') != std::string::npos;
+          base_ref.is_loop_parent = !base_ref.is_explicit_root && std::string_view{base_ref.key}.starts_with("loop.parent.");
+          base_ref.is_size_ref    = true;
+          return "static_cast<long long>(value_size(" + resolve_compare_rhs_access(base_ref, kind) + "))";
         }
         auto const rhs_ref = make_compare_rhs_ref(ref);
-        auto const special = injamm::detail::classify_special_var(rhs_ref.key);
-        if (special != injamm::detail::special_var_kind::none) {
-          /** 変数右辺が loop.* / loop.parent.* / this メタ参照: ループ状態から数値化する
-           *  （VM handle_emit_if_cmp の変数右辺メタ解決と同一規則） */
-          if (rhs_ref.is_loop_parent) {
-            auto const kind        = classify_loop_parent_meta(rhs_ref);
-            auto const parent_loop = parent_loop_context_expr();
-            switch (kind) {
-              case loop_parent_meta_kind::index:    return parent_loop + ".index";
-              case loop_parent_meta_kind::index1:   return parent_loop + ".index + 1";
-              case loop_parent_meta_kind::size:     return parent_loop + ".size";
-              case loop_parent_meta_kind::is_first: return "(" + parent_loop + ".index == 0)";
-              case loop_parent_meta_kind::is_last:  return "(" + parent_loop + ".index + 1 == " + parent_loop + ".size)";
-              case loop_parent_meta_kind::is_even:  return "(" + parent_loop + ".index % 2 == 0)";
-              case loop_parent_meta_kind::is_odd:   return "(" + parent_loop + ".index % 2 == 1)";
-              default: return "std::optional<int>{}";
+        if (!rhs_ref.is_explicit_root) {
+          auto const special = injamm::detail::classify_special_var(rhs_ref.key);
+          if (special != injamm::detail::special_var_kind::none) {
+            /** 変数右辺が loop.* / loop.parent.* / this メタ参照: ループ状態から数値化する
+             *  （VM handle_emit_if_cmp の変数右辺メタ解決と同一規則） */
+            if (rhs_ref.is_loop_parent) {
+              auto const lp_kind     = classify_loop_parent_meta(rhs_ref);
+              auto const parent_loop = parent_loop_context_expr();
+              switch (lp_kind) {
+                case loop_parent_meta_kind::index:    return parent_loop + ".index";
+                case loop_parent_meta_kind::index1:   return parent_loop + ".index + 1";
+                case loop_parent_meta_kind::size:     return parent_loop + ".size";
+                case loop_parent_meta_kind::is_first: return "(" + parent_loop + ".index == 0)";
+                case loop_parent_meta_kind::is_last:  return "(" + parent_loop + ".index + 1 == " + parent_loop + ".size)";
+                case loop_parent_meta_kind::is_even:  return "(" + parent_loop + ".index % 2 == 0)";
+                case loop_parent_meta_kind::is_odd:   return "(" + parent_loop + ".index % 2 == 1)";
+                default:
+                  return cgns_name() + "::cg_loop_val_" + hex_encode(rhs_ref.key) + "(" + value_expr() + ", " + root_expr() + ")";
+              }
+            }
+            auto const loop = loop_context_expr();
+            switch (special) {
+              case injamm::detail::special_var_kind::this_:
+                return value_expr();
+              case injamm::detail::special_var_kind::loop_index:
+                return loop + ".index";
+              case injamm::detail::special_var_kind::loop_index1:
+                return "(" + loop + ".index + 1)";
+              case injamm::detail::special_var_kind::loop_size:
+                return loop + ".size";
+              case injamm::detail::special_var_kind::loop_is_first:
+                return "(" + loop + ".index == 0)";
+              case injamm::detail::special_var_kind::loop_is_last:
+                return "(" + loop + ".index + 1 == " + loop + ".size)";
+              case injamm::detail::special_var_kind::loop_is_even:
+                return "(" + loop + ".index % 2 == 0)";
+              case injamm::detail::special_var_kind::loop_is_odd:
+                return "(" + loop + ".index % 2 == 1)";
+              default:
+                return cgns_name() + "::cg_loop_val_" + hex_encode(rhs_ref.key) + "(" + value_expr() + ", " + root_expr() + ")";
             }
           }
-          auto const loop = loop_context_expr();
-          switch (special) {
-            case injamm::detail::special_var_kind::this_:
-              return value_expr();
-            case injamm::detail::special_var_kind::loop_index:
-              return loop + ".index";
-            case injamm::detail::special_var_kind::loop_index1:
-              return "(" + loop + ".index + 1)";
-            case injamm::detail::special_var_kind::loop_size:
-              return loop + ".size";
-            case injamm::detail::special_var_kind::loop_is_first:
-              return "(" + loop + ".index == 0)";
-            case injamm::detail::special_var_kind::loop_is_last:
-              return "(" + loop + ".index + 1 == " + loop + ".size)";
-            case injamm::detail::special_var_kind::loop_is_even:
-              return "(" + loop + ".index % 2 == 0)";
-            case injamm::detail::special_var_kind::loop_is_odd:
-              return "(" + loop + ".index % 2 == 1)";
-            default:
-              return "std::optional<int>{}";
-          }
         }
-        return resolve_value_access(rhs_ref);
+        return resolve_compare_rhs_access(rhs_ref, kind);
       }
       case injamm::detail::compare_operand_kind::none: {
         // is_valid_compare_ref が none を拒否するため通常到達しない（防御的に 0）
@@ -1116,7 +1210,16 @@ class code_generator {
     emit_raw("#include <vector>");
     emit_raw("");
     emit_raw("#include <injamm/types.hpp>");
+    emit_raw("#if !defined(INJAMM_CODEGEN_NO_GLAZE) && __has_include(<glaze/glaze.hpp>)");
     emit_raw("#include <glaze/glaze.hpp>");
+    emit_raw("#ifndef INJAMM_CODEGEN_HAS_GLAZE");
+    emit_raw("#define INJAMM_CODEGEN_HAS_GLAZE 1");
+    emit_raw("#endif");
+    emit_raw("#else");
+    emit_raw("#ifndef INJAMM_CODEGEN_HAS_GLAZE");
+    emit_raw("#define INJAMM_CODEGEN_HAS_GLAZE 0");
+    emit_raw("#endif");
+    emit_raw("#endif");
     if (no_simd_) {
       emit_raw("#define INJAMM_CODEGEN_DISABLE_SIMD 1");
     } else {
@@ -1197,28 +1300,94 @@ class code_generator {
     emit_raw("  }");
     emit_raw("}");
     emit_raw("} // namespace " + cgns_name());
-    if (two_stage_keys_.empty() && loop_unknown_keys_.empty() && binding_keys_.empty()) return;
-    /** 束縛ヘルパのフォールバックが cg_get_* を参照するため、先に二段解決キーへ足す */
-    for (auto const& [bn, full] : binding_keys_) two_stage_keys_.insert(full);
+    /** 束縛ヘルパのフォールバックが cg_get_* を参照するため、先に二段解決キー・フィールドパスへ足す */
+    for (auto const& [bn, full] : binding_keys_) {
+      two_stage_keys_.insert(full);
+      register_field_path(full);
+      if (bn != full) {
+        register_field_path(std::string_view{full}.substr(bn.size() + 1));
+      }
+    }
+    for (auto const& key : two_stage_keys_) register_field_path(key);
+    for (auto const& key : loop_unknown_keys_) register_field_path(key);
+    if (field_paths_.empty() && two_stage_keys_.empty() && loop_unknown_keys_.empty() && binding_keys_.empty()) return;
     emit_raw("");
     emit_raw("namespace " + cgns_name() + " {");
+    for (auto const& seg : field_segments_) {
+      auto const sh = hex_encode(seg);
+      auto const lit = cpp_string(seg);
+      emit_raw("template <class T>");
+      emit_raw("inline constexpr bool cg_has_seg_" + sh + " =");
+      emit_raw("    codegen_field_detail::has_explicit_glaze_meta_v<T>");
+      emit_raw("        ? (codegen_field_detail::reflect_key_index_v<T, " + lit + "> >= 0)");
+      emit_raw("        : (requires(T const& o) { o." + seg + "; } || (codegen_field_detail::reflect_key_index_v<T, " + lit + "> >= 0));");
+      emit_raw("template <class T>");
+      emit_raw("inline decltype(auto) cg_seg_" + sh + "(T const& o) {");
+      emit_raw("  if constexpr (codegen_field_detail::has_explicit_glaze_meta_v<T>) {");
+      emit_raw("    return codegen_field_detail::reflect_get<" + lit + ">(o);");
+      emit_raw("  } else if constexpr (requires { o." + seg + "; }) {");
+      emit_raw("    return (o." + seg + ");");
+      emit_raw("  } else {");
+      emit_raw("    return codegen_field_detail::reflect_get<" + lit + ">(o);");
+      emit_raw("  }");
+      emit_raw("}");
+    }
+    for (auto const& path : field_paths_) {
+      auto const ph   = hex_encode(path);
+      auto const segs = split_field_segments(path);
+      emit_raw("template <class T>");
+      emit_raw("consteval bool cg_has_path_" + ph + "() noexcept {");
+      if (segs.size() == 1) {
+        emit_raw("  return cg_has_seg_" + hex_encode(segs[0]) + "<T>;");
+      } else {
+        std::string ind = "  ";
+        for (std::size_t si = 0; si < segs.size(); ++si) {
+          auto const tname = (si == 0) ? std::string{"T"} : ("T" + std::to_string(si));
+          auto const sh    = hex_encode(segs[si]);
+          emit_raw(ind + "if constexpr (cg_has_seg_" + sh + "<" + tname + ">) {");
+          ind += "  ";
+          if (si + 1 < segs.size()) {
+            emit_raw(ind + "using T" + std::to_string(si + 1) + " = std::remove_cvref_t<decltype(cg_seg_" + sh +
+                     "(std::declval<" + tname + " const&>()))>;");
+          } else {
+            emit_raw(ind + "return true;");
+          }
+        }
+        for (std::size_t si = segs.size(); si > 0; --si) {
+          ind.resize(ind.size() - 2);
+          emit_raw(ind + "}");
+        }
+        emit_raw("  return false;");
+      }
+      emit_raw("}");
+      std::string expr = "o";
+      for (auto const& seg : segs) {
+        expr = "cg_seg_" + hex_encode(seg) + "(" + expr + ")";
+      }
+      emit_raw("template <class T>");
+      emit_raw("inline decltype(auto) cg_path_" + ph + "(T const& o) {");
+      emit_raw("  return " + expr + ";");
+      emit_raw("}");
+    }
     for (auto const& key : two_stage_keys_) {
-      auto const fname = "cg_get_" + hex_encode(key);
+      auto const kh    = hex_encode(key);
+      auto const fname = "cg_get_" + kh;
       emit_raw("/**");
       emit_raw(" * @brief 値側に @p key が無ければルート側へフォールバックする二段解決ヘルパ");
       emit_raw(" * @details VM (bytecode_exec.hpp) の value → root 二段走査と同一の解決順。");
       emit_raw(" */");
       emit_raw("template <class V, class R>");
       emit_raw("inline decltype(auto) " + fname + "(V const& v, R const& r) {");
-      emit_raw("  if constexpr (requires { v." + key + "; }) {");
-      emit_raw("    return (v." + key + ");");
+      emit_raw("  if constexpr (cg_has_path_" + kh + "<V>()) {");
+      emit_raw("    return cg_path_" + kh + "(v);");
       emit_raw("  } else {");
-      emit_raw("    return (r." + key + ");");
+      emit_raw("    return cg_path_" + kh + "(r);");
       emit_raw("  }");
       emit_raw("}");
     }
     for (auto const& key : loop_unknown_keys_) {
-      auto const fname = "cg_loop_get_" + hex_encode(key);
+      auto const kh    = hex_encode(key);
+      auto const fname = "cg_loop_get_" + kh;
       emit_raw("/**");
       emit_raw(" * @brief 未解決 loop.* を値側の実在フィールド走査で解決し、無ければ absent を呼ぶ");
       emit_raw(" * @details VM handle_emit_var / do_section のフィールド走査フォールバックと同一。");
@@ -1226,69 +1395,142 @@ class code_generator {
       emit_raw(" */");
       emit_raw("template <class V, class R, class F, class E>");
       emit_raw("inline decltype(auto) " + fname + "(V const& v, R const& r, F&& found, E&& absent) {");
-      emit_raw("  if constexpr (requires { v." + key + "; }) {");
-      emit_raw("    return found(v." + key + ");");
-      emit_raw("  } else if constexpr (requires { r." + key + "; }) {");
-      emit_raw("    return found(r." + key + ");");
+      emit_raw("  if constexpr (cg_has_path_" + kh + "<V>()) {");
+      emit_raw("    return found(cg_path_" + kh + "(v));");
+      emit_raw("  } else if constexpr (cg_has_path_" + kh + "<R>()) {");
+      emit_raw("    return found(cg_path_" + kh + "(r));");
       emit_raw("  } else {");
       emit_raw("    return absent();");
       emit_raw("  }");
       emit_raw("}");
-      auto const tname = "cg_loop_truthy_" + hex_encode(key);
+      auto const tname = "cg_loop_truthy_" + kh;
       emit_raw("/**");
       emit_raw(" * @brief 未解決 loop.* を値側の実在フィールド走査で真偽評価する（式版）");
       emit_raw(" * @details VM eval_var_truthy の未知 loop.* フォールバック（実在フィールド走査）と同一規則。");
       emit_raw(" */");
       emit_raw("template <class V, class R>");
       emit_raw("inline bool " + tname + "(V const& v, R const& r) {");
-      emit_raw("  if constexpr (requires { v." + key + "; }) {");
-      emit_raw("    return cg_truthy(v." + key + ");");
-      emit_raw("  } else if constexpr (requires { r." + key + "; }) {");
-      emit_raw("    return cg_truthy(r." + key + ");");
+      emit_raw("  if constexpr (cg_has_path_" + kh + "<V>()) {");
+      emit_raw("    return cg_truthy(cg_path_" + kh + "(v));");
+      emit_raw("  } else if constexpr (cg_has_path_" + kh + "<R>()) {");
+      emit_raw("    return cg_truthy(cg_path_" + kh + "(r));");
       emit_raw("  } else {");
       emit_raw("    return false;");
+      emit_raw("  }");
+      emit_raw("}");
+      auto const vname = "cg_loop_val_" + kh;
+      emit_raw("/**");
+      emit_raw(" * @brief 未解決 loop.* を値側 → ルート側の実在フィールド走査で比較用に取得する");
+      emit_raw(" * @details 実在すれば参照を返し、無ければ空の std::optional<int>（未解決 = 常に偽）を返す。");
+      emit_raw(" */");
+      emit_raw("template <class V, class R>");
+      emit_raw("inline decltype(auto) " + vname + "(V const& v, R const& r) {");
+      emit_raw("  if constexpr (cg_has_path_" + kh + "<V>()) {");
+      emit_raw("    return cg_path_" + kh + "(v);");
+      emit_raw("  } else if constexpr (cg_has_path_" + kh + "<R>()) {");
+      emit_raw("    return cg_path_" + kh + "(r);");
+      emit_raw("  } else {");
+      emit_raw("    return std::optional<int>{};");
+      emit_raw("  }");
+      emit_raw("}");
+      auto const sname = "cg_loop_opt_size_" + kh;
+      emit_raw("/**");
+      emit_raw(" * @brief 未解決 loop.* の .size を値側 → ルート側の実在フィールド走査で取得する");
+      emit_raw(" * @details 実在すれば std::optional<long long>(value_size(...))、無ければ std::nullopt を返す。");
+      emit_raw(" */");
+      emit_raw("template <class V, class R>");
+      emit_raw("inline std::optional<long long> " + sname + "(V const& v, R const& r) {");
+      emit_raw("  if constexpr (cg_has_path_" + kh + "<V>()) {");
+      emit_raw("    return static_cast<long long>(value_size(cg_path_" + kh + "(v)));");
+      emit_raw("  } else if constexpr (cg_has_path_" + kh + "<R>()) {");
+      emit_raw("    return static_cast<long long>(value_size(cg_path_" + kh + "(r)));");
+      emit_raw("  } else {");
+      emit_raw("    return std::nullopt;");
       emit_raw("  }");
       emit_raw("}");
     }
     for (auto const& [bn, full] : binding_keys_) {
       auto const is_self    = (bn == full);
       auto const stripped   = is_self ? std::string{} : full.substr(bn.size() + 1);
+      auto const fh         = hex_encode(full);
+      auto const sh         = is_self ? std::string{} : hex_encode(stripped);
       auto const h          = hex_encode(bn + std::string{'\x1f'} + full);
-      auto const fallback   = "cg_get_" + hex_encode(full) + "(v, r)";
+      auto const fallback   = "cg_get_" + fh + "(cur, r)";
       emit_raw("/**");
-      emit_raw(" * @brief ループ束縛（内包セクションの要素）を VM handle_emit_var と同一規則で解決する");
-      emit_raw(" * @details コンテナセクションのみ束縛を作る（VM もスカラー/文字列/optional セクションでは束縛しないため、");
-      emit_raw(" *          それらの型では旧来の full-key 二段解決にフォールバックする）。");
-      emit_raw(" *          root_fb_proven 参照は VM と同じくルート側を先に解決する（cg_bind_p_*）。");
+      emit_raw(" * @brief ループ束縛（内包セクションの要素）を VM canonical 順と同一規則で解決する");
+      emit_raw(" * @details binding_first 未確定（cg_bind_*）は現在要素のローカルパス（cur.full）を最優先し、");
+      emit_raw(" *          無ければ束縛（v.stripped / 自己参照 v）、さらに無ければルート（r.full）へフォールバックする。");
+      emit_raw(" *          binding_first 確定（cg_bind_bf_*）は束縛優先、root_fb_proven（cg_bind_p_*）はルート優先。");
+      emit_raw(" *          スカラー/文字列/optional セクションは VM も束縛を作らないため通常二段解決にフォールバックする。");
       emit_raw(" */");
-      emit_raw("template <class S, class V, class R>");
-      emit_raw("inline decltype(auto) cg_bind_" + h + "([[maybe_unused]] S const& sec, V const& v, R const& r) {");
-      emit_raw("  if constexpr (codegen_scalar_section_v<S> || codegen_string_section_v<S> || codegen_optional_section_v<S>) {");
+      emit_raw("template <class S, class C, class V, class R>");
+      emit_raw("inline decltype(auto) cg_bind_" + h + "([[maybe_unused]] S const& sec, [[maybe_unused]] C const& cur, [[maybe_unused]] V const& v, [[maybe_unused]] R const& r) {");
+      emit_raw("  if constexpr (cg_has_path_" + fh + "<C>()) {");
+      emit_raw("    return cg_path_" + fh + "(cur);");
+      emit_raw("  } else if constexpr (codegen_scalar_section_v<S> || codegen_string_section_v<S> || codegen_optional_section_v<S>) {");
       emit_raw("    return (" + fallback + ");");
       if (is_self) {
-        /** 自己参照（{{#items}}{{items}}）は束縛（現在要素 v）そのものを返す（VM と同一） */
         emit_raw("  } else {");
         emit_raw("    return (v);");
       } else {
-        emit_raw("  } else if constexpr (requires { v." + stripped + "; }) {");
-        emit_raw("    return (v." + stripped + ");");
+        emit_raw("  } else if constexpr (cg_has_path_" + sh + "<V>()) {");
+        emit_raw("    return cg_path_" + sh + "(v);");
         emit_raw("  } else {");
         emit_raw("    return (" + fallback + ");");
       }
       emit_raw("  }");
       emit_raw("}");
-      emit_raw("template <class S, class V, class R>");
-      emit_raw("inline decltype(auto) cg_bind_p_" + h + "([[maybe_unused]] S const& sec, V const& v, R const& r) {");
+      emit_raw("template <class S, class C, class V, class R>");
+      emit_raw("inline decltype(auto) cg_bind_bf_" + h + "([[maybe_unused]] S const& sec, [[maybe_unused]] C const& cur, [[maybe_unused]] V const& v, [[maybe_unused]] R const& r) {");
       emit_raw("  if constexpr (codegen_scalar_section_v<S> || codegen_string_section_v<S> || codegen_optional_section_v<S>) {");
       emit_raw("    return (" + fallback + ");");
-      emit_raw("  } else if constexpr (requires { r." + full + "; }) {");
-      emit_raw("    return (r." + full + ");");
-      if (!is_self) {
-        emit_raw("  } else if constexpr (requires { v." + stripped + "; }) {");
-        emit_raw("    return (v." + stripped + ");");
+      if (is_self) {
+        emit_raw("  } else {");
+        emit_raw("    return (v);");
+      } else {
+        emit_raw("  } else if constexpr (cg_has_path_" + sh + "<V>()) {");
+        emit_raw("    return cg_path_" + sh + "(v);");
+        emit_raw("  } else {");
+        emit_raw("    return (" + fallback + ");");
       }
-      emit_raw("  } else {");
+      emit_raw("  }");
+      emit_raw("}");
+      emit_raw("template <class S, class C, class V, class R>");
+      emit_raw("inline decltype(auto) cg_bind_p_" + h + "([[maybe_unused]] S const& sec, [[maybe_unused]] C const& cur, [[maybe_unused]] V const& v, [[maybe_unused]] R const& r) {");
+      emit_raw("  if constexpr (cg_has_path_" + fh + "<R>()) {");
+      emit_raw("    return cg_path_" + fh + "(r);");
+      emit_raw("  } else if constexpr (cg_has_path_" + fh + "<C>()) {");
+      emit_raw("    return cg_path_" + fh + "(cur);");
+      emit_raw("  } else if constexpr (codegen_scalar_section_v<S> || codegen_string_section_v<S> || codegen_optional_section_v<S>) {");
       emit_raw("    return (" + fallback + ");");
+      if (is_self) {
+        emit_raw("  } else {");
+        emit_raw("    return (v);");
+      } else {
+        emit_raw("  } else if constexpr (cg_has_path_" + sh + "<V>()) {");
+        emit_raw("    return cg_path_" + sh + "(v);");
+        emit_raw("  } else {");
+        emit_raw("    return (" + fallback + ");");
+      }
+      emit_raw("  }");
+      emit_raw("}");
+      emit_raw("template <class S, class C, class V, class R>");
+      emit_raw("inline decltype(auto) cg_bind_rhs_" + h + "([[maybe_unused]] S const& sec, [[maybe_unused]] C const& cur, [[maybe_unused]] V const& v, [[maybe_unused]] R const& r) {");
+      emit_raw("  if constexpr (cg_has_path_" + fh + "<C>()) {");
+      emit_raw("    return cg_path_" + fh + "(cur);");
+      emit_raw("  } else if constexpr (cg_has_path_" + fh + "<R>()) {");
+      emit_raw("    return cg_path_" + fh + "(r);");
+      emit_raw("  } else if constexpr (codegen_scalar_section_v<S> || codegen_string_section_v<S> || codegen_optional_section_v<S>) {");
+      emit_raw("    return (" + fallback + ");");
+      if (is_self) {
+        emit_raw("  } else {");
+        emit_raw("    return (v);");
+      } else {
+        emit_raw("  } else if constexpr (cg_has_path_" + sh + "<V>()) {");
+        emit_raw("    return cg_path_" + sh + "(v);");
+        emit_raw("  } else {");
+        emit_raw("    return (" + fallback + ");");
+      }
       emit_raw("  }");
       emit_raw("}");
     }
@@ -1842,6 +2084,7 @@ class code_generator {
     /** loop.* special（既知メタ・未解決とも）は値側のフィールド走査ヘルパ経由で参照する
      *  （比較テキスト等の var_ref は対象外） */
     auto collect_loop_unknown = [&](bc::var_ref const& ref) {
+      if (ref.is_explicit_root) return;
       if (std::string_view{ref.key}.starts_with("loop.") &&
           injamm::detail::classify_special_var(ref.key) != injamm::detail::special_var_kind::none) {
         loop_unknown_keys_.insert(ref.key);
@@ -1858,6 +2101,7 @@ class code_generator {
         auto const& bn = it->binding;
         if (ref.key == bn ||
             (ref.key.size() > bn.size() && ref.key.starts_with(bn) && ref.key[bn.size()] == '.')) {
+          if (ref.is_size_ref && ref.key == bn && !ref.binding_first) continue;
           binding_keys_.emplace(bn, ref.key);
           two_stage_keys_.insert(ref.key); /**< フォールバックヘルパ cg_get_* を確実に生成 */
           return;
@@ -1894,6 +2138,7 @@ class code_generator {
       switch (inst.op) {
         case bc::opcode::emit_section: {
           auto const& ref = bc.var_refs[inst.operand2];
+          register_field_path(ref.key);
           collect_loop_unknown(ref);
           collect_binding(ref);
           if (value_relative(ref)) {
@@ -1906,6 +2151,7 @@ class code_generator {
         }
         case bc::opcode::emit_inverted: {
           auto const& ref = bc.var_refs[inst.operand2];
+          register_field_path(ref.key);
           collect_loop_unknown(ref);
           collect_binding(ref);
           if (value_relative(ref)) two_stage_keys_.insert(ref.key);  // ヘルパ呼び出しのみ（マーキング不要）
@@ -1914,6 +2160,7 @@ class code_generator {
         }
         case bc::opcode::resolve_filtered: {
           auto const& ref = bc.var_refs[inst.operand2];
+          register_field_path(ref.key);
           collect_loop_unknown(ref);
           collect_binding(ref);
           if (value_relative(ref)) two_stage_keys_.insert(ref.key);
@@ -1927,6 +2174,7 @@ class code_generator {
         case bc::opcode::emit_if:
         case bc::opcode::emit_if_not: {
           auto const& ref = bc.var_refs[inst.operand2];
+          register_field_path(ref.key);
           collect_loop_unknown(ref);
           collect_binding(ref);
           if (value_relative(ref)) two_stage_keys_.insert(ref.key);
@@ -1940,11 +2188,25 @@ class code_generator {
         case bc::opcode::emit_if_lt:
         case bc::opcode::emit_if_lte: {
           auto const& ref = bc.var_refs[inst.operand2];
+          register_field_path(ref.key);
+          collect_loop_unknown(ref);
           collect_binding(ref);
           if (value_relative(ref)) two_stage_keys_.insert(ref.key);
           if (static_cast<injamm::detail::compare_operand_kind>(ref.compare_rhs_kind) ==
-              injamm::detail::compare_operand_kind::variable) {
-            auto const rhs_ref = make_compare_rhs_ref(ref);
+                  injamm::detail::compare_operand_kind::variable ||
+              static_cast<injamm::detail::compare_operand_kind>(ref.compare_rhs_kind) ==
+                  injamm::detail::compare_operand_kind::field) {
+            auto rhs_ref = make_compare_rhs_ref(ref);
+            if (rhs_ref.key.size() > 5 && rhs_ref.key.ends_with(".size") &&
+                (rhs_ref.is_explicit_root ||
+                 injamm::detail::classify_special_var(rhs_ref.key) == injamm::detail::special_var_kind::none)) {
+              rhs_ref.key.resize(rhs_ref.key.size() - 5);
+              rhs_ref.has_dot        = rhs_ref.key.find('.') != std::string::npos;
+              rhs_ref.is_loop_parent = !rhs_ref.is_explicit_root && std::string_view{rhs_ref.key}.starts_with("loop.parent.");
+              rhs_ref.is_size_ref    = true;
+            }
+            register_field_path(rhs_ref.key);
+            collect_loop_unknown(rhs_ref);
             collect_binding(rhs_ref);
             if (value_relative(rhs_ref)) two_stage_keys_.insert(rhs_ref.key);
           }
@@ -1958,6 +2220,8 @@ class code_generator {
         case bc::opcode::emit_if_and: {
           auto const& lhs = bc.var_refs[inst.operand2];
           auto const& rhs = bc.var_refs[inst.operand3];
+          register_field_path(lhs.key);
+          register_field_path(rhs.key);
           collect_loop_unknown(lhs);
           collect_loop_unknown(rhs);
           collect_binding(lhs);
@@ -1988,15 +2252,21 @@ class code_generator {
         case bc::opcode::emit_var:
         case bc::opcode::emit_var_raw:
         case bc::opcode::emit_var_size:
+          register_field_path(bc.var_refs[inst.operand].key);
           collect_loop_unknown(bc.var_refs[inst.operand]);
           collect_binding(bc.var_refs[inst.operand]);
           if (value_relative(bc.var_refs[inst.operand])) two_stage_keys_.insert(bc.var_refs[inst.operand].key);
           break;
         case bc::opcode::emit_litvar:
         case bc::opcode::emit_litvar_raw:
+          register_field_path(bc.var_refs[inst.operand2].key);
           collect_loop_unknown(bc.var_refs[inst.operand2]);
           collect_binding(bc.var_refs[inst.operand2]);
           if (value_relative(bc.var_refs[inst.operand2])) two_stage_keys_.insert(bc.var_refs[inst.operand2].key);
+          break;
+        case bc::opcode::emit_at_root_field:
+        case bc::opcode::emit_at_root_field_raw:
+          register_field_path(bc.var_refs[inst.operand].key);
           break;
         default:
           break;
@@ -2029,8 +2299,15 @@ class code_generator {
     /** .size セクション（{{#items.size}}）: サイズが非ゼロなら本体を親と同じ値で 1 回呼ぶ
      *  （VM do_section の is_size_ref 分岐と同一。コンテナ反復は行わない） */
     if (bc.var_refs[block.inst->operand2].is_size_ref) {
-      auto const access = resolve_value_access(bc.var_refs[block.inst->operand2]);
-      emit("if (value_size(" + access + ") != 0) {");
+      auto const& sref = bc.var_refs[block.inst->operand2];
+      std::string cond_expr;
+      if (!sref.is_explicit_root &&
+          (sref.is_loop_parent || injamm::detail::classify_special_var(sref.key) != injamm::detail::special_var_kind::none)) {
+        cond_expr = cgns_name() + "::cg_loop_opt_size_" + hex_encode(sref.key) + "(" + block.call_value + ", " + block.call_root + ").value_or(0) != 0";
+      } else {
+        cond_expr = "value_size(" + resolve_value_access(sref) + ") != 0";
+      }
+      emit("if (" + cond_expr + ") {");
       ++indent_;
       emit("[[maybe_unused]] " + control_type + " " + local_slot + ";");
       emit(scalar_call(block.idx > 1 ? "_item" + std::to_string(block.idx - 1) : (in_partial_ ? "value" : "data")) + ";");
@@ -2212,7 +2489,7 @@ class code_generator {
        *  本体を 1 回だけ実行し、親が無ければ実在フィールド走査へフォールバックする */
       auto const lp_meta = classify_loop_parent_meta(sec_ref);
       auto const parent_ctx = parent_loop_context_expr();
-      if (sec_ref.is_loop_parent && lp_meta != loop_parent_meta_kind::none &&
+      if (!sec_ref.is_explicit_root && sec_ref.is_loop_parent && lp_meta != loop_parent_meta_kind::none &&
           lp_meta != loop_parent_meta_kind::unknown && parent_ctx != "codegen_loop_context{}") {
         emit("[[maybe_unused]] " + control_type + " " + local_slot + ";");
         emit("if (" + parent_ctx + ".active) {");
@@ -2238,7 +2515,7 @@ class code_generator {
         emit("}");
         return;
       }
-      if (is_loop_unknown_ref(sec_ref) || sec_ref.is_loop_parent) {
+      if (!sec_ref.is_explicit_root && (is_loop_unknown_ref(sec_ref) || sec_ref.is_loop_parent)) {
         emit_loop_field_dispatch();
         return;
       }
@@ -2548,12 +2825,20 @@ class code_generator {
         auto const& inv_ref = bc.var_refs[block.inst->operand2];
         auto const inv_meta = classify_loop_parent_meta(inv_ref);
         auto const inv_parent_ctx = parent_loop_context_expr();
-        bool const inv_meta_hook = inv_ref.is_loop_parent && inv_meta != loop_parent_meta_kind::none &&
+        bool const inv_meta_hook = !inv_ref.is_explicit_root && inv_ref.is_loop_parent &&
+                                   inv_meta != loop_parent_meta_kind::none &&
                                    inv_meta != loop_parent_meta_kind::unknown &&
                                    inv_parent_ctx != "codegen_loop_context{}";
         /** .size 逆セクション（{{^items.size}}）: サイズが 0 のとき本体を 1 回実行（VM do_inverted と同一） */
         if (inv_ref.is_size_ref) {
-          emit("if (value_size(" + block.access + ") == 0) {");
+          std::string empty_cond;
+          if (!inv_ref.is_explicit_root &&
+              (inv_ref.is_loop_parent || injamm::detail::classify_special_var(inv_ref.key) != injamm::detail::special_var_kind::none)) {
+            empty_cond = cgns_name() + "::cg_loop_opt_size_" + hex_encode(inv_ref.key) + "(" + block.call_value + ", " + block.call_root + ").value_or(0) == 0";
+          } else {
+            empty_cond = "value_size(" + block.access + ") == 0";
+          }
+          emit("if (" + empty_cond + ") {");
           ++indent_;
           emit(body_call + ";");
           emit_error_propagate(block.parent_control);
@@ -2590,7 +2875,7 @@ class code_generator {
           emit("} else {");
           ++indent_;
         }
-        if (inv_meta_hook || is_loop_unknown_ref(inv_ref) || inv_ref.is_loop_parent) {
+        if (inv_meta_hook || (!inv_ref.is_explicit_root && (is_loop_unknown_ref(inv_ref) || inv_ref.is_loop_parent))) {
           auto const lf = "_lf" + std::to_string(block.seq);
           auto const found = "_lf_found" + std::to_string(block.seq);
           auto const emptyv = "_lf_empty" + std::to_string(block.seq);
@@ -2645,8 +2930,7 @@ class code_generator {
        *  出す（セクションと同じ構造）。{{else}} は emit_else で else ラムダにする。
        *  アクセスが値スコープ相対の場合は二段解決ヘルパ経由（文なので安全）。 */
       auto const& ref = bc.var_refs[inst.operand2];
-      auto access = resolve_access(ref);
-      if (is_value_relative(ref)) access = two_stage_access(ref.key);
+      auto access = resolve_value_access(ref);
       auto const call_value = value_expr();
       auto seq = ++lambda_seq_;
       bool rpm = root_param_inv_.count(&inst) != 0;
@@ -2789,38 +3073,40 @@ class code_generator {
       emit("html_escape_append_value(out, " + root_expr() + ");");
     }
     else if (op == bc::opcode::emit_at_root_field) {
-      auto const& key = bc.var_refs[inst.operand].key;
+      auto const& key  = bc.var_refs[inst.operand].key;
+      auto const  expr = field_path_expr(root_expr(), key);
       if (key.size() > 5 && key.rfind(".size") == key.size() - 5) {
-        emit("if constexpr (requires { " + root_expr() + "." + key + "; }) {");
+        emit("if constexpr (" + cgns_name() + "::cg_has_path_" + hex_encode(key) +
+             "<std::remove_cvref_t<decltype(" + root_expr() + ")>>()) {");
         ++indent_;
-        emit("html_escape_append_value(out, " + root_expr() + "." + key + ");");
+        emit("html_escape_append_value(out, " + expr + ");");
         --indent_;
         emit("}");
       } else {
-        emit("html_escape_append_value(out, " + root_expr() + "." + key + ");");
+        emit("html_escape_append_value(out, " + expr + ");");
       }
     }
     else if (op == bc::opcode::emit_at_root_field_raw) {
-      auto const& key = bc.var_refs[inst.operand].key;
+      auto const& key  = bc.var_refs[inst.operand].key;
+      auto const  expr = field_path_expr(root_expr(), key);
       if (key.size() > 5 && key.rfind(".size") == key.size() - 5) {
-        emit("if constexpr (requires { " + root_expr() + "." + key + "; }) {");
+        emit("if constexpr (" + cgns_name() + "::cg_has_path_" + hex_encode(key) +
+             "<std::remove_cvref_t<decltype(" + root_expr() + ")>>()) {");
         ++indent_;
-        emit("append_value(out, " + root_expr() + "." + key + ");");
+        emit("append_value(out, " + expr + ");");
         --indent_;
         emit("}");
       } else {
-        emit("append_value(out, " + root_expr() + "." + key + ");");
+        emit("append_value(out, " + expr + ");");
       }
     }
     else if (op == bc::opcode::emit_at_key) {
       emit("out.append(_key" + std::to_string(scope_depth_) + ");");
     }
     else if (op == bc::opcode::emit_this) {
-      if (scope_depth_ > 0) {
-        emit("html_escape_append_value(out, _item" + std::to_string(scope_depth_) + ");");
-      } else {
-        emit("html_escape_append_value(out, " + value_expr() + ");");
-      }
+      auto const fn   = (inst.operand != 0) ? std::string{"append_value(out, "} : std::string{"html_escape_append_value(out, "};
+      auto const expr = (scope_depth_ > 0) ? ("_item" + std::to_string(scope_depth_)) : value_expr();
+      emit(fn + expr + ");");
     }
     else if (op == bc::opcode::emit_filtered) {
       emit("html_escape_append(out, _filtered);");
@@ -2842,62 +3128,18 @@ class code_generator {
           if (f.filter == static_cast<std::uint8_t>(injamm::detail::string_filter::format)) { fmt_str = f.str_arg1; break; }
         }
       }
-      /** _filtered への値ロード本体（access 式を差し替えて再利用する） */
+      /** _filtered への値ロード本体（access 式を差し替えて再利用する。Glaze 有無両対応） */
       auto emit_resolve_load = [&](std::string const& acc) {
         if (use_json) {
-          // serializable な型は serialize_value、reflectable な型は glz::write_json を使う
-          emit("if constexpr (::injamm::detail::serializable_v<std::remove_cvref_t<decltype(" + acc + ")>>) {");
-          ++indent_;
-          emit("_filtered.clear(); ::injamm::detail::serialize_value(_filtered, " + acc + ");");
-          --indent_;
-          emit("} else if constexpr (::injamm::detail::ct_glz_reflectable<std::remove_cvref_t<decltype(" + acc + ")>>) {");
-          ++indent_;
-          emit("(void)::glz::write_json(" + acc + ", _filtered);");
-          --indent_;
-          emit("} else {");
-          ++indent_;
-          // assign(const string&) は内部で size() を 2回呼ぶので
-          // (data, size) 版で 1 回に減らす。
-          emit("_filtered.assign((" + acc + ").data(), (" + acc + ").size());");
-          --indent_;
-          emit("}");
+          emit("codegen_load_filtered_json(_filtered, " + acc + ");");
+        } else if (use_format) {
+          emit("codegen_load_filtered_formatted(_filtered, " + acc + ", " + cpp_string(fmt_str) + ");");
         } else {
-          if (use_format) {
-            emit("if constexpr (::injamm::detail::is_chrono_time_point_v<std::remove_cvref_t<decltype(" + acc + ")>>) {");
-            ++indent_;
-            emit("_filtered.clear(); ::injamm::detail::serialize_chrono(_filtered, " + acc + ", " + cpp_string(fmt_str) + ");");
-            --indent_;
-            emit("} else if constexpr (std::is_arithmetic_v<std::remove_cvref_t<decltype(" + acc + ")>> && !std::is_same_v<std::remove_cvref_t<decltype(" + acc + ")>, bool>) {");
-            ++indent_;
-            emit("_filtered.clear(); (void)::injamm::detail::serialize_formatted(_filtered, " + acc + ", " + cpp_string(fmt_str) + ");");
-            --indent_;
-            emit("} else if constexpr (std::is_same_v<std::remove_cvref_t<decltype(" + acc + ")>, std::string> || std::is_same_v<std::remove_cvref_t<decltype(" + acc + ")>, std::string_view>) {");
-            ++indent_;
-            emit("_filtered.clear(); (void)::injamm::detail::serialize_formatted(_filtered, ::injamm::detail::to_sv(" + acc + "), " + cpp_string(fmt_str) + ");");
-            --indent_;
-            emit("} else ");
-          }
-          // serializable な型は serialize_value、reflectable な型は glz::write_json、
-          // それ以外は assign にフォールバック
-          emit("if constexpr (::injamm::detail::serializable_v<std::remove_cvref_t<decltype(" + acc + ")>>) {");
-          ++indent_;
-          emit("_filtered.clear(); ::injamm::detail::serialize_value(_filtered, " + acc + ");");
-          --indent_;
-          emit("} else if constexpr (::injamm::detail::ct_glz_reflectable<std::remove_cvref_t<decltype(" + acc + ")>>) {");
-          ++indent_;
-          emit("(void)::glz::write_json(" + acc + ", _filtered);");
-          --indent_;
-          emit("} else {");
-          ++indent_;
-          // assign(const string&) は内部で size() を 2回呼ぶので
-          // (data, size) 版で 1 回に減らす。
-          emit("_filtered.assign((" + acc + ").data(), (" + acc + ").size());");
-          --indent_;
-          emit("}");
+          emit("codegen_load_filtered(_filtered, " + acc + ");");
         }
       };
       auto const special_kind = injamm::detail::classify_special_var(ref.key);
-      if (special_kind != injamm::detail::special_var_kind::none &&
+      if (!ref.is_explicit_root && special_kind != injamm::detail::special_var_kind::none &&
           std::string_view{ref.key}.starts_with("loop.")) {
         /** VM do_resolve_filtered と同一の value → root フィールド走査（unknown loop.* は
          *  実在フィールドとしても解決）。未解決なら unknown_key エラー。
@@ -2908,7 +3150,11 @@ class code_generator {
              value_expr() + ", " + root_expr() +
              ", [&](const auto& _lv) -> std::expected<void, injamm::error_ctx> {");
         ++indent_;
-        emit_resolve_load("_lv");
+        if (ref.is_size_ref) {
+          emit("_filtered.clear(); append_number(_filtered, value_size(_lv));");
+        } else {
+          emit_resolve_load("_lv");
+        }
         emit("return {};");
         --indent_;
         emit("}, [&]() -> std::expected<void, injamm::error_ctx> {");
@@ -3033,7 +3279,7 @@ class code_generator {
       auto& pe = bc.partial_entries[inst.operand];
       if (pe.bc && !pe.bc->instructions.empty()) {
         auto const result = "_partial_result" + std::to_string(++lambda_seq_);
-        emit("auto " + result + " = " + partial_impl_name() + "<\"" + pe.name + "\">(" +
+        emit("auto " + result + " = " + partial_impl_name() + "<" + cpp_string(pe.name) + ">(" +
              value_expr() + ", " + root_expr() + ", " + loop_context_expr() + ", " +
              parent_loop_context_expr() + ", " +
              active_control_channel() + ", out);");
@@ -3051,13 +3297,15 @@ class code_generator {
     }
     else if (op == bc::opcode::emit_var_size) {
       auto const& ref = bc.var_refs[inst.operand];
-      if (injamm::detail::classify_special_var(ref.key) != injamm::detail::special_var_kind::none) {
-        /** VM handle_emit_var_size は loop.* special をメタデータ解決せず値側のフィールド走査のみ */
+      if (!ref.is_explicit_root &&
+          (injamm::detail::classify_special_var(ref.key) != injamm::detail::special_var_kind::none ||
+           classify_loop_parent_meta(ref) != loop_parent_meta_kind::none)) {
+        /** VM handle_emit_var_size は loop.* / loop.parent.* special をメタデータ解決せず
+         *  値側 → ルート側のフィールド走査のみを行い、未解決なら unknown_key を返す */
         emit_loop_unknown_size(ref);
-      } else if (classify_loop_parent_meta(ref) == loop_parent_meta_kind::none) {
+      } else {
         emit_value_ref("append_number(out, value_size(", "));", ref);
       }
-      /** 既知の loop.parent.* meta は VM handle_emit_var_size が解決せず何も出力しない */
     }
     else if (op == bc::opcode::emit_break) {
       emit(active_control_channel() + ".break_requested = true;");
@@ -3107,20 +3355,44 @@ public:
         if (!ref.key.empty() && ref.key[0] == '@') {
           return "{{" + ref.key + "}} (@ 変数は codegen 未対応)";
         }
+        /** AOT のメンバーアクセス式（data.<key> / v.<key>）へ直接展開される参照キーは
+         *  純粋な C++ 識別子ドットパス（ident(.ident)*、単独 this 除く）のみ許可する。
+         *  配列添字（guests.0）や任意の C++ トークンを含むキーの識別子注入を防ぐ。 */
+        if (!injamm::detail::is_valid_cpp_dotted_path(ref.key, /*allow_this=*/true)) {
+          return "{{" + ref.key + "}} (不正な C++ 識別子・ドットパス)";
+        }
         /** {{loop.key}} / {{loop.parent.key}}: map 反復キーがループ文脈に存在しないため
          *  codegen 未対応。emit 以外（if / 比較など）でも VM と結果が一致しないため
-         *  全命令種別で拒否する。 */
-        auto const key_special = injamm::detail::classify_special_var(ref.key);
-        if (key_special == injamm::detail::special_var_kind::loop_key ||
-            key_special == injamm::detail::special_var_kind::lp_key) {
-          return "{{" + ref.key + "}} (map iteration key)";
+         *  全命令種別で拒否する（明示 root.loop.key は実フィールド参照のため除外）。 */
+        if (!ref.is_explicit_root) {
+          auto const key_special = injamm::detail::classify_special_var(ref.key);
+          if (key_special == injamm::detail::special_var_kind::loop_key ||
+              key_special == injamm::detail::special_var_kind::lp_key) {
+            return "{{" + ref.key + "}} (map iteration key)";
+          }
         }
-        /** 比較の右辺が変数で loop キー参照の場合も拒否する */
-        if (ref.compare_rhs_kind == static_cast<std::uint8_t>(injamm::detail::compare_operand_kind::variable)) {
-          auto const rhs_special = injamm::detail::classify_special_var(ref.compare_rhs_text);
-          if (rhs_special == injamm::detail::special_var_kind::loop_key ||
-              rhs_special == injamm::detail::special_var_kind::lp_key) {
-            return "{{" + ref.compare_rhs_text + "}} (map iteration key)";
+        auto const rhs_kind = static_cast<injamm::detail::compare_operand_kind>(ref.compare_rhs_kind);
+        /** 比較の右辺が変数/フィールド参照の場合は純粋な C++ 識別子ドットパスであることを検証し、
+         *  loop キー参照も拒否する（二防御: ローダー未経由の構築でも注入を許さない） */
+        if (rhs_kind == injamm::detail::compare_operand_kind::variable ||
+            rhs_kind == injamm::detail::compare_operand_kind::field) {
+          if (!injamm::detail::is_valid_cpp_dotted_path(ref.compare_rhs_text, /*allow_this=*/false)) {
+            return "{{" + ref.compare_rhs_text + "}} (比較 RHS が不正な C++ 識別子・ドットパス)";
+          }
+          if (!ref.compare_rhs_root) {
+            auto const rhs_special = injamm::detail::classify_special_var(ref.compare_rhs_text);
+            if (rhs_special == injamm::detail::special_var_kind::loop_key ||
+                rhs_special == injamm::detail::special_var_kind::lp_key) {
+              return "{{" + ref.compare_rhs_text + "}} (map iteration key)";
+            }
+          }
+        } else if (rhs_kind == injamm::detail::compare_operand_kind::int64_literal) {
+          if (!injamm::detail::is_valid_int64_literal_text(ref.compare_rhs_text)) {
+            return "比較 RHS が不正な int64 リテラル";
+          }
+        } else if (rhs_kind == injamm::detail::compare_operand_kind::uint64_literal) {
+          if (!injamm::detail::is_valid_u64_literal_text(ref.compare_rhs_text)) {
+            return "比較 RHS が不正な uint64 リテラル";
           }
         }
       }
@@ -3134,12 +3406,36 @@ public:
     return scan(bc);
   }
 
+  /** @brief C++ 名前空間指定（単一識別子または `::` 区切りのネスト識別子、キーワード不可）を検証する */
+  static bool is_valid_cpp_namespace(std::string_view ns) noexcept {
+    if (ns.empty()) return false;
+    std::size_t pos = 0;
+    while (pos <= ns.size()) {
+      auto const sep = ns.find("::", pos);
+      auto const end = (sep == std::string_view::npos) ? ns.size() : sep;
+      auto const seg = ns.substr(pos, end - pos);
+      if (!injamm::detail::is_valid_cpp_ident(seg)) return false;
+      if (sep == std::string_view::npos) break;
+      pos = sep + 2;
+      if (pos >= ns.size()) return false;
+    }
+    return true;
+  }
+
   /**
    * @brief バイトコードから C++ コードを生成
    * @param bc 入力バイトコード
    * @return 生成された C++ ヘッダファイルの内容。対応不能な命令を含む場合は nullopt
    */
   std::optional<std::string> generate(bc::bytecode const& bc) {
+    if (!is_valid_cpp_namespace(namespace_)) {
+      unsupported_feature_ = "不正な名前空間名: " + namespace_;
+      return std::nullopt;
+    }
+    if (!func_prefix_.empty() && !injamm::detail::is_valid_cpp_ident(func_prefix_)) {
+      unsupported_feature_ = "不正な関数プレフィックス名: " + func_prefix_;
+      return std::nullopt;
+    }
     if (auto unsupported = find_unsupported(bc); !unsupported.empty()) {
       unsupported_feature_ = unsupported;
       return std::nullopt;
@@ -3147,6 +3443,9 @@ public:
     /** 二段解決ヘルパのキーを出力前に確定する（ヘルパは使用箇所より前に生成が必要） */
     two_stage_keys_.clear();
     loop_unknown_keys_.clear();
+    field_segments_.clear();
+    field_paths_.clear();
+    binding_keys_.clear();
     metadata_index_loops_.clear();
     collect_two_stage_keys(bc, false, 0);
     // リテラルの合計サイズ + 補間値の推定サイズで reserve を過大見積もりする
@@ -3277,6 +3576,7 @@ bc::bytecode to_bc_bytecode(injamm::detail::bytecode const& src) {
     r.compare_rhs_float    = ref.compare_rhs_float;
     r.filter_flags         = ref.filter_flags;
     r.is_size_ref          = ref.is_size_ref;
+    r.binding_first        = ref.binding_first;
     r.is_explicit_root     = ref.is_explicit_root;
     r.section_op_count     = ref.section_op_count;
     for (std::uint8_t i = 0; i < ref.section_op_count; ++i) {
@@ -3366,6 +3666,15 @@ int main(int argc, char* argv[]) {
   if ((input_path.empty() && expr_tmpl.empty()) || type_name.empty() || output_path.empty()) {
     std::cerr << "エラー: -e (または -i) と -t, -o は必須です\n";
     print_usage();
+    return 1;
+  }
+  /* -n / -p の C++ 識別子検証（生成コードへの任意トークン注入を防ぐ） */
+  if (!code_generator::is_valid_cpp_namespace(ns)) {
+    std::cerr << "エラー: -n/--namespace は有効な C++ 名前空間名（非予約語識別子・:: 区切り可）である必要があります: " << ns << "\n";
+    return 1;
+  }
+  if (!prefix.empty() && !injamm::detail::is_valid_cpp_ident(prefix)) {
+    std::cerr << "エラー: -p/--prefix は有効な C++ 識別子（非予約語）である必要があります: " << prefix << "\n";
     return 1;
   }
 

@@ -22,11 +22,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <bit>
+#include <new>
 #ifndef INJAMM_NO_BYTECODE_IO
 #include <istream>
 #include <ostream>
 #endif
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -265,6 +267,116 @@ inline bool is_valid_compare_operand_kind(compare_operand_kind k) noexcept {
   return value >= min && value <= max;
 }
 
+/** @brief C++ 予約語（キーワード）か判定する（コード生成時のトークン注入・不正メンバー名防止） */
+inline constexpr bool is_cpp_keyword(std::string_view s) noexcept {
+  constexpr std::string_view keywords[] = {
+      "alignas", "alignof", "and", "and_eq", "asm", "auto", "bitand", "bitor", "bool", "break",
+      "case", "catch", "char", "char8_t", "char16_t", "char32_t", "class", "compl", "concept",
+      "const", "consteval", "constexpr", "constinit", "const_cast", "continue", "co_await",
+      "co_return", "co_yield", "decltype", "default", "delete", "do", "double", "dynamic_cast",
+      "else", "enum", "explicit", "export", "extern", "false", "float", "for", "friend", "goto",
+      "if", "inline", "int", "long", "mutable", "namespace", "new", "noexcept", "not", "not_eq",
+      "nullptr", "operator", "or", "or_eq", "private", "protected", "public", "register",
+      "reinterpret_cast", "requires", "return", "short", "signed", "sizeof", "static",
+      "static_assert", "static_cast", "struct", "switch", "template", "this", "thread_local",
+      "throw", "true", "try", "typedef", "typeid", "typename", "union", "unsigned", "using",
+      "virtual", "void", "volatile", "wchar_t", "while", "xor", "xor_eq"};
+  for (auto kw : keywords) {
+    if (s == kw) return true;
+  }
+  return false;
+}
+
+/** @brief ASCII C++ 識別子（[A-Za-z_][A-Za-z0-9_]* かつ非予約語）か検証する */
+inline constexpr bool is_valid_cpp_ident(std::string_view s, bool reject_keywords = true) noexcept {
+  if (s.empty()) return false;
+  auto const is_alpha = [](char c) noexcept {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_';
+  };
+  auto const is_alnum = [&](char c) noexcept {
+    return is_alpha(c) || (c >= '0' && c <= '9');
+  };
+  if (!is_alpha(s[0])) return false;
+  for (std::size_t i = 1; i < s.size(); ++i) {
+    if (!is_alnum(s[i])) return false;
+  }
+  if (reject_keywords && is_cpp_keyword(s)) return false;
+  return true;
+}
+
+/** @brief 純粋な C++ ドット区切りメンバーパス（ident(.ident)*）か検証する（AOT 式展開の安全要件）
+ *  @param allow_this 単独の "this" を許可するか */
+inline constexpr bool is_valid_cpp_dotted_path(std::string_view s, bool allow_this = true) noexcept {
+  if (s.empty()) return false;
+  if (allow_this && s == "this") return true;
+  std::size_t pos = 0;
+  while (pos <= s.size()) {
+    auto const dot = s.find('.', pos);
+    auto const seg = (dot == std::string_view::npos) ? s.substr(pos) : s.substr(pos, dot - pos);
+    if (!is_valid_cpp_ident(seg, /*reject_keywords=*/true)) return false;
+    if (dot == std::string_view::npos) break;
+    pos = dot + 1;
+    if (pos == s.size()) return false; // 末尾ドットを拒否
+  }
+  return true;
+}
+
+/** @brief VM 変数参照パスとして有効か検証する（ident(.(ident|[0-9]+))* および任意のレガシー @ident）
+ *  @details VM は配列添字（guests.0 / members.1.name）とレガシー @var（@index 等）を
+ *           正当なキーとして扱うが、任意の記号・空白・制御文字・空セグメント・連続ドットは拒否する。 */
+inline constexpr bool is_valid_vm_ref_path(std::string_view s, bool allow_at = true, bool allow_this = true) noexcept {
+  if (s.empty()) return false;
+  if (allow_this && s == "this") return true;
+  if (allow_at && s[0] == '@') {
+    return is_valid_cpp_ident(s.substr(1), /*reject_keywords=*/false);
+  }
+  auto const is_digits = [](std::string_view seg) noexcept {
+    if (seg.empty()) return false;
+    for (char c : seg) {
+      if (c < '0' || c > '9') return false;
+    }
+    return true;
+  };
+  std::size_t pos = 0;
+  bool        first = true;
+  while (pos <= s.size()) {
+    auto const dot = s.find('.', pos);
+    auto const seg = (dot == std::string_view::npos) ? s.substr(pos) : s.substr(pos, dot - pos);
+    if (first) {
+      if (!is_valid_cpp_ident(seg, /*reject_keywords=*/true)) return false;
+      first = false;
+    } else {
+      if (!is_valid_cpp_ident(seg, /*reject_keywords=*/true) && !is_digits(seg)) return false;
+    }
+    if (dot == std::string_view::npos) break;
+    pos = dot + 1;
+    if (pos == s.size()) return false; // 末尾ドットを拒否
+  }
+  return true;
+}
+
+/** @brief 10進符号付き64bit整数リテラル文字列か検証する（先頭任意 '-' + 数字列のみ） */
+inline constexpr bool is_valid_int64_literal_text(std::string_view s) noexcept {
+  if (s.empty()) return false;
+  std::size_t i = (s[0] == '-') ? 1u : 0u;
+  if (i >= s.size()) return false;
+  for (; i < s.size(); ++i) {
+    if (s[i] < '0' || s[i] > '9') return false;
+  }
+  long long v = 0;
+  return parse_int_strict(s, v);
+}
+
+/** @brief 10進符号なし64bit整数リテラル文字列か検証する（数字列のみ） */
+inline constexpr bool is_valid_u64_literal_text(std::string_view s) noexcept {
+  if (s.empty()) return false;
+  for (char c : s) {
+    if (c < '0' || c > '9') return false;
+  }
+  unsigned long long v = 0;
+  return parse_u64_strict(s, v);
+}
+
 /** @brief section_filter_op_kind が有効 range か確認（6 は未使用のため除外） */
 inline bool is_valid_section_filter_op_kind(section_filter_op_kind k) noexcept {
   switch (k) {
@@ -302,8 +414,9 @@ template <class T>
 void re_resolve_var_ref(bc_var_ref& ref) {
   if (ref.key.empty()) return;
 
-  /** special 分類はシリアライズされないため読み込み時に再計算する */
-  ref.special = classify_special_var(ref.key);
+  /** special 分類はシリアライズされないため読み込み時に再計算する。
+   *  明示 root.X はルート構造体の実フィールドであり、loop.* / this メタとして分類しない。 */
+  ref.special = ref.is_explicit_root ? special_var_kind::none : classify_special_var(ref.key);
 
   if (ref.has_dot) {
     // ドット付きパス: 先頭セグメントのみ解決
@@ -518,8 +631,16 @@ inline bool try_push_back(Vec& v, Val const& val, error_ctx* err) noexcept {
 }
 
 inline std::uint8_t read_u8(span_cursor& cur) noexcept {
-  if (!cur.ok || cur.pos >= cur.data.size()) { cur.ok = false; cur.ec = error_code::no_read_input; return 0; }
+  if (!cur.ok) return 0;
+  if (cur.pos >= cur.data.size()) { cur.ok = false; cur.ec = error_code::no_read_input; return 0; }
   return cur.data[cur.pos++];
+}
+
+/** @brief 厳格な bool バイト読み込み（0 / 1 以外は改変として拒否） */
+inline bool read_bool(span_cursor& cur) noexcept {
+  auto const v = read_u8(cur);
+  if (cur.ok && v > 1) { cur.ok = false; cur.ec = error_code::syntax_error; return false; }
+  return v != 0;
 }
 
 inline std::uint32_t read_u32_le(span_cursor& cur) noexcept {
@@ -598,6 +719,69 @@ inline float_filter_entry read_float_filter_entry(span_cursor& cur) noexcept {
 template <class T>
 bytecode read_bytecode_body(span_cursor& cur, int depth = 0);
 
+/** @brief ストリーム読み込み時の最大バイトサイズ（DoS / OOM 防止上限: 64 MiB） */
+inline constexpr std::size_t max_bytecode_stream_size = 64u * 1024u * 1024u;
+
+#ifndef INJAMM_NO_BYTECODE_IO
+/**
+ * @brief 入力ストリームを上限サイズ・ストリーム状態・割り当て失敗を検証しつつバッファへ読み込む
+ *
+ * @details std::bad_alloc / std::length_error / 上限超過は error_code::out_of_memory へ、
+ *          ストリームの badbit / 非 EOF failbit / std::ios_base::failure は
+ *          error_code::no_read_input へ明示的に変換する。
+ */
+[[nodiscard]] inline expected<void> read_stream_to_buffer(
+    std::istream& is, std::vector<std::uint8_t>& buf,
+    std::size_t max_bytes = max_bytecode_stream_size) noexcept {
+  if (is.bad() || (is.fail() && !is.eof())) {
+    return std::unexpected(error_ctx{0, error_code::no_read_input, "Invalid input stream"});
+  }
+  if (is.eof()) {
+    return {};
+  }
+#if INJAMM_HAS_EXCEPTIONS
+  try {
+#endif
+    char chunk[4096];
+    while (true) {
+      is.read(chunk, static_cast<std::streamsize>(sizeof(chunk)));
+      auto const raw_got = is.gcount();
+      if (raw_got > 0) {
+        auto const got = static_cast<std::size_t>(raw_got);
+        if (got > max_bytes || buf.size() > max_bytes - got || got > buf.max_size() - buf.size()) {
+          return std::unexpected(error_ctx{buf.size(), error_code::out_of_memory, "Bytecode stream exceeds size limit"});
+        }
+        buf.insert(buf.end(), reinterpret_cast<std::uint8_t const*>(chunk),
+                   reinterpret_cast<std::uint8_t const*>(chunk) + got);
+      }
+      if (is.bad()) {
+        return std::unexpected(error_ctx{buf.size(), error_code::no_read_input, "Stream read error"});
+      }
+      if (is.eof()) {
+        break;
+      }
+      if (is.fail()) {
+        return std::unexpected(error_ctx{buf.size(), error_code::no_read_input, "Stream read error"});
+      }
+      if (raw_got == 0) {
+        break;
+      }
+    }
+    return {};
+#if INJAMM_HAS_EXCEPTIONS
+  } catch (std::bad_alloc const&) {
+    return std::unexpected(error_ctx{buf.size(), error_code::out_of_memory, "Out of memory"});
+  } catch (std::length_error const&) {
+    return std::unexpected(error_ctx{buf.size(), error_code::out_of_memory, "Buffer length limit exceeded"});
+  } catch (std::ios_base::failure const&) {
+    return std::unexpected(error_ctx{buf.size(), error_code::no_read_input, "Stream read error"});
+  } catch (...) {
+    return std::unexpected(error_ctx{buf.size(), error_code::out_of_memory, "Out of memory"});
+  }
+#endif
+}
+#endif // !INJAMM_NO_BYTECODE_IO
+
 } // namespace detail
 
 #ifndef INJAMM_NO_BYTECODE_IO
@@ -635,12 +819,8 @@ inline error_code save_bytecode(detail::bytecode const& bc, std::ostream& os) {
 template <class T>
 expected<detail::bytecode> load_bytecode(std::istream& is) {
   std::vector<std::uint8_t> buf;
-  char                      chunk[4096];
-  while (is.good()) {
-    is.read(chunk, sizeof(chunk));
-    if (is.gcount() > 0) {
-      buf.insert(buf.end(), chunk, chunk + is.gcount());
-    }
+  if (auto r = detail::read_stream_to_buffer(is, buf); !r) {
+    return std::unexpected(r.error());
   }
   return load_bytecode<T>(std::span<std::uint8_t const>(buf.data(), buf.size()));
 }
@@ -693,53 +873,138 @@ template <class T>
     return std::unexpected(error_ctx{0, error_code::type_mismatch, "Unsupported bytecode version"});
   }
 
-  auto bc = detail::read_bytecode_body<T>(cur);
-  if (!cur.ok)
-    return std::unexpected(error_ctx{0, cur.ec, "Failed to read bytecode"});
-  return bc;
+#if INJAMM_HAS_EXCEPTIONS
+  try {
+#endif
+    auto bc = detail::read_bytecode_body<T>(cur);
+    if (!cur.ok)
+      return std::unexpected(error_ctx{cur.pos, cur.ec, "Failed to read bytecode"});
+    return bc;
+#if INJAMM_HAS_EXCEPTIONS
+  } catch (std::bad_alloc const&) {
+    return std::unexpected(error_ctx{cur.pos, error_code::out_of_memory, "Out of memory"});
+  } catch (std::length_error const&) {
+    return std::unexpected(error_ctx{cur.pos, error_code::out_of_memory, "Buffer length limit exceeded"});
+  }
+#endif
 }
 
 namespace detail {
 
+/** @brief 既知の loop.* メタ（比較 RHS 用、loop.key は除く）か判定する */
+inline constexpr bool is_known_loop_compare_meta(special_var_kind sp) noexcept {
+  return sp == special_var_kind::loop_index || sp == special_var_kind::loop_index1 ||
+         sp == special_var_kind::loop_size || sp == special_var_kind::loop_is_first ||
+         sp == special_var_kind::loop_is_last || sp == special_var_kind::loop_is_even ||
+         sp == special_var_kind::loop_is_odd;
+}
+
+/** @brief 既知の loop.parent.* メタ（比較 RHS 用、loop.parent.key は除く）か判定する */
+inline constexpr bool is_known_parent_loop_compare_meta(special_var_kind sp) noexcept {
+  return sp == special_var_kind::lp_index || sp == special_var_kind::lp_index1 ||
+         sp == special_var_kind::lp_size || sp == special_var_kind::lp_is_first ||
+         sp == special_var_kind::lp_is_last || sp == special_var_kind::lp_is_even ||
+         sp == special_var_kind::lp_is_odd;
+}
+
 /** @brief 比較命令が参照する var_ref の payload 整合を検証する（v7 共通規則）。
  *  比較 var_ref は LHS キーを持ち、セクション ops / フィルタを持たない。
- *  種別ごとに payload 形状を要求する（none は比較命令の RHS として不正）。 */
+ *  種別ごとに payload 形状・文字列構文・dot/root フラグの整合を要求する。 */
 inline bool is_valid_compare_ref(bc_var_ref const& ref) noexcept {
   if (ref.key.empty() || ref.section_op_count != 0 ||
-      ref.filter_flags != 0 || !ref.filters.empty() || !ref.float_filters.empty()) {
+      ref.filter_flags != 0 || !ref.filters.empty() || !ref.float_filters.empty() ||
+      !ref.filter_order.empty()) {
     return false;
   }
-  auto const eq_kind = static_cast<std::uint8_t>(int_filter::eq);
+  auto const eq_kind    = static_cast<std::uint8_t>(int_filter::eq);
+  auto const float_zero = (std::bit_cast<std::uint64_t>(ref.compare_rhs_float) == 0);
   switch (ref.compare_rhs_kind) {
     case compare_operand_kind::none:
       // RHS なしの比較は emit_if 真偽へ落ちるため比較命令からは参照されない。payload があっても拒否する
       return false;
     case compare_operand_kind::int_literal:
-      return ref.compare_rhs_text.empty() && !ref.compare_rhs_has_dot &&
+      return ref.compare_rhs_text.empty() && !ref.compare_rhs_has_dot && !ref.compare_rhs_root && float_zero &&
              ref.int_filters.size() == 1 && ref.int_filters[0].filter == static_cast<int_filter>(eq_kind);
-    case compare_operand_kind::int64_literal: {
-      long long v = 0;
-      return !ref.compare_rhs_text.empty() && !ref.compare_rhs_has_dot &&
-             ref.int_filters.empty() && parse_int_strict(ref.compare_rhs_text, v);
-    }
-    case compare_operand_kind::uint64_literal: {
-      unsigned long long v = 0;
-      return !ref.compare_rhs_text.empty() && !ref.compare_rhs_has_dot &&
-             ref.int_filters.empty() && parse_u64_strict(ref.compare_rhs_text, v);
-    }
+    case compare_operand_kind::int64_literal:
+      return !ref.compare_rhs_has_dot && !ref.compare_rhs_root && float_zero &&
+             ref.int_filters.empty() && is_valid_int64_literal_text(ref.compare_rhs_text);
+    case compare_operand_kind::uint64_literal:
+      return !ref.compare_rhs_has_dot && !ref.compare_rhs_root && float_zero &&
+             ref.int_filters.empty() && is_valid_u64_literal_text(ref.compare_rhs_text);
     case compare_operand_kind::string_literal:
-      return ref.int_filters.empty() && !ref.compare_rhs_has_dot;
+      return ref.int_filters.empty() && !ref.compare_rhs_has_dot && !ref.compare_rhs_root && float_zero;
     case compare_operand_kind::float_literal:
-      return ref.compare_rhs_text.empty() && !ref.compare_rhs_has_dot && ref.int_filters.empty();
-    case compare_operand_kind::field:
-    case compare_operand_kind::variable:
+      return ref.compare_rhs_text.empty() && !ref.compare_rhs_has_dot && !ref.compare_rhs_root && ref.int_filters.empty();
     case compare_operand_kind::this_:
+      return ref.compare_rhs_text == "this" && !ref.compare_rhs_has_dot && !ref.compare_rhs_root &&
+             float_zero && ref.int_filters.empty();
     case compare_operand_kind::loop_special:
+      return ref.compare_rhs_has_dot && !ref.compare_rhs_root && float_zero && ref.int_filters.empty() &&
+             is_known_loop_compare_meta(classify_special_var(ref.compare_rhs_text));
     case compare_operand_kind::parent_loop_special:
-      return !ref.compare_rhs_text.empty() && ref.int_filters.empty();
+      return ref.compare_rhs_has_dot && !ref.compare_rhs_root && float_zero && ref.int_filters.empty() &&
+             is_known_parent_loop_compare_meta(classify_special_var(ref.compare_rhs_text));
+    case compare_operand_kind::field:
+    case compare_operand_kind::variable: {
+      if (!ref.int_filters.empty() || !float_zero) return false;
+      if (!is_valid_vm_ref_path(ref.compare_rhs_text, /*allow_at=*/false, /*allow_this=*/false)) return false;
+      bool const actual_dot = (ref.compare_rhs_text.find('.') != std::string::npos);
+      if (ref.compare_rhs_has_dot != actual_dot) return false;
+      /** 非 root の既知ループメタは loop_special / parent_loop_special として分類されている必要がある */
+      if (!ref.compare_rhs_root) {
+        auto const sp = classify_special_var(ref.compare_rhs_text);
+        if (is_known_loop_compare_meta(sp) || is_known_parent_loop_compare_meta(sp)) return false;
+      }
+      return true;
+    }
     default:
       return false;
   }
+}
+
+/** @brief bc_var_ref 単体のメタデータ整合性を検証する（v7 共通規則）
+ *  @details key の識別子・パス構文、has_dot / is_loop_parent / is_explicit_root /
+ *           binding_first / root_fallback / filter_flags / 比較 RHS メタデータの
+ *           相互整合を検証し、改変による VM と AOT の解釈乖離を防ぐ。 */
+inline bool is_valid_var_ref_metadata(bc_var_ref const& ref) noexcept {
+  if (ref.root_fallback > root_fb_unproven) return false;
+  if (!is_valid_compare_operand_kind(ref.compare_rhs_kind)) return false;
+  if (ref.filter_flags > 3) return false;
+  if (!is_valid_vm_ref_path(ref.key, /*allow_at=*/true, /*allow_this=*/true)) return false;
+
+  bool const actual_dot = (ref.key.find('.') != std::string::npos);
+  if (ref.has_dot != actual_dot) return false;
+
+  bool const actual_lp = !ref.is_explicit_root && std::string_view{ref.key}.starts_with("loop.parent.");
+  if (ref.is_loop_parent != actual_lp) return false;
+
+  auto const sp = ref.is_explicit_root ? special_var_kind::none : classify_special_var(ref.key);
+  if (ref.is_explicit_root) {
+    if (ref.root_fallback != root_fb_proven) return false;
+    if (ref.binding_first) return false;
+    if (ref.key[0] == '@') return false;
+  }
+  if (ref.binding_first) {
+    if (sp != special_var_kind::none || ref.is_loop_parent || ref.key[0] == '@') return false;
+  }
+
+  /** filter_flags は対応フィルタ（to_json = bit0 / format = bit1）の有無と完全一致すること */
+  std::uint8_t expected_flags = 0;
+  for (auto const& f : ref.filters) {
+    if (f.filter == string_filter::to_json) expected_flags |= 1;
+    else if (f.filter == string_filter::format) expected_flags |= 2;
+  }
+  if (ref.filter_flags != expected_flags) return false;
+
+  if (ref.compare_rhs_kind == compare_operand_kind::none) {
+    if (!ref.compare_rhs_text.empty() || ref.compare_rhs_has_dot || ref.compare_rhs_root ||
+        std::bit_cast<std::uint64_t>(ref.compare_rhs_float) != 0) {
+      return false;
+    }
+  } else {
+    if (!is_valid_compare_ref(ref)) return false;
+  }
+  return true;
 }
 
 /** @brief 命令グラフの構造検証（v7 の 3 reader 共通規則）
@@ -754,8 +1019,7 @@ inline error_code validate_bc_one(bytecode const& b) {
     auto const n_par = b.partial_entries.size();
 
     for (auto const& ref : b.var_refs) {
-      if (ref.root_fallback > root_fb_unproven) return error_code::syntax_error;
-      if (!is_valid_compare_operand_kind(ref.compare_rhs_kind)) return error_code::syntax_error;
+      if (!is_valid_var_ref_metadata(ref)) return error_code::syntax_error;
     }
 
     enum class block_kind : std::uint8_t { section_like, condition };
@@ -778,6 +1042,7 @@ inline error_code validate_bc_one(bytecode const& b) {
         case bc_opcode::emit_litvar_raw:
           if (inst.operand >= n_lit || inst.operand2 >= n_var) return error_code::syntax_error;
           if (b.var_refs[inst.operand2].is_size_ref) return error_code::syntax_error;  // .size は専用命令経路のみ
+          if (b.var_refs[inst.operand2].compare_rhs_kind != compare_operand_kind::none) return error_code::syntax_error;
           break;
         case bc_opcode::emit_var:
         case bc_opcode::emit_var_raw:
@@ -785,14 +1050,17 @@ inline error_code validate_bc_one(bytecode const& b) {
         case bc_opcode::emit_at_root_field_raw:
           if (inst.operand >= n_var) return error_code::syntax_error;
           if (b.var_refs[inst.operand].is_size_ref) return error_code::syntax_error;   // emit_var_size 専用
+          if (b.var_refs[inst.operand].compare_rhs_kind != compare_operand_kind::none) return error_code::syntax_error;
           break;
         case bc_opcode::emit_var_size:
           if (inst.operand >= n_var) return error_code::syntax_error;
           if (!b.var_refs[inst.operand].is_size_ref) return error_code::syntax_error;  // 逆も不正
+          if (b.var_refs[inst.operand].compare_rhs_kind != compare_operand_kind::none) return error_code::syntax_error;
           break;
         case bc_opcode::emit_section:
         case bc_opcode::emit_inverted: {
           if (inst.operand2 >= n_var) return error_code::syntax_error;
+          if (b.var_refs[inst.operand2].compare_rhs_kind != compare_operand_kind::none) return error_code::syntax_error;
           if (!jump_ok(inst.operand)) return error_code::syntax_error;
           if (inst.operand3 != 0 && !jump_ok(inst.operand3)) return error_code::syntax_error;
           if (++nesting > 256) return error_code::syntax_error;  // max_nesting_depth と同一上限
@@ -805,8 +1073,12 @@ inline error_code validate_bc_one(bytecode const& b) {
         case bc_opcode::emit_if_not:
         case bc_opcode::emit_if_filtered:
           if (inst.operand2 >= n_var) return error_code::syntax_error;
+          if (b.var_refs[inst.operand2].compare_rhs_kind != compare_operand_kind::none) return error_code::syntax_error;
           if (!jump_ok(inst.operand)) return error_code::syntax_error;
-          if ((inst.op == bc_opcode::emit_if_or || inst.op == bc_opcode::emit_if_and) && inst.operand3 >= n_var) return error_code::syntax_error;
+          if ((inst.op == bc_opcode::emit_if_or || inst.op == bc_opcode::emit_if_and) &&
+              (inst.operand3 >= n_var || b.var_refs[inst.operand3].compare_rhs_kind != compare_operand_kind::none)) {
+            return error_code::syntax_error;
+          }
           if (++nesting > 256) return error_code::syntax_error;
           blocks.push_back({block_kind::condition, static_cast<std::uint32_t>(i), 0});
           break;
@@ -824,6 +1096,7 @@ inline error_code validate_bc_one(bytecode const& b) {
           break;
         case bc_opcode::resolve_filtered:
           if (inst.operand2 >= n_var) return error_code::syntax_error;
+          if (b.var_refs[inst.operand2].compare_rhs_kind != compare_operand_kind::none) return error_code::syntax_error;
           break;
         case bc_opcode::call_partial:
           if (inst.operand >= n_par || !b.partial_entries[inst.operand].bc) {
@@ -929,7 +1202,10 @@ inline error_code validate_bc_one(bytecode const& b) {
         case bc_opcode::emit_at_size:
         case bc_opcode::emit_at_root:
         case bc_opcode::emit_at_key:
+          break;
         case bc_opcode::emit_this:
+          if (inst.operand > 1) return error_code::syntax_error;
+          break;
         case bc_opcode::emit_break:
         case bc_opcode::emit_continue:
         case bc_opcode::halt:
@@ -1129,7 +1405,7 @@ bytecode read_bytecode_body(span_cursor& cur, int depth) {
   if (depth > 64) { cur.ok = false; cur.ec = error_code::syntax_error; return {}; }
   bytecode bc;
 
-  bc.is_simple = read_u8(cur) != 0;
+  bc.is_simple = read_bool(cur);
   bc.literal_total_size = read_u64_le(cur);
   if (!cur.ok) return bc;
 
@@ -1172,18 +1448,18 @@ bytecode read_bytecode_body(span_cursor& cur, int depth) {
   if (!try_reserve(bc.var_refs, static_cast<std::size_t>(vc), cur)) return bc;
   for (std::uint64_t i = 0; i < vc; ++i) {
     if (!cur.ok) break;
-    auto key          = read_string(cur);
-    auto has_dot      = read_u8(cur) != 0;
-    auto is_loop_par  = read_u8(cur) != 0;
-    auto cmp_kind     = static_cast<compare_operand_kind>(read_u8(cur));
-    auto cmp_text     = read_string(cur);
-    auto cmp_has_dot  = read_u8(cur) != 0;
-    auto cmp_root     = read_u8(cur) != 0;
-    auto cmp_float    = std::bit_cast<double>(read_u64_le(cur));
-    auto filter_flags = read_u8(cur);
-    auto is_size_ref  = read_u8(cur) != 0;
-    auto binding_first = read_u8(cur) != 0;
-    auto explicit_root = read_u8(cur) != 0;
+    auto key           = read_string(cur);
+    auto has_dot       = read_bool(cur);
+    auto is_loop_par   = read_bool(cur);
+    auto cmp_kind      = static_cast<compare_operand_kind>(read_u8(cur));
+    auto cmp_text      = read_string(cur);
+    auto cmp_has_dot   = read_bool(cur);
+    auto cmp_root      = read_bool(cur);
+    auto cmp_float     = std::bit_cast<double>(read_u64_le(cur));
+    auto filter_flags  = read_u8(cur);
+    auto is_size_ref   = read_bool(cur);
+    auto binding_first = read_bool(cur);
+    auto explicit_root = read_bool(cur);
     if (cur.ok && (!is_valid_compare_operand_kind(cmp_kind) || filter_flags > 3)) { cur.ok = false; cur.ec = error_code::syntax_error; return bc; }
     if (!cur.ok) return bc;
 
@@ -1308,9 +1584,9 @@ bytecode read_bytecode_body(span_cursor& cur, int depth) {
     if (!cur.ok) break;
     auto name  = read_string(cur);
     if (!cur.ok) break;
-    auto local = read_u8(cur) != 0;
+    auto local = read_bool(cur);
     if (!cur.ok) break;
-    auto has_bc = read_u8(cur) != 0;
+    auto has_bc = read_bool(cur);
     if (!cur.ok) break;
     std::shared_ptr<bytecode> partial_bc;
     if (has_bc) {

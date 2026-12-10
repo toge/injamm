@@ -11,10 +11,12 @@
 
 ```sh
 cmake -B build -S . -DCMAKE_TOOLCHAIN_FILE=~/vm/vcpkg/scripts/buildsystems/vcpkg.cmake
-cmake --build build
-ctest --test-dir build -V
+cmake --build build -j1
+ctest --test-dir build -j1 -V
 ./build/injamm_tests           # 直接実行 (Catch2)
 ```
+
+> **重要（並列度制限）**: このリポジトリはテンプレート実体化によりメモリが逼迫するため、ビルド・テストは**必ず並列度 1（`-j1`）**で実行すること。
 
 CMake オプション: `ENABLE_THREADED_DISPATCH`（デフォルト ON、GCC のみ）、`BUILD_TEST`、`BUILD_EXAMPLE`、`BUILD_FUZZ`、`BUILD_UTIL`、`USE_FMT`（AppleClang で既定 ON）、`ENABLE_ENUM`。
 
