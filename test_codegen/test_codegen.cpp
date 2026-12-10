@@ -11,7 +11,7 @@
 
 #include <injamm.hpp>
 #include <injamm/escape_hatch.hpp>
-#include "codegen_helpers.hpp"
+#include <injamm/codegen_helpers.hpp>
 
 // ============================================================
 // テストデータ型

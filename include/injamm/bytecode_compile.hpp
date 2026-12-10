@@ -6,6 +6,7 @@
 #include <type_traits>
 
 #include "bytecode.hpp"
+#include "compare_ops.hpp"
 #include "enum_io.hpp"
 #include "filters.hpp"
 #include "glz_dispatch.hpp"
@@ -148,14 +149,28 @@ void compile_ctx_resolve_path(std::string_view path, std::vector<std::uint32_t>&
   }
 }
 
-/** @brief enum フィールドの列挙子名→整数解決（型消去版の実体） */
+/** @brief enum フィールドの列挙子名→int 範囲内整数解決（型消去版の実体）
+ *  @details int 範囲外の 64bit enum 値（UINT64_MAX 等）は narrowing を防ぐため
+ *           nullopt を返し、実行時の文字列比較（enum_name_to_underlying）へ委ねる。 */
 template <class V>
 std::optional<long long> compile_ctx_enum_lookup(std::uint32_t field_idx, std::string_view name) {
   std::optional<long long> result;
   compile_ctx_with_field_type<V>(field_idx, [&]<class FT>() {
     if constexpr (std::is_enum_v<FT>) {
-      if (auto ev = enum_name_to_int<FT>(name)) {
-        result = static_cast<long long>(*ev);
+      if (auto ev = enum_name_to_underlying<FT>(name)) {
+        using U = std::underlying_type_t<FT>;
+        if constexpr (std::is_unsigned_v<U>) {
+          if (static_cast<unsigned long long>(*ev) <=
+              static_cast<unsigned long long>(std::numeric_limits<int>::max())) {
+            result = static_cast<long long>(*ev);
+          }
+        } else {
+          auto const sv = static_cast<long long>(*ev);
+          if (sv >= static_cast<long long>(std::numeric_limits<int>::min()) &&
+              sv <= static_cast<long long>(std::numeric_limits<int>::max())) {
+            result = sv;
+          }
+        }
       }
     }
   });
@@ -169,58 +184,6 @@ template <class V>
 compile_ctx_ops make_compile_ctx_ops() {
   return {&compile_ctx_resolve_field<V>, &compile_ctx_section_child<V>, &compile_ctx_resolve_path<V>,
           &compile_ctx_enum_lookup<V>, !runtime_field_accessible<V>, false, false};
-}
-
-template <class Emitter>
-void emit_filter_chain(Emitter&& emit, std::vector<string_filter_entry> const& filters,
-                       std::vector<int_filter_entry> const& int_filters,
-                       std::vector<float_filter_entry> const& float_filters) {
-  for (auto f : filters) {
-    // 汎用 filter_string: operand = arg1, operand2 = string_filter 種別, operand3 = 未使用 (UINT32_MAX)
-    // 文字列引数は stabilize_filter_strings が bc_.literals にコピー済みで、
-    // 実行時は var_ref.filters を直接使うため operand3 は不要。
-    auto const no_str = UINT32_MAX;
-    switch (f.filter) {
-      case string_filter::upper:      emit(bc_opcode::filter_string, static_cast<std::uint32_t>(f.arg1), static_cast<std::uint32_t>(string_filter::upper), no_str); break;
-      case string_filter::lower:      emit(bc_opcode::filter_string, static_cast<std::uint32_t>(f.arg1), static_cast<std::uint32_t>(string_filter::lower), no_str); break;
-      case string_filter::capitalize: emit(bc_opcode::filter_string, static_cast<std::uint32_t>(f.arg1), static_cast<std::uint32_t>(string_filter::capitalize), no_str); break;
-      case string_filter::title:      emit(bc_opcode::filter_string, static_cast<std::uint32_t>(f.arg1), static_cast<std::uint32_t>(string_filter::title), no_str); break;
-      case string_filter::trim:       emit(bc_opcode::filter_string, static_cast<std::uint32_t>(f.arg1), static_cast<std::uint32_t>(string_filter::trim), no_str); break;
-      case string_filter::ltrim:      emit(bc_opcode::filter_string, static_cast<std::uint32_t>(f.arg1), static_cast<std::uint32_t>(string_filter::ltrim), no_str); break;
-      case string_filter::rtrim:      emit(bc_opcode::filter_string, static_cast<std::uint32_t>(f.arg1), static_cast<std::uint32_t>(string_filter::rtrim), no_str); break;
-      case string_filter::left:       emit(bc_opcode::filter_string, static_cast<std::uint32_t>(f.arg1), static_cast<std::uint32_t>(string_filter::left), no_str); break;
-      case string_filter::right:      emit(bc_opcode::filter_string, static_cast<std::uint32_t>(f.arg1), static_cast<std::uint32_t>(string_filter::right), no_str); break;
-      case string_filter::center:     emit(bc_opcode::filter_string, static_cast<std::uint32_t>(f.arg1), static_cast<std::uint32_t>(string_filter::center), no_str); break;
-      case string_filter::truncate:   emit(bc_opcode::filter_string, static_cast<std::uint32_t>(f.arg1), static_cast<std::uint32_t>(string_filter::truncate), no_str); break;
-      case string_filter::substr:     emit(bc_opcode::filter_string, static_cast<std::uint32_t>(f.arg1), static_cast<std::uint32_t>(string_filter::substr), static_cast<std::uint32_t>(f.arg2)); break;
-      case string_filter::replace:
-        emit(bc_opcode::filter_string, 0, static_cast<std::uint32_t>(string_filter::replace), no_str);
-        break;
-      case string_filter::default_value:
-        emit(bc_opcode::filter_string, 0, static_cast<std::uint32_t>(string_filter::default_value), no_str);
-        break;
-      case string_filter::to_json:
-        emit(bc_opcode::filter_string, 0, static_cast<std::uint32_t>(string_filter::to_json), no_str);
-        break;
-      case string_filter::safe:
-        emit(bc_opcode::filter_string, 0, static_cast<std::uint32_t>(string_filter::safe), no_str);
-        break;
-      case string_filter::indent:     emit(bc_opcode::filter_string, static_cast<std::uint32_t>(f.arg1), static_cast<std::uint32_t>(string_filter::indent), no_str); break;
-      case string_filter::pad:        emit(bc_opcode::filter_string, static_cast<std::uint32_t>(f.arg1), static_cast<std::uint32_t>(string_filter::pad), no_str); break;
-      case string_filter::pluralize:  emit(bc_opcode::filter_string, 0, static_cast<std::uint32_t>(string_filter::pluralize), no_str); break;
-      case string_filter::format:     emit(bc_opcode::filter_string, 0, static_cast<std::uint32_t>(string_filter::format), no_str); break;
-      case string_filter::repeat:     emit(bc_opcode::filter_string, static_cast<std::uint32_t>(f.arg1), static_cast<std::uint32_t>(string_filter::repeat), no_str); break;
-      case string_filter::urlencode:  emit(bc_opcode::filter_string, 0, static_cast<std::uint32_t>(string_filter::urlencode), no_str); break;
-    }
-  }
-  for (auto f : int_filters) {
-    // 汎用 filter_int: operand = arg, operand2 = int_filter 種別
-    emit(bc_opcode::filter_int, static_cast<std::uint32_t>(f.arg), static_cast<std::uint32_t>(f.filter), 0);
-  }
-  for (auto f : float_filters) {
-    // 汎用 filter_float: operand = arg, operand2 = float_filter 種別
-    emit(bc_opcode::filter_float, static_cast<std::uint32_t>(f.arg), static_cast<std::uint32_t>(f.filter), 0);
-  }
 }
 
 /**
@@ -272,7 +235,7 @@ class bc_compiler {
    *          さらにサブパスの field_index を要素型で事前解決する。
    */
   void mark_binding_first(std::uint32_t idx, std::string_view key) {
-    if (section_keys_.empty()) {
+    if (section_keys_.empty() || classify_special_var(key) != special_var_kind::none) {
       return;
     }
     auto first_seg = key.substr(0, key.find('.'));
@@ -401,7 +364,11 @@ class bc_compiler {
       }
       return;
     }
-    if (classify_special_var(key) != special_var_kind::none) {
+    auto const special = classify_special_var(key);
+    /** 未知の loop.* / loop.parent.* は実在フィールドとして value → 束縛 → root の順で解決する
+     *  （handle_emit_var / eval_var_truthy と同一規則）。既知メタデータは実行時解決に任せる。 */
+    if (special != special_var_kind::none && special != special_var_kind::loop_unknown &&
+        special != special_var_kind::lp_unknown) {
       return;
     }
     std::vector<std::uint32_t> out;
@@ -507,8 +474,16 @@ class bc_compiler {
       }
     for (auto& ref : bc_.var_refs)
       for (std::uint8_t i = 0; i < ref.section_op_count; ++i)
-        if (!ref.section_ops[i].str_arg1.empty())
-          ref.section_ops[i].str_arg1 = bc_.literals[bc_.add_literal(ref.section_ops[i].str_arg1)];
+        if (!ref.section_ops[i].str_arg1.empty()) {
+          /** join 区切りは固定長エスケープ（\n \t \r \0 等）をここで解釈して
+           *  literals へ materialize する（NUL を含む区切りも明示バイト長で安全に出力） */
+          std::string sep{ref.section_ops[i].str_arg1};
+          if (ref.section_ops[i].kind == section_filter_op_kind::join &&
+              sep.find('\\') != std::string::npos) {
+            sep = unescape_string_literal(sep);
+          }
+          ref.section_ops[i].str_arg1 = bc_.literals[bc_.add_literal(sep)];
+        }
   }
 
   /**
@@ -536,15 +511,12 @@ class bc_compiler {
    * @param raw 生出力（エスケープなし）フラグ
    * @param filters 適用する文字列フィルタの列
    */
-  void emit_var(std::string_view key, bool raw, std::vector<string_filter_entry> filters = {}, std::vector<int_filter_entry> int_filters = {}, std::vector<float_filter_entry> float_filters = {}) {
-    auto idx = bc_.add_var_ref(key);
-    resolve_ref_indices(idx, key);
-    if (bc_.var_refs[idx].field_index == UINT32_MAX) {
-      mark_binding_first(idx, key);
-    }
+  void emit_var(std::string_view key, bool raw, std::vector<string_filter_entry> filters = {}, std::vector<int_filter_entry> int_filters = {}, std::vector<float_filter_entry> float_filters = {}, std::vector<std::uint8_t> filter_order = {}) {
+    auto idx = add_resolved_var_ref(key);
     bc_.var_refs[idx].filters = filters;
     bc_.var_refs[idx].int_filters = int_filters;
     bc_.var_refs[idx].float_filters = float_filters;
+    bc_.var_refs[idx].filter_order = filter_order;
     // safe / json / format フィルタの検出
     bool has_safe = false;
     bool has_json = false;
@@ -578,7 +550,7 @@ class bc_compiler {
       bc_.add_instruction(bc_opcode::resolve_filtered, filter_count, idx);
       emit_filter_chain([this](bc_opcode op, std::uint32_t a = 0, std::uint32_t a2 = 0, std::uint32_t a3 = 0) {
         bc_.add_instruction(op, a, a2, a3);
-      }, filters, int_filters, float_filters);
+      }, filters, int_filters, float_filters, filter_order);
       bc_.add_instruction(use_raw ? bc_opcode::emit_filtered_raw : bc_opcode::emit_filtered);
     }
   }
@@ -658,10 +630,159 @@ class bc_compiler {
    * @param key 変数名（末尾の .size は除去済み）
    * @param raw 生出力フラグ
    */
-  void emit_var_size(std::string_view key, bool raw) {
-    auto idx = bc_.add_var_ref(key);
-    resolve_ref_indices(idx, key);
+  template <class Emitter>
+  void emit_filter_chain(Emitter&& emit, std::vector<string_filter_entry> const& filters,
+                         std::vector<int_filter_entry> const& int_filters,
+                         std::vector<float_filter_entry> const& float_filters,
+                         std::vector<std::uint8_t> const& filter_order = {}) {
+    /** 文字列フィルタ 1 件を発行する（種別 switch は従来どおり）。
+     *  文字列引数を持つフィルタは literals に登録して operand3 = str1 のインデックスを渡す
+     *  （実行時 handle_filter_string / to_bytecode の再構築と同一契約。replace / pluralize の
+     *  str2 は str1 の直後のリテラル）。実行時は命令順に 1 件ずつ適用されるため
+     *  var_ref.filters のグループ順には依存しない。 */
+    auto emit_string_one = [this, &emit](string_filter_entry const& f) {
+      auto const no_str = UINT32_MAX;
+      std::uint32_t lit_idx = no_str;
+      if (f.filter == string_filter::replace || f.filter == string_filter::pluralize) {
+        /** replace/pluralize は str1 が空でも str1+str2 の 2 literal を必ず確保する。
+         *  空 str1 を UINT32_MAX にすると実行時が空 str2 を失い、AOT と分岐する。 */
+        auto i1 = bc_.add_literal(f.str_arg1);
+        (void)bc_.add_literal(f.str_arg2);
+        lit_idx = i1;
+      } else if (!f.str_arg1.empty()) {
+        lit_idx = bc_.add_literal(f.str_arg1);
+      }
+      switch (f.filter) {
+        case string_filter::upper:      emit(bc_opcode::filter_string, static_cast<std::uint32_t>(f.arg1), static_cast<std::uint32_t>(string_filter::upper), no_str); break;
+        case string_filter::lower:      emit(bc_opcode::filter_string, static_cast<std::uint32_t>(f.arg1), static_cast<std::uint32_t>(string_filter::lower), no_str); break;
+        case string_filter::capitalize: emit(bc_opcode::filter_string, static_cast<std::uint32_t>(f.arg1), static_cast<std::uint32_t>(string_filter::capitalize), no_str); break;
+        case string_filter::title:      emit(bc_opcode::filter_string, static_cast<std::uint32_t>(f.arg1), static_cast<std::uint32_t>(string_filter::title), no_str); break;
+        case string_filter::trim:       emit(bc_opcode::filter_string, static_cast<std::uint32_t>(f.arg1), static_cast<std::uint32_t>(string_filter::trim), lit_idx); break;
+        case string_filter::ltrim:      emit(bc_opcode::filter_string, static_cast<std::uint32_t>(f.arg1), static_cast<std::uint32_t>(string_filter::ltrim), lit_idx); break;
+        case string_filter::rtrim:      emit(bc_opcode::filter_string, static_cast<std::uint32_t>(f.arg1), static_cast<std::uint32_t>(string_filter::rtrim), lit_idx); break;
+        case string_filter::left:       emit(bc_opcode::filter_string, static_cast<std::uint32_t>(f.arg1), static_cast<std::uint32_t>(string_filter::left), no_str); break;
+        case string_filter::right:      emit(bc_opcode::filter_string, static_cast<std::uint32_t>(f.arg1), static_cast<std::uint32_t>(string_filter::right), no_str); break;
+        case string_filter::center:     emit(bc_opcode::filter_string, static_cast<std::uint32_t>(f.arg1), static_cast<std::uint32_t>(string_filter::center), no_str); break;
+        case string_filter::truncate:   emit(bc_opcode::filter_string, static_cast<std::uint32_t>(f.arg1), static_cast<std::uint32_t>(string_filter::truncate), no_str); break;
+        case string_filter::substr:     emit(bc_opcode::filter_string, static_cast<std::uint32_t>(f.arg1), static_cast<std::uint32_t>(string_filter::substr), static_cast<std::uint32_t>(f.arg2)); break;
+        case string_filter::replace:
+          emit(bc_opcode::filter_string, 0, static_cast<std::uint32_t>(string_filter::replace), lit_idx);
+          break;
+        case string_filter::default_value:
+          emit(bc_opcode::filter_string, 0, static_cast<std::uint32_t>(string_filter::default_value), lit_idx);
+          break;
+        case string_filter::to_json:
+          emit(bc_opcode::filter_string, 0, static_cast<std::uint32_t>(string_filter::to_json), no_str);
+          break;
+        case string_filter::safe:
+          emit(bc_opcode::filter_string, 0, static_cast<std::uint32_t>(string_filter::safe), no_str);
+          break;
+        case string_filter::indent:     emit(bc_opcode::filter_string, static_cast<std::uint32_t>(f.arg1), static_cast<std::uint32_t>(string_filter::indent), no_str); break;
+        case string_filter::pad:        emit(bc_opcode::filter_string, static_cast<std::uint32_t>(f.arg1), static_cast<std::uint32_t>(string_filter::pad), lit_idx); break;
+        case string_filter::pluralize:  emit(bc_opcode::filter_string, 0, static_cast<std::uint32_t>(string_filter::pluralize), lit_idx); break;
+        case string_filter::format:     emit(bc_opcode::filter_string, 0, static_cast<std::uint32_t>(string_filter::format), no_str); break;
+        case string_filter::repeat:     emit(bc_opcode::filter_string, static_cast<std::uint32_t>(f.arg1), static_cast<std::uint32_t>(string_filter::repeat), no_str); break;
+        case string_filter::urlencode:  emit(bc_opcode::filter_string, 0, static_cast<std::uint32_t>(string_filter::urlencode), no_str); break;
+      }
+    };
+    /** 混在チェーンはテンプレート記述順で発行する（filter_order が空の旧経路は従来のグループ順） */
+    std::size_t si = 0, ii = 0, fi = 0;
+    if (!filter_order.empty()) {
+      for (auto tag : filter_order) {
+        switch (tag) {
+          case 0: emit_string_one(filters.at(si++)); break;
+          case 1: {
+            auto const& f = int_filters.at(ii++);
+            emit(bc_opcode::filter_int, static_cast<std::uint32_t>(f.arg), static_cast<std::uint32_t>(f.filter), 0);
+            break;
+          }
+          case 2: {
+            auto const& f = float_filters.at(fi++);
+            emit(bc_opcode::filter_float, static_cast<std::uint32_t>(f.arg), static_cast<std::uint32_t>(f.filter), 0);
+            break;
+          }
+          default: break;
+        }
+      }
+      return;
+    }
+    for (auto const& f : filters) {
+      emit_string_one(f);
+    }
+    for (auto f : int_filters) {
+      // 汎用 filter_int: operand = arg, operand2 = int_filter 種別
+      emit(bc_opcode::filter_int, static_cast<std::uint32_t>(f.arg), static_cast<std::uint32_t>(f.filter), 0);
+    }
+    for (auto f : float_filters) {
+      // 汎用 filter_float: operand = arg, operand2 = float_filter 種別
+      emit(bc_opcode::filter_float, static_cast<std::uint32_t>(f.arg), static_cast<std::uint32_t>(f.filter), 0);
+    }
+  }
+
+  void emit_var_size(std::string_view key, [[maybe_unused]] bool raw) {
+    auto idx = add_resolved_var_ref(key);
+    /** emit 経路は既に .size を剥がした base キーで来るため、ここで確定させる */
+    bc_.var_refs[idx].is_size_ref = true;
     bc_.add_instruction(bc_opcode::emit_var_size, idx);
+  }
+
+  /**
+   * @brief 変数参照を追加し、.size 正規化・フィールド解決・束縛判定を行う（全経路共通入口）
+   * @details .size 終端キー（既知 loop メタ以外）は「base 参照 + size 操作」へ正規化する
+   *          （emit / raw / filter / if / 比較 / section / inverted の全経路で共用）。
+   *          .size 参照には mark_binding_first を適用しない（{{#fl}}[{{fl.size}}] の
+           ような同一セクション参照は root のコンテナサイズを意味するため）。 */
+  std::uint32_t add_resolved_var_ref(std::string_view key) {
+    std::string   size_base;
+    std::string_view effective = key;
+    bool          root_forced = false;
+    /** root.X はルート値の X を意味する（全経路共通。値側走査を skip するため proven） */
+    if (effective.starts_with("root.") && effective.size() > 5) {
+      effective = effective.substr(5);
+      root_forced = true;
+    }
+    auto const    sp = root_forced ? special_var_kind::none : classify_special_var(effective);
+    if ((sp == special_var_kind::none || sp == special_var_kind::loop_unknown ||
+         sp == special_var_kind::lp_unknown) &&
+        effective.size() > 5 && effective.ends_with(".size")) {
+      size_base.assign(effective.substr(0, effective.size() - 5));
+      effective = size_base;
+    }
+    auto idx = bc_.add_var_ref(effective);
+    bool const is_size = !size_base.empty();
+    if (is_size) {
+      bc_.var_refs[idx].is_size_ref = true;
+    }
+    if (root_forced) {
+      /** 明示 root.X はルート構造体の実フィールドであり、loop.* / loop.parent.* / this メタとして分類しない */
+      auto& ref            = bc_.var_refs[idx];
+      ref.is_explicit_root = true;
+      ref.root_fallback    = root_fb_proven;
+      ref.is_loop_parent   = false;
+      ref.special          = special_var_kind::none;
+      if (effective.find('.') == std::string_view::npos) {
+        auto root_idx = resolve_field_index<T>(effective);
+        if (root_idx != UINT32_MAX) {
+          bc_.set_field_index(idx, root_idx);
+        }
+      } else {
+        std::vector<std::uint32_t> out;
+        compile_ctx_resolve_path<T>(effective, out);
+        if (!out.empty() && out[0] != UINT32_MAX) {
+          auto n = std::min<std::size_t>(out.size(), ref.path_indices.size());
+          for (std::size_t i = 0; i < n; ++i) {
+            ref.path_indices[i] = out[i];
+          }
+          ref.path_hint_len = static_cast<std::uint8_t>(n);
+        }
+      }
+      return idx;
+    }
+    resolve_ref_indices(idx, effective);
+    if (!is_size) {
+      mark_binding_first(idx, effective);
+    }
+    return idx;
   }
 
   /**
@@ -685,7 +806,7 @@ class bc_compiler {
       pipeline.push_back(*sf);
     }
 
-    auto idx = bc_.add_var_ref(static_cast<std::string>(key));
+    auto idx = add_resolved_var_ref(key);
     auto& ref = bc_.var_refs[idx];
     ref.section_op_count = static_cast<std::uint8_t>(std::min(pipeline.size(), static_cast<std::size_t>(bc_var_ref::max_section_ops)));
     for (std::uint8_t i = 0; i < ref.section_op_count; ++i) {
@@ -693,12 +814,44 @@ class bc_compiler {
       ref.section_ops[i].arg     = pipeline[i].arg;
       ref.section_ops[i].arg2    = pipeline[i].arg2;
       ref.section_ops[i].str_arg1 = pipeline[i].str_arg1;
+      /** join 区切りの固定長エスケープ（\n \t \r \0）は stabilize_filter_strings が
+       *  literals へ materialize する際に解釈する（compile 中の literals 再確保で
+       *  string_view が dangling しないよう、ここではテンプレートへのビューを保持） */
     }
-    resolve_ref_indices(idx, key);
     bc_.add_instruction(bc_opcode::emit_section, 0, idx);
 
     /** @brief 後でジャンプ先を書き込むための命令位置を記録 */
     auto section_instr_idx = bc_.current_offset() - 1;
+
+    /** .size セクション（{{#items.size}}）は数値の真偽で本体を 1 回描画するため
+     *  要素コンテキストへ切り替えない（本体は親と同じコンテキストで解決される） */
+    if (bc_.var_refs[idx].is_size_ref) {
+      bool reached_end = false;
+      auto result = compile_body_impl(reached_end, key);
+      if (result == body_result::else_) {
+        auto jump_instr = static_cast<std::uint32_t>(bc_.current_offset());
+        bc_.add_instruction(bc_opcode::emit_else, 0, 0);
+        bc_.instructions[section_instr_idx].operand3 = static_cast<std::uint32_t>(bc_.current_offset());
+        bool else_reached_end = false;
+        auto else_result = compile_body_impl(else_reached_end, key);
+        if (else_result == body_result::eof) {
+          if (bc_.error.ec == error_code::none) bc_.error = error_ctx{tag_start, error_code::unexpected_end, key};
+          return;
+        }
+        bc_.add_instruction(bc_opcode::emit_end);
+        auto body_end = static_cast<std::uint32_t>(bc_.current_offset());
+        bc_.patch_jump(section_instr_idx, body_end);
+        bc_.patch_jump(jump_instr, body_end);
+      } else if (result == body_result::close) {
+        bc_.add_instruction(bc_opcode::emit_end);
+        bc_.patch_jump(section_instr_idx, static_cast<std::uint32_t>(bc_.current_offset()));
+      } else {
+        if (bc_.error.ec == error_code::none) bc_.error = error_ctx{tag_start, error_code::unexpected_end, key};
+        return;
+      }
+      if (trim_blocks_ && pos_ < tmpl_.size()) { if (tmpl_[pos_] == '\n') ++pos_; else if (tmpl_[pos_] == '\r') { if (pos_ + 1 < tmpl_.size() && tmpl_[pos_] == '\r' && pos_ + 1 < tmpl_.size() && tmpl_[pos_ + 1] == '\n') pos_ += 2; else ++pos_; } }
+      return;
+    }
 
     /** セクション本体は要素型コンテキストでコンパイルする（else 本体は親コンテキスト） */
     ++nesting_depth_;
@@ -755,11 +908,39 @@ class bc_compiler {
     if (nesting_depth_ >= max_nesting_depth) { bc_.error = error_ctx{pos_, error_code::syntax_error, "nesting too deep"}; return; }
     ++nesting_depth_;
     struct depth_guard2 { int* p; ~depth_guard2() { --*p; } } guard2{&nesting_depth_};
-    auto idx = bc_.add_var_ref(key);
-    resolve_ref_indices(idx, key);
+    auto idx = add_resolved_var_ref(key);
     bc_.add_instruction(bc_opcode::emit_inverted, 0, idx);
 
     auto section_instr_idx = bc_.current_offset() - 1;
+
+    /** .size 逆セクション（{{^items.size}}）も要素コンテキストへ切り替えない */
+    if (bc_.var_refs[idx].is_size_ref) {
+      bool reached_end = false;
+      auto result = compile_body_impl(reached_end, key);
+      if (result == body_result::else_) {
+        auto jump_instr = static_cast<std::uint32_t>(bc_.current_offset());
+        bc_.add_instruction(bc_opcode::emit_else, 0, 0);
+        bc_.instructions[section_instr_idx].operand3 = static_cast<std::uint32_t>(bc_.current_offset());
+        bool else_reached_end = false;
+        auto else_result = compile_body_impl(else_reached_end, key);
+        if (else_result == body_result::eof) {
+          if (bc_.error.ec == error_code::none) bc_.error = error_ctx{tag_start, error_code::unexpected_end, key};
+          return;
+        }
+        bc_.add_instruction(bc_opcode::emit_end);
+        auto body_end = static_cast<std::uint32_t>(bc_.current_offset());
+        bc_.patch_jump(section_instr_idx, body_end);
+        bc_.patch_jump(jump_instr, body_end);
+      } else if (result == body_result::close) {
+        bc_.add_instruction(bc_opcode::emit_end);
+        bc_.patch_jump(section_instr_idx, static_cast<std::uint32_t>(bc_.current_offset()));
+      } else {
+        if (bc_.error.ec == error_code::none) bc_.error = error_ctx{tag_start, error_code::unexpected_end, key};
+        return;
+      }
+      if (trim_blocks_ && pos_ < tmpl_.size()) { if (tmpl_[pos_] == '\n') ++pos_; else if (tmpl_[pos_] == '\r') { if (pos_ + 1 < tmpl_.size() && tmpl_[pos_ + 1] == '\n') pos_ += 2; else ++pos_; } }
+      return;
+    }
 
     bool reached_end = false;
     auto result = compile_body_impl(reached_end, key);
@@ -935,10 +1116,9 @@ class bc_compiler {
       }
     };
 
+    /** 論理 if のオペランドも通常参照と同じ解決規則（root. / .size / 束縛）を通す */
     auto add_if_var_ref = [this](std::string_view key) {
-      auto idx = bc_.add_var_ref(key);
-      resolve_ref_indices(idx, key);
-      return idx;
+      return add_resolved_var_ref(key);
     };
 
     auto expr_trimmed = trim_sv(expr_full);
@@ -983,22 +1163,17 @@ class bc_compiler {
     std::vector<string_filter_entry> filters;
     std::vector<int_filter_entry> int_filters;
     std::vector<float_filter_entry> float_filters;
+    std::vector<std::uint8_t> filter_order;
     for (std::size_t fi = 1; fi < parts.size(); ++fi) {
       auto sf = parse_string_filter(parts[fi]);
-      if (sf) { filters.push_back(*sf); continue; }
+      if (sf) { filters.push_back(*sf); filter_order.push_back(0); continue; }
       auto ifl = parse_int_filter(parts[fi]);
-      if (ifl) { int_filters.push_back(*ifl); continue; }
+      if (ifl) { int_filters.push_back(*ifl); filter_order.push_back(1); continue; }
       auto ffl = parse_float_filter(parts[fi]);
-      if (ffl) { float_filters.push_back(*ffl); continue; }
+      if (ffl) { float_filters.push_back(*ffl); filter_order.push_back(2); continue; }
       bc_.error = error_ctx{pos_, error_code::unknown_filter, parts[fi]};
       return;
     }
-
-    auto idx = bc_.add_var_ref(expr);
-    resolve_ref_indices(idx, expr);
-    bc_.var_refs[idx].filters = filters;
-    bc_.var_refs[idx].int_filters = int_filters;
-    bc_.var_refs[idx].float_filters = float_filters;
 
     /** {{#if x == N}} / {{#if x != N}} の比較演算子検出 */
     bc_opcode compare_op = bc_opcode::emit_if;
@@ -1035,16 +1210,27 @@ class bc_compiler {
         auto rhs = trim_sv(expr.substr(op_pos + compare_token_it->token.size()));
         /** 右辺を整数リテラルとして解釈 */
         auto lit_val = parse_int_literal(rhs);
-        if (!lhs.empty()) {
-          /** 左辺の変数参照を作り直す */
-          auto cmp_idx = bc_.add_var_ref(lhs);
-          resolve_ref_indices(cmp_idx, lhs);
+        if (!lhs.empty() && !rhs.empty()) {
+          /** 左辺の変数参照を作り直す（.size 正規化・束縛判定込み） */
+          auto cmp_idx = add_resolved_var_ref(lhs);
           auto cmp_field_idx = bc_.var_refs[cmp_idx].field_index;
           /** rhs は var_ref に保持する */
           auto& cmp_ref = bc_.var_refs[cmp_idx];
           if (lit_val) {
             cmp_ref.compare_rhs_kind = compare_operand_kind::int_literal;
             cmp_ref.int_filters.push_back({int_filter::eq, *lit_val});
+          } else if (long long i64 = 0; parse_int_strict(rhs, i64)) {
+            /** int 範囲外の符号付き整数リテラルは double へ丸めず 64bit のまま保持 */
+            cmp_ref.compare_rhs_kind = compare_operand_kind::int64_literal;
+            cmp_ref.compare_rhs_text.assign(rhs.data(), rhs.size());
+          } else if (unsigned long long u64 = 0; parse_u64_strict(rhs, u64)) {
+            /** LLONG_MAX 超の正値は unsigned 64bit のまま保持（UINT64_MAX 近傍の比較） */
+            cmp_ref.compare_rhs_kind = compare_operand_kind::uint64_literal;
+            cmp_ref.compare_rhs_text.assign(rhs.data(), rhs.size());
+          } else if (double flt_val = 0.0; parse_float_strict(rhs, flt_val)) {
+            /** 浮動小数リテラル（{{#if price == 19.99}}） */
+            cmp_ref.compare_rhs_kind = compare_operand_kind::float_literal;
+            cmp_ref.compare_rhs_float = flt_val;
           } else if (auto str_lit = parse_string_literal(rhs)) {
             /** 文字列リテラルの場合: LHS フィールド型が enum なら列挙子名→整数に変換 */
             bool resolved_as_enum = false;
@@ -1061,15 +1247,37 @@ class bc_compiler {
               }
             }
             if (!resolved_as_enum) {
-              /** 通常の文字列リテラル比較として保持 */
+              /** 通常の文字列リテラル比較として保持（空文字リテラルも string_literal） */
               cmp_ref.compare_rhs_kind = compare_operand_kind::string_literal;
               cmp_ref.compare_rhs_text.assign(str_lit->data(), str_lit->size());
             }
-          } else if (!rhs.empty()) {
-            cmp_ref.compare_rhs_kind = compare_operand_kind::variable;
-            cmp_ref.compare_rhs_text.assign(rhs.data(), rhs.size());
-            cmp_ref.compare_rhs_field_index = ctx_resolve(rhs);
-            cmp_ref.compare_rhs_has_dot = (rhs.find('.') != std::string_view::npos);
+          } else {
+            /** 変数 RHS を型付き種別へ分類（実行時の active state 判定に使用）:
+             *  this / loop.* 既知メタ / loop.parent.* 既知メタ はループ状態から解決し、
+             *  現在値へ解決できるキーは field、それ以外は variable（値 → root → 束縛）。 */
+            /** root.X はルート値の X を意味する（RHS も全経路で正規化） */
+            std::string_view rhs_eff = rhs;
+            if (rhs_eff.starts_with("root.") && rhs_eff.size() > 5) {
+              rhs_eff = rhs_eff.substr(5);
+              cmp_ref.compare_rhs_root = true;
+            }
+            cmp_ref.compare_rhs_text.assign(rhs_eff.data(), rhs_eff.size());
+            cmp_ref.compare_rhs_has_dot = (rhs_eff.find('.') != std::string_view::npos);
+            auto const rhs_special = classify_special_var(rhs_eff);
+            bool const rhs_meta_known = (rhs_special != special_var_kind::none &&
+                                         rhs_special != special_var_kind::loop_unknown &&
+                                         rhs_special != special_var_kind::lp_unknown);
+            if (!cmp_ref.compare_rhs_root && rhs_special == special_var_kind::this_) {
+              cmp_ref.compare_rhs_kind = compare_operand_kind::this_;
+            } else if (!cmp_ref.compare_rhs_root && rhs_meta_known && rhs_special != special_var_kind::lp_key &&
+                       rhs_special != special_var_kind::loop_key) {
+              cmp_ref.compare_rhs_kind = rhs_eff.starts_with("loop.parent.")
+                                             ? compare_operand_kind::parent_loop_special
+                                             : compare_operand_kind::loop_special;
+            } else {
+              cmp_ref.compare_rhs_kind = compare_operand_kind::variable;
+              cmp_ref.compare_rhs_field_index = ctx_resolve(rhs_eff);
+            }
           }
 
           if (cmp_ref.compare_rhs_kind != compare_operand_kind::none) {
@@ -1083,12 +1291,23 @@ class bc_compiler {
     /** フィルタがある場合は resolve_filtered → filter_* 命令列を発行し、emit_if_filtered を使う */
     bool has_filters_actual = !filters.empty() || !int_filters.empty() || !float_filters.empty();
     if (compare_op == bc_opcode::emit_if) {
+      auto idx = add_resolved_var_ref(expr);
+      bc_.var_refs[idx].filters = filters;
+      bc_.var_refs[idx].int_filters = int_filters;
+      bc_.var_refs[idx].float_filters = float_filters;
+      bc_.var_refs[idx].filter_order = filter_order;
       if (has_filters_actual) {
+        std::uint8_t flags = 0;
+        for (auto const& f : filters) {
+          if (f.filter == string_filter::to_json) flags |= 1;
+          else if (f.filter == string_filter::format) flags |= 2;
+        }
+        bc_.var_refs[idx].filter_flags = flags;
         auto filter_count = static_cast<std::uint32_t>(filters.size() + int_filters.size() + float_filters.size());
         bc_.add_instruction(bc_opcode::resolve_filtered, filter_count, idx);
         emit_filter_chain([this](bc_opcode op, std::uint32_t a = 0, std::uint32_t a2 = 0, std::uint32_t a3 = 0) {
           bc_.add_instruction(op, a, a2, a3);
-        }, filters, int_filters, float_filters);
+        }, filters, int_filters, float_filters, filter_order);
         bc_.add_instruction(bc_opcode::emit_if_filtered, 0, idx);
       } else {
         bc_.add_instruction(bc_opcode::emit_if, 0, idx);
@@ -1103,96 +1322,31 @@ class bc_compiler {
   /**
    * @brief ループ状態を用いた反転セクション（{{^loop.is_first}}）をコンパイルする
    * @param key loop.index / loop.is_first / loop.is_last のいずれか
-   * @details ループ状態の値を用いて真偽判定を行う反転セクションをコンパイルする。
-   *          kind フィールドに index=0 / is_first=1 / is_last=2 をエンコードする。
+   * @details ループ状態の真偽で本体を条件描画する反転セクションをコンパイルする。
+   *          全種別を {{#if !loop.X}} と同一の emit_if_not 命令列へ脱糖する
+   *          （eval_var_truthy が special キーを解決するため {{else}} も既存 if 機構で扱える）。
    */
   void compile_at_inverted(std::string_view key, std::size_t tag_start) {
-    if (nesting_depth_ >= max_nesting_depth) { bc_.error = error_ctx{pos_, error_code::syntax_error, "nesting too deep"}; return; }
-    ++nesting_depth_;
-    struct depth_guard2 { int* p; ~depth_guard2() { --*p; } } guard2{&nesting_depth_};
-    auto k = parse_loop_kind(key);
-    if (!k) return;
-    if (*k == at_var_kind::even || *k == at_var_kind::odd) {
-      /** {{^loop.is_even}} / {{^loop.is_odd}}: emit_if_not（eval_var_truthy 経由）への脱糖。
-       *  do_inverted は special キーを解決できないため emit_at_inverted を使わない。 */
-      auto idx = bc_.add_var_ref(key);
-      resolve_ref_indices(idx, key);
-      bc_.add_instruction(bc_opcode::emit_if_not, 0, idx);
-      auto if_idx = static_cast<std::uint32_t>(bc_.current_offset() - 1);
-
-      bool found_close = compile_body(key);
-      if (bc_.error.ec == error_code::none && !found_close) {
-        bc_.error = error_ctx{tag_start, error_code::unexpected_end, key};
-        return;
-      }
-      if (trim_blocks_ && pos_ < tmpl_.size()) { if (tmpl_[pos_] == '\n') ++pos_; else if (tmpl_[pos_] == '\r') { if (pos_ + 1 < tmpl_.size() && tmpl_[pos_ + 1] == '\n') pos_ += 2; else ++pos_; } }
-
-      auto endif_addr = static_cast<std::uint32_t>(bc_.current_offset());
-      bc_.add_instruction(bc_opcode::emit_endif);
-      bc_.patch_jump(if_idx, endif_addr + 1);
-      return;
-    }
-    /** @brief ループ状態の種類を数値でエンコード（0=index, 1=first, 2=last） */
-    std::uint32_t kind;
-    switch (*k) {
-      case at_var_kind::index: kind = 0; break;
-      case at_var_kind::first: kind = 1; break;
-      case at_var_kind::last: kind = 2; break;
-      default: return;
-    }
-
-    bc_.add_instruction(bc_opcode::emit_at_inverted, 0, kind);
-    auto instr_idx = bc_.current_offset() - 1;
-
-    bool found_close = compile_body(key);
-    if (bc_.error.ec == error_code::none && !found_close) {
-      bc_.error = error_ctx{tag_start, error_code::unexpected_end, key};
-      return;
-    }
-    if (trim_blocks_ && pos_ < tmpl_.size()) { if (tmpl_[pos_] == '\n') ++pos_; else if (tmpl_[pos_] == '\r') { if (pos_ + 1 < tmpl_.size() && tmpl_[pos_ + 1] == '\n') pos_ += 2; else ++pos_; } }
-
-    bc_.add_instruction(bc_opcode::emit_end);
-    bc_.patch_jump(instr_idx, static_cast<std::uint32_t>(bc_.current_offset()));
+    if (!parse_loop_kind(key)) return;
+    std::string negated;
+    negated.reserve(key.size() + 1);
+    negated.push_back('!');
+    negated.append(key);
+    /** compile_if 内でネスト深度を管理する（二重カウントを避けるためここでは加算しない） */
+    compile_if(negated, tag_start, key);
   }
 
   /**
-   * @brief ループ状態を用いたloopセクション（{{#loop.is_first}}）をコンパイルする
+   * @brief ループ状態を用いたloopセクション（{{#loop.is_first}} 等）をコンパイルする
    * @param key loop.index / loop.is_first / loop.is_last のいずれか
    * @details ループ状態の値に応じて本体を条件描画するセクションをコンパイルする。
-   *          kind フィールドに index=0 / is_first=1 / is_last=2 をエンコードする。
+   *          全種別（loop.key を含む）を {{#if loop.X}} と同一の emit_if 命令列へ脱糖する
+   *          （eval_var_truthy が special キーを解決するため {{else}} も既存 if 機構で扱える）。
    */
   void compile_at_section(std::string_view key, std::size_t tag_start) {
-    if (nesting_depth_ >= max_nesting_depth) { bc_.error = error_ctx{pos_, error_code::syntax_error, "nesting too deep"}; return; }
-    ++nesting_depth_;
-    struct depth_guard { int* p; ~depth_guard() { --*p; } } guard{&nesting_depth_};
-    auto k = parse_loop_kind(key);
-    if (!k) return;
-    if (*k == at_var_kind::even || *k == at_var_kind::odd) {
-      /** {{#loop.is_even}} / {{#loop.is_odd}}: {{#if loop.is_even}} と同一の既存命令列へ脱糖
-       *  （eval_var_truthy が special_var_kind を判定するため emit_if がそのまま使える） */
-      compile_if(key, tag_start, key);
-      return;
-    }
-    std::uint32_t kind;
-    switch (*k) {
-      case at_var_kind::index: kind = 0; break;
-      case at_var_kind::first: kind = 1; break;
-      case at_var_kind::last: kind = 2; break;
-      default: return;
-    }
-
-    bc_.add_instruction(bc_opcode::emit_at_section, 0, kind);
-    auto instr_idx = bc_.current_offset() - 1;
-
-    bool found_close = compile_body(key);
-    if (bc_.error.ec == error_code::none && !found_close) {
-      bc_.error = error_ctx{tag_start, error_code::unexpected_end, key};
-      return;
-    }
-    if (trim_blocks_ && pos_ < tmpl_.size()) { if (tmpl_[pos_] == '\n') ++pos_; else if (tmpl_[pos_] == '\r') { if (pos_ + 1 < tmpl_.size() && tmpl_[pos_ + 1] == '\n') pos_ += 2; else ++pos_; } }
-
-    bc_.add_instruction(bc_opcode::emit_end);
-    bc_.patch_jump(instr_idx, static_cast<std::uint32_t>(bc_.current_offset()));
+    if (!parse_loop_kind(key)) return;
+    /** compile_if 内でネスト深度を管理する（二重カウントを避けるためここでは加算しない） */
+    compile_if(key, tag_start, key);
   }
 
   /**
@@ -1237,25 +1391,27 @@ class bc_compiler {
         std::vector<string_filter_entry> filters;
         std::vector<int_filter_entry> int_filters;
         std::vector<float_filter_entry> float_filters;
+        std::vector<std::uint8_t> filter_order;
         for (std::size_t fi = 1; fi < parts.size(); ++fi) {
           auto sf = parse_string_filter(parts[fi]);
-          if (sf) { filters.push_back(*sf); continue; }
+          if (sf) { filters.push_back(*sf); filter_order.push_back(0); continue; }
           auto ifl = parse_int_filter(parts[fi]);
-          if (ifl) { int_filters.push_back(*ifl); continue; }
+          if (ifl) { int_filters.push_back(*ifl); filter_order.push_back(1); continue; }
           auto ffl = parse_float_filter(parts[fi]);
-          if (ffl) { float_filters.push_back(*ffl); continue; }
+          if (ffl) { float_filters.push_back(*ffl); filter_order.push_back(2); continue; }
           bc_.error = error_ctx{tag_start, error_code::unknown_filter, parts[fi]};
           return body_result::eof;
         }
-        // {{{field.size}}} → emit_var_size（raw）
-        if (actual_key.ends_with(".size") && filters.empty() && int_filters.empty() && float_filters.empty()) {
-          emit_var_size(actual_key.substr(0, actual_key.size() - 5), true);
-        } else if (actual_key.starts_with("root.")) {
-          emit_root_field(actual_key, true);
-        } else if (auto folded = try_fold_string_constant(actual_key, true, filters, int_filters, float_filters)) {
+        // {{{this}}} / {{{.}}} → emit_this(operand=1: 生出力)
+        if ((actual_key == "this" || actual_key == ".") && filters.empty() && int_filters.empty() && float_filters.empty()) {
+          bc_.add_instruction(bc_opcode::emit_this, 1);
+        } else if (actual_key.ends_with(".size") && actual_key != "loop.parent.size" && filters.empty() && int_filters.empty() && float_filters.empty()) {
+          // {{{field.size}}} → emit_var_size（raw。loop.parent.size は親メタデータとして分類）
+          emit_var_size(actual_key, true);
+        } else if (auto folded = try_fold_string_constant(actual_key, true, filters, int_filters, float_filters, filter_order)) {
           emit_literal(*folded);
         } else {
-          emit_var(actual_key, true, std::move(filters), std::move(int_filters), std::move(float_filters));
+          emit_var(actual_key, true, std::move(filters), std::move(int_filters), std::move(float_filters), std::move(filter_order));
         }
         pos_ = end + 3;
         if (trim_blocks_ && pos_ < tmpl_.size()) { if (tmpl_[pos_] == '\n') ++pos_; else if (tmpl_[pos_] == '\r') { if (pos_ + 1 < tmpl_.size() && tmpl_[pos_ + 1] == '\n') pos_ += 2; else ++pos_; } }
@@ -1380,8 +1536,14 @@ class bc_compiler {
       }
 
       if (inner.starts_with("root.")) {
-        emit_root_field(inner, false);
-        continue;
+        /** root.X.size は .size 専用オペランド（root 強制）へ正規化する。
+         *  非 .size の root.X（フィルタ含む）は後段の共通変数参照経路で処理する。 */
+        auto const rk = trim_sv(inner.substr(5));
+        if (rk.size() > 5 && rk.ends_with(".size") &&
+            classify_special_var(rk) == special_var_kind::none) {
+          emit_var_size(inner, false);
+          continue;
+        }
       }
 
       if (inner == "this" || inner == ".") {
@@ -1416,23 +1578,27 @@ class bc_compiler {
         std::vector<string_filter_entry> filters;
         std::vector<int_filter_entry> int_filters;
         std::vector<float_filter_entry> float_filters;
+        std::vector<std::uint8_t> filter_order;
         for (std::size_t fi = 1; fi < parts.size(); ++fi) {
           auto sf = parse_string_filter(parts[fi]);
-          if (sf) { filters.push_back(*sf); continue; }
+          if (sf) { filters.push_back(*sf); filter_order.push_back(0); continue; }
           auto ifl = parse_int_filter(parts[fi]);
-          if (ifl) { int_filters.push_back(*ifl); continue; }
+          if (ifl) { int_filters.push_back(*ifl); filter_order.push_back(1); continue; }
           auto ffl = parse_float_filter(parts[fi]);
-          if (ffl) { float_filters.push_back(*ffl); continue; }
+          if (ffl) { float_filters.push_back(*ffl); filter_order.push_back(2); continue; }
           bc_.error = error_ctx{pos_, error_code::unknown_filter, parts[fi]};
           return body_result::eof;
         }
-        // {{field.size}} → emit_var_size
-        if (key.ends_with(".size") && filters.empty() && int_filters.empty() && float_filters.empty()) {
-          emit_var_size(key.substr(0, key.size() - 5), raw_via_ampersand);
-        } else if (auto folded = try_fold_string_constant(key, raw_via_ampersand, filters, int_filters, float_filters)) {
+        // {{&this}} / {{&.}} → emit_this(operand=1: 生出力)
+        if ((key == "this" || key == ".") && filters.empty() && int_filters.empty() && float_filters.empty()) {
+          bc_.add_instruction(bc_opcode::emit_this, raw_via_ampersand ? 1u : 0u);
+        } else if (key.ends_with(".size") && key != "loop.parent.size" && filters.empty() && int_filters.empty() && float_filters.empty()) {
+          // {{field.size}} → emit_var_size（loop.parent.size は親メタデータとして分類）
+          emit_var_size(key, raw_via_ampersand);
+        } else if (auto folded = try_fold_string_constant(key, raw_via_ampersand, filters, int_filters, float_filters, filter_order)) {
           emit_literal(*folded);
         } else {
-          emit_var(key, raw_via_ampersand, std::move(filters), std::move(int_filters), std::move(float_filters));
+          emit_var(key, raw_via_ampersand, std::move(filters), std::move(int_filters), std::move(float_filters), std::move(filter_order));
         }
       }
     }

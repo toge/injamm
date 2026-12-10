@@ -147,16 +147,17 @@ TEST_CASE("TLA+ counterexample: top-level else tag", "[tla_counterexample]") {
 TEST_CASE("TLA+ counterexample: else inside loop section", "[tla_counterexample]") {
   auto d = make_tla_data();
 
-  // loop.* セクションは {{else}} をサポートしない。VM では else で本体が終端し、
-  // 後続の閉じタグが stray closing tag (syntax_error) になる。
+  // loop.* セクションの {{else}} は現在はサポートされる（if 構文への脱糖）。
+  // 旧 TLA 反例（else 非対応で syntax_error）は仕様変更により解消。
+  // ループ外では loop.index が常に偽のため else 側の B が描画される。
   // 修正前の CT は {{else}} を未知変数として黙って成功していた
   injamm::engine<TlaData> e("{{#loop.index}}A{{else}}B{{/loop.index}}");
   auto vm = e.render(d);
-  REQUIRE_FALSE(vm.has_value());
-  CHECK(vm.error().ec == injamm::error_code::syntax_error);
+  REQUIRE(vm.has_value());
+  CHECK(*vm == "B");
 
   auto ct = injamm::render<"{{#loop.index}}A{{else}}B{{/loop.index}}">(d);
-  INFO("CT path unexpectedly ok=" << ct.has_value());
-  REQUIRE_FALSE(ct.has_value());
-  CHECK(ct.error().ec == injamm::error_code::syntax_error);
+  INFO("CT path unexpectedly failed=" << !ct.has_value());
+  REQUIRE(ct.has_value());
+  CHECK(*ct == "B");
 }

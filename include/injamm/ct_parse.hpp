@@ -43,9 +43,10 @@ struct ct_parse_context {
   push_placeholder(std::string_view key, bool raw,
                    std::span<string_filter_entry const> filter_list = {},
                    std::span<int_filter_entry const> int_filter_list = {},
-                   std::span<float_filter_entry const> float_filter_list = {}) {
+                   std::span<float_filter_entry const> float_filter_list = {},
+                   std::span<std::uint8_t const> filter_order = {}) {
     auto idx = tmpl.size;
-    tmpl.push_placeholder(key, raw, filter_list, int_filter_list, float_filter_list);
+    tmpl.push_placeholder(key, raw, filter_list, int_filter_list, float_filter_list, filter_order);
     return idx;
   }
 
@@ -89,21 +90,6 @@ struct ct_parse_context {
   }
 
   /**
-   * @brief @var セクションチャンクを追加する
-   * @param var         @index / @first / @last / @root の種別
-   * @param body_start 本体の開始チャンクインデックス
-   * @param body_end   本体の終了チャンクインデックス
-   * @param inverted   逆セクションの場合に true
-   * @return 追加されたチャンクのインデックス
-   */
-  constexpr std::size_t push_at_section(at_var_kind var, std::size_t body_start, std::size_t body_end,
-                                         bool inverted) {
-    auto idx = tmpl.size;
-    tmpl.push_at_section(var, body_start, body_end, inverted);
-    return idx;
-  }
-
-  /**
    * @brief if/else チャンクを追加する
    * @param expr        条件式
    * @param then_start  then 節の開始チャンクインデックス
@@ -120,10 +106,11 @@ struct ct_parse_context {
           std::size_t else_start, std::size_t else_end,
           std::span<string_filter_entry const> filter_list = {},
           std::span<int_filter_entry const> int_filter_list = {},
-          std::span<float_filter_entry const> float_filter_list = {}) {
+          std::span<float_filter_entry const> float_filter_list = {},
+          std::span<std::uint8_t const> filter_order = {}) {
     auto idx = tmpl.size;
     tmpl.push_if(expr, then_start, then_end, else_start, else_end,
-                 filter_list, int_filter_list, float_filter_list);
+                 filter_list, int_filter_list, float_filter_list, filter_order);
     return idx;
   }
 
@@ -136,7 +123,7 @@ struct ct_parse_context {
    * @param else_end    else 節の終了チャンクインデックス
    */
   constexpr void update_if(std::size_t idx, std::size_t then_start, std::size_t then_end,
-                            std::size_t else_start, std::size_t else_end) {
+                            std::size_t else_start = 0, std::size_t else_end = 0) {
     tmpl.body_starts[idx] = then_start;
     tmpl.body_ends[idx] = then_end;
     tmpl.else_starts[idx] = else_start;
@@ -157,17 +144,6 @@ struct ct_parse_context {
     tmpl.body_ends[idx] = body_end;
     tmpl.else_starts[idx] = else_start;
     tmpl.else_ends[idx] = else_end;
-  }
-
-  /**
-   * @brief 既存の @var セクションチャンクの本体範囲を後から更新する
-   * @param idx         更新対象のチャンクインデックス
-   * @param body_start  本体の開始チャンクインデックス
-   * @param body_end    本体の終了チャンクインデックス
-   */
-  constexpr void update_at_section(std::size_t idx, std::size_t body_start, std::size_t body_end) {
-    tmpl.body_starts[idx] = body_start;
-    tmpl.body_ends[idx] = body_end;
   }
 
   /**
@@ -428,27 +404,31 @@ constexpr void ct_parse_into(ct_parse_context<MaxChunks>& ctx, std::string_view 
       std::vector<string_filter_entry> filter_list;
       std::vector<int_filter_entry> int_filter_list;
       std::vector<float_filter_entry> float_filter_list;
+      std::vector<std::uint8_t> filter_order;
       for (std::size_t fi = 1; fi < parts.size(); ++fi) {
         auto sf = parse_string_filter(parts[fi]);
         if (sf) {
           filter_list.push_back(*sf);
+          filter_order.push_back(0);
           continue;
         }
         auto ifl = parse_int_filter(parts[fi]);
         if (ifl) {
           int_filter_list.push_back(*ifl);
+          filter_order.push_back(1);
           continue;
         }
         auto ffl = parse_float_filter(parts[fi]);
         if (ffl) {
           float_filter_list.push_back(*ffl);
+          filter_order.push_back(2);
           continue;
         }
         /** 未知のフィルタは VM (bc_compile) と同じ unknown_filter エラーにする（旧実装は黙って無視していた） */
         if (ctx.tmpl.parse_error.ec == error_code::none)
           ctx.tmpl.parse_error = error_ctx{tag_start, error_code::unknown_filter, parts[fi]};
       }
-      ctx.push_placeholder(actual_key, true, filter_list, int_filter_list, float_filter_list);
+      ctx.push_placeholder(actual_key, true, filter_list, int_filter_list, float_filter_list, filter_order);
       pos = end + 3;
       if (trim_blocks && pos < tmpl.size()) { if (tmpl[pos] == '\n') ++pos; else if (tmpl[pos] == '\r') { if (pos + 1 < tmpl.size() && tmpl[pos + 1] == '\n') pos += 2; else ++pos; } }
       continue;
@@ -648,20 +628,24 @@ constexpr void ct_parse_into(ct_parse_context<MaxChunks>& ctx, std::string_view 
         std::vector<string_filter_entry> if_filters;
         std::vector<int_filter_entry> if_int_filters;
         std::vector<float_filter_entry> if_float_filters;
+        std::vector<std::uint8_t> if_filter_order;
         for (std::size_t fi = 1; fi < parts.size(); ++fi) {
           auto sf = parse_string_filter(parts[fi]);
           if (sf) {
             if_filters.push_back(*sf);
+            if_filter_order.push_back(0);
             continue;
           }
           auto ifl = parse_int_filter(parts[fi]);
           if (ifl) {
             if_int_filters.push_back(*ifl);
+            if_filter_order.push_back(1);
             continue;
           }
           auto ffl = parse_float_filter(parts[fi]);
           if (ffl) {
             if_float_filters.push_back(*ffl);
+            if_filter_order.push_back(2);
             continue;
           }
           /** 未知のフィルタは VM (bc_compile) と同じ unknown_filter エラーにする（旧実装は黙って無視していた） */
@@ -704,7 +688,7 @@ constexpr void ct_parse_into(ct_parse_context<MaxChunks>& ctx, std::string_view 
 
         /** @brief if チャンクを仮追加（範囲は後で更新） */
         auto chunk_idx = ctx.push_if(expr, 0, 0, 0, 0,
-                                         if_filters, if_int_filters, if_float_filters);
+                                         if_filters, if_int_filters, if_float_filters, if_filter_order);
 
         /** 定数条件の最適化: リテラル整数はコンパイル時に真偽判定し、到達不可能な分岐のパースを省略 */
         bool constant_folded = false;
@@ -751,26 +735,48 @@ constexpr void ct_parse_into(ct_parse_context<MaxChunks>& ctx, std::string_view 
        * @brief loop.* 条件セクションの解析
        * @details `{{#loop.is_first}}...{{/loop.is_first}}` のように記述し、
        *          ループの先頭要素などの条件に応じて本体が描画される。
+       *          VM (bc_compile) と同じく if_else チャンク（キー = loop.X、
+       *          eval_var_truthy の special 解決に委譲）へ脱糖し、{{else}} も
+       *          通常の if と同一機構で扱う。
        */
       if (auto k = parse_loop_kind(key); k) {
-        at_var_kind var_kind = *k;
+        (void)k;
         /** @brief 対応する閉じタグ位置（例: "{{/loop.is_first}}"） */
-        auto body_start = pos;
         std::size_t close_end = 0;
         auto close_pos = find_section_close(tmpl, pos, key, tag_start, ctx.tmpl.parse_error, close_end);
         if (close_pos != std::string_view::npos) {
-          auto body = tmpl.substr(body_start, close_pos - body_start);
+          auto body = tmpl.substr(pos, close_pos - pos);
           if (lstrip_blocks) body = trim_tail_whitespace_for_lstrip(body);
           pos = close_end;
           if (trim_blocks && pos < tmpl.size()) { if (tmpl[pos] == '\n') ++pos; else if (tmpl[pos] == '\r') { if (pos + 1 < tmpl.size() && tmpl[pos + 1] == '\n') pos += 2; else ++pos; } }
 
-          /** @brief loop.* セクションチャンクを追加し、本体を再帰パース */
-          auto chunk_idx = ctx.push_at_section(var_kind, 0, 0, false);
-          auto body_start_idx = ctx.tmpl.size;
-          ct_parse_into(ctx, body, trim_blocks, lstrip_blocks, depth + 1);
-          auto body_end_idx = ctx.tmpl.size;
+          /** @brief トップレベルの {{else}} を検出して then / else に分割 */
+          auto else_pos = find_toplevel_else(body);
+          std::string_view main_body, else_body;
+          if (else_pos != std::string_view::npos) {
+            main_body = body.substr(0, else_pos);
+            if (lstrip_blocks) main_body = trim_tail_whitespace_for_lstrip(main_body);
+            auto else_tag_end = constexpr_find(body, "}}", else_pos + 2);
+            else_body = (else_tag_end != std::string_view::npos) ? body.substr(else_tag_end + 2) : std::string_view{};
+            if (lstrip_blocks) else_body = trim_tail_whitespace_for_lstrip(else_body);
+          } else {
+            main_body = body;
+            else_body = {};
+          }
 
-          ctx.update_at_section(chunk_idx, body_start_idx, body_end_idx);
+          /** @brief if_else チャンク（キー = loop.X）として登録し、本体を再帰パース */
+          auto chunk_idx = ctx.push_if(key, 0, 0, 0, 0, {}, {}, {});
+          auto body_start_idx = ctx.tmpl.size;
+          ct_parse_into(ctx, main_body, trim_blocks, lstrip_blocks, depth + 1);
+          auto body_end_idx = ctx.tmpl.size;
+          if (else_pos != std::string_view::npos) {
+            auto else_start_idx = ctx.tmpl.size;
+            ct_parse_into(ctx, else_body, trim_blocks, lstrip_blocks, depth + 1);
+            auto else_end_idx = ctx.tmpl.size;
+            ctx.update_if(chunk_idx, body_start_idx, body_end_idx, else_start_idx, else_end_idx);
+          } else {
+            ctx.update_if(chunk_idx, body_start_idx, body_end_idx);
+          }
         }
         continue;
       }
@@ -803,7 +809,7 @@ constexpr void ct_parse_into(ct_parse_context<MaxChunks>& ctx, std::string_view 
               continue;
             }
             if (sec_ops.size() < bc_var_ref::max_section_ops)
-              sec_ops.push_back({sf->kind, sf->arg, sf->arg2});
+              sec_ops.push_back({sf->kind, sf->arg, sf->arg2, sf->str_arg1});
           }
           if (!exists_transformed)
             key = close_key;  // チャンクにはベースキーを格納（exists 変換時は変換済みキーを使用）
@@ -875,8 +881,9 @@ constexpr void ct_parse_into(ct_parse_context<MaxChunks>& ctx, std::string_view 
       auto key = trim_sv(inner.substr(1));
 
       // -- {{^loop.X}} 逆セクションの処理 --
+      /** @brief VM (bc_compile) と同じく if_else チャンク（否定フラグ付き）へ脱糖 */
       if (auto k = parse_loop_kind(key); k) {
-        at_var_kind var_kind = *k;
+        (void)k;
         auto body_start_pos = pos;
         std::size_t close_end = 0;
         auto close_pos = find_section_close(tmpl, pos, key, tag_start, ctx.tmpl.parse_error, close_end);
@@ -886,12 +893,33 @@ constexpr void ct_parse_into(ct_parse_context<MaxChunks>& ctx, std::string_view 
           pos = close_end;
           if (trim_blocks && pos < tmpl.size()) { if (tmpl[pos] == '\n') ++pos; else if (tmpl[pos] == '\r') { if (pos + 1 < tmpl.size() && tmpl[pos + 1] == '\n') pos += 2; else ++pos; } }
 
-          auto chunk_idx = ctx.push_at_section(var_kind, 0, 0, true);
-          auto body_start_idx = ctx.tmpl.size;
-          ct_parse_into(ctx, body, trim_blocks, lstrip_blocks, depth + 1);
-          auto body_end_idx = ctx.tmpl.size;
+          auto else_pos = find_toplevel_else(body);
+          std::string_view main_body, else_body;
+          if (else_pos != std::string_view::npos) {
+            main_body = body.substr(0, else_pos);
+            if (lstrip_blocks) main_body = trim_tail_whitespace_for_lstrip(main_body);
+            auto else_tag_end = constexpr_find(body, "}}", else_pos + 2);
+            else_body = (else_tag_end != std::string_view::npos) ? body.substr(else_tag_end + 2) : std::string_view{};
+            if (lstrip_blocks) else_body = trim_tail_whitespace_for_lstrip(else_body);
+          } else {
+            main_body = body;
+            else_body = {};
+          }
 
-          ctx.update_at_section(chunk_idx, body_start_idx, body_end_idx);
+          auto chunk_idx = ctx.push_if(key, 0, 0, 0, 0, {}, {}, {});
+          auto body_start_idx = ctx.tmpl.size;
+          ct_parse_into(ctx, main_body, trim_blocks, lstrip_blocks, depth + 1);
+          auto body_end_idx = ctx.tmpl.size;
+          if (else_pos != std::string_view::npos) {
+            auto else_start_idx = ctx.tmpl.size;
+            ct_parse_into(ctx, else_body, trim_blocks, lstrip_blocks, depth + 1);
+            auto else_end_idx = ctx.tmpl.size;
+            ctx.update_if(chunk_idx, body_start_idx, body_end_idx, else_start_idx, else_end_idx);
+          } else {
+            ctx.update_if(chunk_idx, body_start_idx, body_end_idx);
+          }
+          /** 逆セクションは否定フラグで表現する（emit_if_not へ委譲） */
+          ctx.tmpl.flags[chunk_idx] |= 0x80;
         }
         continue;
       }
@@ -960,11 +988,7 @@ constexpr void ct_parse_into(ct_parse_context<MaxChunks>& ctx, std::string_view 
       continue;
     }
 
-    // -- root.field（パス情報を保持するためプレースホルダとして扱う） --
-    if (inner.starts_with("root.")) {
-      ctx.push_placeholder(inner, false);
-      continue;
-    }
+    // -- root.field は通常のプレースホルダ経路で処理する（パス・フィルタを保持） --
 
     // -- loop.X（単体）の処理 --
     /**
@@ -994,27 +1018,31 @@ constexpr void ct_parse_into(ct_parse_context<MaxChunks>& ctx, std::string_view 
       std::vector<string_filter_entry> filter_list;
       std::vector<int_filter_entry> int_filter_list;
       std::vector<float_filter_entry> float_filter_list;
+      std::vector<std::uint8_t> filter_order;
       for (std::size_t fi = 1; fi < parts.size(); ++fi) {
         auto sf = parse_string_filter(parts[fi]);
         if (sf) {
           filter_list.push_back(*sf);
+          filter_order.push_back(0);
           continue;
         }
         auto ifl = parse_int_filter(parts[fi]);
         if (ifl) {
           int_filter_list.push_back(*ifl);
+          filter_order.push_back(1);
           continue;
         }
         auto ffl = parse_float_filter(parts[fi]);
         if (ffl) {
           float_filter_list.push_back(*ffl);
+          filter_order.push_back(2);
           continue;
         }
         /** 未知のフィルタは VM (bc_compile) と同じ unknown_filter エラーにする（旧実装は黙って無視していた） */
         if (ctx.tmpl.parse_error.ec == error_code::none)
           ctx.tmpl.parse_error = error_ctx{tag_start, error_code::unknown_filter, parts[fi]};
       }
-      ctx.push_placeholder(key, raw_via_ampersand, filter_list, int_filter_list, float_filter_list);
+      ctx.push_placeholder(key, raw_via_ampersand, filter_list, int_filter_list, float_filter_list, filter_order);
     }
   }
 }

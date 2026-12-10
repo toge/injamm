@@ -40,6 +40,9 @@ struct ct_parsed_template {
   std::array<std::uint8_t, N>                                           filter_count{};        /**< @brief 文字列フィルタの有効数 */
   std::array<std::uint8_t, N>                                           int_filter_count{};    /**< @brief 整数フィルタの有効数 */
   std::array<std::uint8_t, N>                                           float_filter_count{};  /**< @brief 実数フィルタの有効数 */
+  /** @brief フィルタ適用順（テンプレート記述順）。0=string / 1=int / 2=float。混在チェーンの順序保持用。 */
+  std::array<std::array<std::uint8_t, max_filters_per_chunk * 3>, N>     filter_order{};
+  std::array<std::uint8_t, N>                                           filter_order_count{};
   std::array<int, N>                                                    field_indices{};       /**< @brief 事前解決されたフィールドインデックス（-1 = 未解決、resolve_field_indices で fill(-1)） */
   std::array<std::uint8_t, N>                                           root_fallbacks{};      /**< @brief ルート型フォールバックのモード（root_fb_*。セクション本体内で親スタック解決を試みる参照に設定） */
   std::array<std::string_view, N>                                       partial_names{};       /**< @brief 事前スキャンされた partial 定義の名前 */
@@ -48,7 +51,14 @@ struct ct_parsed_template {
   std::size_t                                                           partial_count{};       /**< @brief #partialdef で定義された partial の数 */
   std::array<bool, N>                                                   partial_local{};       /**< @brief local partial の場合 true（名前検索では参照不可） */
   std::size_t                                                           partial_total{};       /**< @brief 登録された partial 名の総数（#partialdef + 外部 {{> }} 参照） */
-  std::array<std::string_view, N>                                       compare_rhs_strs{};    /**< @brief if_else の文字列比較 RHS（空 = 不使用） */
+  std::array<std::string_view, N>                                       compare_rhs_strs{};    /**< @brief if_else の文字列比較 RHS（文字列リテラル or 変数名） */
+  std::array<bool, N>                                                   compare_rhs_is_vars{}; /**< @brief compare_rhs_strs が文字列リテラルではなく変数参照か */
+  std::array<std::uint8_t, N>                                           compare_rhs_has_value{}; /**< @brief if_else の RHS 有無（空文字リテラルと「RHS なし」を区別する） */
+  std::array<std::uint8_t, N>                                           compare_rhs_str_escapes{}; /**< @brief 文字列リテラル RHS にエスケープ（\n \t \0 等）を含むか（to_bytecode で展開） */
+  std::array<std::uint8_t, N>                                           compare_rhs_int_kinds{}; /**< @brief 64bit 整数リテラル RHS の種別（0=なし, 1=int64, 2=uint64） */
+  std::array<double, N>                                                 compare_rhs_floats{};  /**< @brief if_else の浮動小数リテラル RHS */
+  std::array<std::uint8_t, N>                                           compare_rhs_is_floats{}; /**< @brief compare_rhs_floats が有効か */
+  std::array<std::uint8_t, N>                                           is_size_refs{};        /**< @brief .size 専用オペランドチャンク（key は base キーへ正規化して参照する） */
   std::array<std::array<bc_var_ref::section_op, bc_var_ref::max_section_ops>, N> section_ops{}; /**< @brief セクションフィルタパイプライン */
   std::array<std::uint8_t, N>                                           section_op_count{};    /**< @brief セクションフィルタオペコード数 */
   std::size_t                                                           size = 0;              /**< @brief 現在の有効チャンク数 */
@@ -77,7 +87,8 @@ struct ct_parsed_template {
    * @param int_filter_list 適用する整数フィルタのリスト
    */
   constexpr void push_placeholder(std::string_view key, bool raw, std::span<string_filter_entry const> filter_list = {}, std::span<int_filter_entry const> int_filter_list = {},
-                                  std::span<float_filter_entry const> float_filter_list = {}) {
+                                  std::span<float_filter_entry const> float_filter_list = {},
+                                  std::span<std::uint8_t const> order = {}) {
     if (size >= N) {
       INJAMM_THROW(std::overflow_error("ct_parsed_template: chunk buffer overflow"));
     }
@@ -102,6 +113,9 @@ struct ct_parsed_template {
     for (std::size_t j = 0; j < float_filter_list.size(); ++j)
       float_filters[size][j] = float_filter_list[j];
     float_filter_count[size] = static_cast<std::uint8_t>(float_filter_list.size());
+    filter_order_count[size] = static_cast<std::uint8_t>(order.size());
+    for (std::size_t j = 0; j < order.size() && j < filter_order[size].size(); ++j)
+      filter_order[size][j] = order[j];
     ++size;
   }
 
@@ -169,26 +183,6 @@ struct ct_parsed_template {
   }
 
   /**
-   * @brief @変数セクションチャンクを追加する
-   *
-   * @param var        @変数の種別
-   * @param body_start 本体部分の開始インデックス
-   * @param body_end   本体部分の終了インデックス
-   * @param inverted   true の場合は逆セクション（{{^@last}} 相当）
-   */
-  constexpr void push_at_section(at_var_kind var, std::size_t body_start, std::size_t body_end, bool inverted) {
-    if (size >= N) {
-      INJAMM_THROW(std::overflow_error("ct_parsed_template: chunk buffer overflow"));
-    }
-    kinds[size]       = ct_chunk_kind::at_section;
-    flags[size]       = static_cast<std::uint8_t>(var);
-    body_starts[size] = body_start;
-    body_ends[size]   = body_end;
-    else_starts[size] = inverted ? 1 : 0; /**< else_starts を inverted フラグとして流用 */
-    ++size;
-  }
-
-  /**
    * @brief if/else チャンクを追加する
    *
    * @param expr       条件式
@@ -201,7 +195,8 @@ struct ct_parsed_template {
    * @param float_filter_list 実数フィルタのリスト
    */
   constexpr void push_if(std::string_view expr, std::size_t then_start, std::size_t then_end, std::size_t else_start, std::size_t else_end, std::span<string_filter_entry const> filter_list = {},
-                         std::span<int_filter_entry const> int_filter_list = {}, std::span<float_filter_entry const> float_filter_list = {}) {
+                         std::span<int_filter_entry const> int_filter_list = {}, std::span<float_filter_entry const> float_filter_list = {},
+                         std::span<std::uint8_t const> order = {}) {
     if (size >= N) {
       INJAMM_THROW(std::overflow_error("ct_parsed_template: chunk buffer overflow"));
     }
@@ -229,6 +224,9 @@ struct ct_parsed_template {
     for (std::size_t j = 0; j < float_filter_list.size(); ++j)
       float_filters[size][j] = float_filter_list[j];
     float_filter_count[size] = static_cast<std::uint8_t>(float_filter_list.size());
+    filter_order_count[size] = static_cast<std::uint8_t>(order.size());
+    for (std::size_t j = 0; j < order.size() && j < filter_order[size].size(); ++j)
+      filter_order[size][j] = order[j];
     ++size;
   }
 

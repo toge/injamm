@@ -188,6 +188,10 @@ injamm は多くの機能を提供していますが、適切な使い分けが�
 | `{{loop.is_last}}` | 最後の要素か | `{{name}}{{^loop.is_last}}, {{/loop.is_last}}` |
 | `{{loop.key}}` | マップのキー | `{{loop.key}}: {{value}}` |
 
+ループ変数はセクションキー（`{{#loop.is_first}}...{{else}}...{{/loop.is_first}}`）としても使用でき、
+`{{else}}` 節をサポートします。`{{#loop.key}}` はマップ反復中（キー非空）に真、
+`{{#loop.parent.is_first}}` 等はネストしたループで親ループのメタデータを条件にします。
+
 #### 3.7 高度な機能
 
 | 機能 | 使用場面 | 注意点 |
@@ -322,7 +326,13 @@ auto eng = injamm::engine<User>(std::move(*bc));
 auto r = eng.render(User{"Alice", 30});
 ```
 
-**フォーマット**: カスタムバイナリ形式。マジックバイト `IJBC` + バージョン 1（リトルエンディアン）。
+**フォーマット**: カスタムバイナリ形式。マジックバイト `IJBC` + バージョン 7（リトルエンディアン）。
+
+> **[破壊的変更]** バイトコード形式は **v7 のみ** をサポートします。
+> - writer は常に 7 を出力し、loader（stream / span / `injamm_codegen` CLI）は 7 以外を即座に拒否します
+> - v1–v6 の `.bc` に対する互換読み込み・自動変換は提供しません。**既存の `.bc` はテンプレートから再生成してください**
+> - 検証は 3 reader 共通（命令グラフ構造・**ジャンプ先は命令数未満（`target < instruction_count`）**・**非空 graph と最終命令ただ 1 つの halt**・block 対応と **closer（`emit_end`/`emit_endif`/`emit_else`）の対応整合**・**else を持たない section の else ジャンプ先 0**・到達可能性・比較 payload・`root_fallback` 値域・`binding_first` 復元・**partial の `has_bc` フラグ（実体のある空 partial は拒否。null プレースホルダは到達可能な `call_partial` から参照されない場合だけ許容し、参照された null partial は拒否）**・**filter_order のタグ別件数と filter 件数の一致**・**filter 命令列と var_ref メタデータの一致（種別・引数・リテラル値。`replace`/`pluralize` は空 str1 でも 2 literal 必須。孤立した filter 命令も拒否）**・literal/命令数上限・`literal_total_size` 一致・末尾未消費バイト）で、改竄や不正な .bc は `syntax_error` / `type_mismatch` で拒否されます
+> - C++ API・テンプレート構文は v6 から変更ありません
 
 ### 10. CLI ツール（`injamm_bc` / `injamm_codegen`）
 
@@ -356,7 +366,7 @@ injamm_bc -i page.html -o page.bc -D title="My Page" -D footer="© 2026"
 
 #### injamm_codegen — バイトコード/テンプレート → C++ ヘッダ（AOT）
 
-`injamm_bc` の出力（`.bc`）またはテンプレート文字列から、glaze 非依存の C++ レンダリング関数を生成します。生成された関数は VM を介さず直接フィールドアクセスするため高速です。
+`injamm_bc` の出力（`.bc`）またはテンプレート文字列から、C++ レンダリング関数を生成します。生成された関数は VM を介さず直接フィールドアクセスするため高速です。生成ヘッダは `<glaze/glaze.hpp>` が無い環境でも通常構造体向けに **Glaze 非依存** でコンパイルでき（`__has_include` で自動判定、`INJAMM_CODEGEN_NO_GLAZE` で明示無効化可能）、Glaze が利用可能な環境では `glz::meta` のメンバ名オーバーライド（`glz::object("alias", &T::internal)`）や構造体 JSON 出力も自動的に有効になります。
 
 ```bash
 # .bc から生成
@@ -385,7 +395,7 @@ render_MyData(data, out);
 | `-h, --help` | ヘルプ表示 |
 
 対応機能: 変数展開（`{{var}}` / `{{{var}}}`）、HTML エスケープ、セクション（コンテナの反復に加え bool/数値/enum/文字列は「真なら 1 回」、`std::optional` は「有値なら 1 回（スコープは要素）」の条件ブロック）、セクション/逆セクションの `{{else}}`、条件分岐（`{{#if}}`）、比較演算（右辺は整数リテラル・文字列リテラル・変数）、フィルタ、ループ変数（`loop.index`/`loop.is_first` 等）、partial（`local` 修飾子を含む）。
-未対応（生成時に明確なエラーで拒否）: `{{@key}}` / `{{loop.key}}`（マップ反復キー）。詳細とパリティは `util/injamm_codegen.cpp` および `test_codegen/` を参照。
+未対応（生成時に明確なエラーで拒否）: `{{@key}}` / `{{loop.key}}` / `{{loop.parent.key}}`（マップ反復キー。emit・if・比較の右辺を含む全命令種別で拒否）。詳細とパリティは `util/injamm_codegen.cpp` および `test_codegen/` を参照。
 ループ内の要素に存在しないキー（セクション/逆セクションの対象と変数参照）は、VM と同じくルートへフォールバックします（`requires` 式による二段解決）。partial 本体の通常参照・ドットパス・フィルタ・条件・比較も「値 → ルート」の二段解決で生成するため、ループ内から呼んだグローバル partial は VM と同様に現在の要素を優先して解決します（`{{root.x}}` は常にルート）。`{{#break}}` / `{{#continue}}` も VM と同じ停止/継続境界で生成され、スカラー/optional/逆セクション/フィルタ反復でも後続出力へ安全に漏れません。同じ名前空間へ生成する場合も、異なる `-p` を指定すれば複数ヘッダを同一 TU へインクルードできます。公開 API `render_partial<"name">(data, out)` は partial 名が一意ならどのヘッダでも呼び出せ、同名 partial を区別するときは各 `-p` に対応する `<prefix>_partial<"name">(data, out)` を使用します。
 
 ## テンプレート構文
@@ -408,7 +418,7 @@ render_MyData(data, out);
 | `{{#continue}}`                     | ループをスキップして次の反復へ        |
 | `{{#if cond}}...{{/if}}`            | 条件分岐（0/空/偽は偽、それ以外は真） |
 | `{{#if cond}}...{{else}}...{{/if}}` | if/else                               |
-| `{{#if x == rhs}}...{{/if}}`        | 直接比較（`==` / `!=` / `<` / `<=` / `>` / `>=`、右辺は整数リテラル・文字列リテラル・変数）。文字列リテラル比較は enum フィールドの列挙子名とも照合可能 |
+| `{{#if x == rhs}}...{{/if}}`        | 直接比較（`==` / `!=` / `<` / `<=` / `>` / `>=`、右辺は整数リテラル・文字列リテラル・変数）。文字列リテラル比較は enum フィールドの列挙子名とも照合可能。数値と数値文字列（変数）は数値比較 |
 | `{{#if a || b}}...{{/if}}`          | 単純な論理演算（`||` / `&&` / `!`） |
 | `{{loop.index}}`                    | ループインデックス（0 始まり、inja 互換）|
 | `{{loop.parent.index}}`             | 親ループの loop 変数へアクセス |
@@ -420,7 +430,7 @@ render_MyData(data, out);
 | `{{loop.key}}`                      | マップ反復時のキー名 |
 | `{{foo.bar.baz}}`                   | ネストパス                            |
 | `{{items.0}}` / `{{items.0.name}}`  | 配列インデックスアクセス |
-| `{{field.size}}`                   | コンテナの要素数                      |
+| `{{field.size}}`                   | コンテナの要素数（ドットパスの末尾 `{{info.tags.size}}` やフィルタ付き `{{items.size \| add(1)}}` も可） |
 | `{{this}}` / `{{.}}`                | 現在コンテキストの値（`{{.}}` は `{{this}}` の別名） |
 | `{{&var}}`                          | 生出力（`{{{var}}}` と同等、Mustache 互換） |
 | `{{root}}` / `{{root.field}}`       | ルートコンテキスト / フィールドへのアクセス |
@@ -443,10 +453,10 @@ C++ の `enum` / `enum class` 型は、Glaze リフレクションで構造体�
 
 | 機能       | 例                            | 説明                                                                           |
 | ---------- | ----------------------------- | ------------------------------------------------------------------------------ |
-| 値の出力   | `{{status}}` → `"Active"`     | 列挙子名を文字列として出力（`{{}}` なら HTML エスケープ、`{{{}}}` なら生出力） |
+| 値の出力   | `{{status}}` → `"Active"`     | 列挙子名を文字列として出力（`{{}}` なら HTML エスケープ、`{{{}}}` なら生出力）。VM / NTTP / AOT 共通（`ENABLE_ENUM=OFF` 時は underlying 整数を10進数で出力） |
 | 真偽判定   | `{{#if status}}`              | 非0の列挙値は真、0は偽                                                         |
-| 文字列比較 | `{{#if status == "Pending"}}` | 列挙子名との等値/不等値比較（`==` / `!=`）が可能。NTTP ではコンパイル時に解決  |
-| 未知値     | `{{unknown_enum}}` → `"42"`   | enchantum が認識しない値は underlying 整数を10進数で出力                       |
+| 文字列比較 | `{{#if status == "Pending"}}` | 列挙子名との等値/不等値比較（`==` / `!=`）に加え、整数・浮動小数との比較も可能（VM / NTTP / AOT 共通） |
+| 未知値     | `{{unknown_enum}}` → `"42"`   | enchantum が認識しない値や `ENABLE_ENUM=OFF` 時は underlying 整数を10進数で出力 |
 
 ```cpp
 enum class Status : int { Unknown = 0, Active = 1, Pending = 2 };
@@ -468,7 +478,7 @@ auto r = bc.render(Task{"write docs", Status::Pending});
 // enum 比較
 auto bc2 = injamm::engine<Task>("{{#if status == \"Active\"}}active{{else}}inactive{{/if}}");
 auto r2 = bc2.render(Task{"review", Status::Pending});
-// r2 == "pending"
+// r2 == "inactive"
 
 // NTTP でも同じ構文が使用可能
 auto r3 = injamm::render<"{{title}}: {{status}}">(Task{"fix bug", Status::Active});
@@ -555,7 +565,9 @@ auto r3 = injamm::render<"{{title}}: {{status}}">(Task{"fix bug", Status::Active
 | `take_last(n)` | 末尾 n 個のみ | `{{#items \| take_last(2)}}` |
 | `skip_last(n)` | 末尾 n 個を捨てる | `{{#items \| skip_last(2)}}` |
 | `stride(n,m)` | n 個取得して m 個飛ばす繰り返し | `{{#items \| stride(2,1)}}` |
-| `join("sep")` | 要素間に区切り文字列を挿入 | `{{#items \| join(", ")}}` |
+| `join("sep")` | 要素間に区切り文字列を挿入（末尾要素が continue しても trailing delimiter は出力されない。`join("")` は空区切りとして有効。引用符内の `\|` はフィルタ区切りとして扱わないため `join("\|")` も書ける） | `{{#items \| join(", ")}}` |
+
+複数フィルタは左から右に畳み込まれます（各フィルタは直前のフィルタ結果に対して適用）。
 
 ### フィルターのチェーン
 
@@ -889,3 +901,14 @@ for (auto& t : threads) {
 - ARM platforms (including Apple Silicon) use the NEON HTML-escape path
 - OOM 時の diagnostics API は空文字を返す場合がある
 - glaze の wasm 用 `_umul128` workaround は glaze 側修正後に削除予定
+
+### 比較・loop metadata・AOT の制約（v7）
+
+- **比較の RHS は型付きオペランド**（整数リテラル / 浮動小数リテラル / 文字列リテラル / フィールド / `this` / `loop.*` メタ / `loop.parent.*` メタ / 変数）。inactive な loop メタ（ループ外の `loop.index` 等）は **0 と比較せず未解決** として扱い、比較は常に偽になります
+- 空文字リテラル比較（`{{#if s == ""}}`）は「RHS なし」とは別の比較として扱われます
+- 文字列 → 数値の変換は **signed 64bit → unsigned 64bit → 有限浮動小数** の順で解釈します
+  （`"1.5"` は浮動小数、`"18446744073709551614"` は unsigned 64bit として比較されます）
+- **`.size` は専用オペランド**（base 参照 + size 操作）として正規化され、emit / raw / filter / if / 比較 / セクション / 逆セクション / partial の全経路で同一の解決規則（`.size()` → iterator distance）を使います
+- **参照解決の canonical 順**（全エンジン共通）: 既知 loop メタ → 現在値フィールド → 外側ループ束縛 → 親 loop メタ → root フィールド → absent。同一セクション名の `.size`（`{{#fl}}[{{fl.size}}]`）は root 側コンテナのサイズを指します
+- AOT（`injamm_codegen`）は `loop.key` / `@key` 等の map 反復キー参照および C++ 識別子ドットパス以外のキーをサポートしません（`unsupported_feature` で拒否）。enum と浮動小数リテラル/変数・符号混在整数の比較は VM / NTTP / AOT の 3 経路で共通サポートします。生成ヘッダは通常構造体に対して Glaze 非依存でコンパイル可能（`__has_include(<glaze/glaze.hpp>)` で自動判定、`INJAMM_CODEGEN_NO_GLAZE` で明示無効化可）で、Glaze が存在する環境では `glz::meta` のメンバ名オーバーライド（`glz::object("alias", &T::internal)`）や構造体 JSON 出力も自動で有効になります
+- ストリーム版 `load_bytecode(std::istream&)` は入力上限（64 MiB）・ストリーム状態・割り当て失敗（`std::bad_alloc` / `std::length_error`）を検証し、例外を送出せず `expected` のエラー（`out_of_memory` / `no_read_input`）として返します

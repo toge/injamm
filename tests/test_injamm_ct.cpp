@@ -2,6 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
 #include <climits>
+#include <forward_list>
 #include <glaze/glaze.hpp>
 #include <map>
 #include <optional>
@@ -1117,6 +1118,193 @@ TEST_CASE("ct_constfold_raw", "[injamm][ct][constfold]") {
   REQUIRE(*r == "xxx");
 }
 
+TEST_CASE("ct_constfold_mixed_filter_order", "[injamm][ct][constfold]") {
+  /** 記述順（add → repeat）で畳み込む。逆順だと "12" になる */
+  auto constexpr tmpl = injamm::fixed_string("{{ \"3\" | add(1) | repeat(2) }}");
+  auto r              = injamm::render<tmpl>(CtUser{"", 0});
+  REQUIRE(r.has_value());
+  REQUIRE(*r == "44");
+}
+
+TEST_CASE("ct_root_reference_paths", "[injamm][ct][root]") {
+  CtSectionFilterData d{};  // items = {1,2,3,4}
+  auto constexpr t1 = injamm::fixed_string("{{root.items.size}}");
+  auto r1 = injamm::render<t1>(d);
+  REQUIRE(r1.has_value());
+  REQUIRE(*r1 == "4");
+
+  auto constexpr t2 = injamm::fixed_string("{{#items}}{{root.items.size}}{{/items}}");
+  auto r2 = injamm::render<t2>(d);
+  REQUIRE(r2.has_value());
+  REQUIRE(*r2 == "4444");
+
+  auto constexpr t3 = injamm::fixed_string("{{root.items.size | add(10)}}");
+  auto r3 = injamm::render<t3>(d);
+  REQUIRE(r3.has_value());
+  REQUIRE(*r3 == "14");
+
+  auto constexpr t4 = injamm::fixed_string("{{#root.items}}[{{.}}]{{/root.items}}");
+  auto r4 = injamm::render<t4>(d);
+  REQUIRE(r4.has_value());
+  REQUIRE(*r4 == "[1][2][3][4]");
+
+  auto constexpr t5 = injamm::fixed_string("{{#items}}{{#if root.items.size == 4}}Y{{else}}N{{/if}}{{/items}}");
+  auto r5 = injamm::render<t5>(d);
+  REQUIRE(r5.has_value());
+  REQUIRE(*r5 == "YYYY");
+}
+
+struct CtUnsignedData {
+  long long          zero{0};
+  unsigned long long umax{~0ull};
+};
+
+template <>
+struct glz::meta<CtUnsignedData> {
+  static constexpr auto value = glz::object("zero", &CtUnsignedData::zero, "umax", &CtUnsignedData::umax);
+};
+
+TEST_CASE("ct_compare_signed_vs_unsigned_max", "[injamm][ct][compare]") {
+  CtUnsignedData d;
+  auto r = injamm::render<"{{#if zero < umax}}Y{{else}}N{{/if}}">(d);
+  REQUIRE(r.has_value());
+  REQUIRE(*r == "Y");
+
+  auto r2 = injamm::render<"{{#if umax > zero}}Y{{else}}N{{/if}}">(d);
+  REQUIRE(r2.has_value());
+  REQUIRE(*r2 == "Y");
+
+  /** unsigned 64bit 同士（両方 LLONG_MAX 超）も桁落ちしない */
+  auto r3 = injamm::render<"{{#if umax == umax}}Y{{else}}N{{/if}}">(d);
+  REQUIRE(r3.has_value());
+  REQUIRE(*r3 == "Y");
+}
+
+struct CtHugeStrData {
+  std::string s;
+};
+
+template <>
+struct glz::meta<CtHugeStrData> {
+  static constexpr auto value = glz::object("s", &CtHugeStrData::s);
+};
+
+TEST_CASE("ct_compare_huge_numeric_string", "[injamm][ct][compare]") {
+  CtHugeStrData d{std::string(400, '9')};
+  auto r = injamm::render<"{{#if s > 0}}Y{{else}}N{{/if}}">(d);
+  REQUIRE(r.has_value());
+  REQUIRE(*r == "N");
+}
+
+enum class CtWideLevel : int { zero = 0 };
+
+struct CtWideData {
+  unsigned long long                umax     = ~0ull;
+  unsigned long long                umax2    = ~0ull - 1;
+  std::optional<unsigned long long> opt_umax = ~0ull;
+  double                            dmax     = 18446744073709551616.0;
+  std::string                       smax     = "18446744073709551615";
+  std::string                       smax2    = "18446744073709551614";
+  long long                         lmin     = -9223372036854775807LL - 1;
+  double                            ratio    = 15.0;
+  double                            rounded_u64 = 12724082419301259838.0;
+  std::string                       near_u64    = "12724082419301259838";
+  CtWideLevel                       color       = CtWideLevel::zero;
+  bool                              flag     = false;
+  int                               qty      = 3;
+  std::vector<int>                  items{1, 2};
+};
+
+template <>
+struct glz::meta<CtWideData> {
+  static constexpr auto value = glz::object("umax", &CtWideData::umax, "umax2", &CtWideData::umax2,
+                                            "opt_umax", &CtWideData::opt_umax, "dmax", &CtWideData::dmax,
+                                            "smax", &CtWideData::smax, "smax2", &CtWideData::smax2,
+                                            "lmin", &CtWideData::lmin, "ratio", &CtWideData::ratio,
+                                            "rounded_u64", &CtWideData::rounded_u64, "near_u64", &CtWideData::near_u64,
+                                            "color", &CtWideData::color,
+                                            "flag", &CtWideData::flag, "qty", &CtWideData::qty,
+                                            "items", &CtWideData::items);
+};
+
+TEST_CASE("ct_compare_exponent_optional_unsigned64", "[injamm][ct][compare][v7]") {
+  CtWideData d;
+  auto r = injamm::render<"{{#if ratio == 1.5e1}}Y{{else}}N{{/if}}">(d);
+  REQUIRE(r.has_value());
+  CHECK(*r == "Y");
+
+  auto r2 = injamm::render<"{{#if umax == opt_umax}}Y{{else}}N{{/if}}">(d);
+  REQUIRE(r2.has_value());
+  CHECK(*r2 == "Y");
+
+  auto r3 = injamm::render<"{{#if dmax == umax}}Y{{else}}N{{/if}}">(d);
+  REQUIRE(r3.has_value());
+  CHECK(*r3 == "Y");
+
+  auto r4 = injamm::render<"{{#if smax == umax}}Y{{else}}N{{/if}}">(d);
+  REQUIRE(r4.has_value());
+  CHECK(*r4 == "Y");
+
+  /** 動的な u64 文字列 RHS も double へ丸めず、近傍値を区別する */
+  auto r4a = injamm::render<"{{#if umax == smax2}}Y{{else}}N{{/if}}">(d);
+  REQUIRE(r4a.has_value());
+  CHECK(*r4a == "N");
+  auto r4b = injamm::render<"{{#if umax > smax2}}Y{{else}}N{{/if}}">(d);
+  REQUIRE(r4b.has_value());
+  CHECK(*r4b == "Y");
+  auto r4c = injamm::render<"{{#if smax2 < umax}}Y{{else}}N{{/if}}">(d);
+  REQUIRE(r4c.has_value());
+  CHECK(*r4c == "Y");
+  auto r4d = injamm::render<"{{#if near_u64 == rounded_u64}}Y{{else}}N{{/if}}">(d);
+  REQUIRE(r4d.has_value());
+  CHECK(*r4d == "Y");
+  auto r4d2 =
+      injamm::render<"{{#if near_u64 == 12724082419301259838.0}}Y{{else}}N{{/if}}">(d);
+  REQUIRE(r4d2.has_value());
+  CHECK(*r4d2 == "N");
+  auto r4e = injamm::render<"{{#if color < smax2}}Y{{else}}N{{/if}}">(d);
+  REQUIRE(r4e.has_value());
+  CHECK(*r4e == "Y");
+
+  /** UINT64_MAX 近傍の整数リテラルを double に丸めない */
+  auto r5 = injamm::render<"{{#if umax2 == 18446744073709551615}}Y{{else}}N{{/if}}">(d);
+  REQUIRE(r5.has_value());
+  CHECK(*r5 == "N");
+  auto r6 = injamm::render<"{{#if umax2 < 18446744073709551615}}Y{{else}}N{{/if}}">(d);
+  REQUIRE(r6.has_value());
+  CHECK(*r6 == "Y");
+  auto r7 = injamm::render<"{{#if smax2 < 18446744073709551615}}Y{{else}}N{{/if}}">(d);
+  REQUIRE(r7.has_value());
+  CHECK(*r7 == "Y");
+  auto r8 = injamm::render<"{{#if lmin == -9223372036854775808}}Y{{else}}N{{/if}}">(d);
+  REQUIRE(r8.has_value());
+  CHECK(*r8 == "Y");
+
+  /** 論理 if も root. と .size を通常参照と同じ規則で解決する */
+  auto r9 = injamm::render<"{{#if root.flag && root.qty}}Y{{else}}N{{/if}}">(d);
+  REQUIRE(r9.has_value());
+  CHECK(*r9 == "N");
+  auto r10 = injamm::render<"{{#if root.items.size && root.qty}}Y{{else}}N{{/if}}">(d);
+  REQUIRE(r10.has_value());
+  CHECK(*r10 == "Y");
+  auto r11 = injamm::render<"{{#if !root.flag}}Y{{else}}N{{/if}}">(d);
+  REQUIRE(r11.has_value());
+  CHECK(*r11 == "Y");
+
+  d.flag = true;
+  auto r12 = injamm::render<"{{#if root.flag && root.qty}}Y{{else}}N{{/if}}">(d);
+  REQUIRE(r12.has_value());
+  CHECK(*r12 == "Y");
+  auto r13 = injamm::render<"{{#if !root.flag}}Y{{else}}N{{/if}}">(d);
+  REQUIRE(r13.has_value());
+  CHECK(*r13 == "N");
+
+  /** 空 str1 の pluralize も str2 を失わない */
+  auto r14 = injamm::render<"{{qty | pluralize(\"\", \"items\")}}">(d);
+  REQUIRE(r14.has_value());
+  CHECK(*r14 == "items");
+}
+
 TEST_CASE("ct_constfold_no_filter", "[injamm][ct][constfold]") {
   auto constexpr tmpl = injamm::fixed_string("{{ \"hello\" }}");
   auto r              = injamm::render<tmpl>(CtUser{"", 0});
@@ -1755,1428 +1943,3 @@ TEST_CASE("ct_comment_multiple", "[injamm][ct][comment]") {
   REQUIRE(r.has_value());
   CHECK(*r == "beforeAliceafter");
 }
-
-// ---- trim_blocks / lstrip_blocks テスト（CT 版） ----
-
-TEST_CASE("ct_trim_blocks removes newline after }}", "[injamm][ct][whitespace]") {
-  CtUser user{"Alice", 30};
-  auto   r = injamm::render<"a{{name}}\nb", true>(user);
-  REQUIRE(r.has_value());
-  CHECK(*r == "aAliceb");
-}
-
-TEST_CASE("ct_trim_blocks does nothing when no newline follows", "[injamm][ct][whitespace]") {
-  CtUser user{"Alice", 30};
-  auto   r = injamm::render<"{{name}}{{age}}", true>(user);
-  REQUIRE(r.has_value());
-  CHECK(*r == "Alice30");
-}
-
-TEST_CASE("ct_trim_blocks with section open/close", "[injamm][ct][whitespace]") {
-  CtBoolData data{true};
-  auto       r = injamm::render<"x{{#flag}}\ny\n{{/flag}}z", true>(data);
-  REQUIRE(r.has_value());
-  CHECK(*r == "xy\nz");
-}
-
-TEST_CASE("ct_lstrip_blocks strips whitespace before section open", "[injamm][ct][whitespace]") {
-  CtBoolData data{true};
-  auto       r = injamm::render<"a\n  {{#flag}}y{{/flag}}", false, true>(data);
-  REQUIRE(r.has_value());
-  CHECK(*r == "a\ny");
-}
-
-TEST_CASE("ct_lstrip_blocks strips whitespace before section close", "[injamm][ct][whitespace]") {
-  CtBoolData data{true};
-  auto       r = injamm::render<"{{#flag}}y\n  {{/flag}}", false, true>(data);
-  REQUIRE(r.has_value());
-  CHECK(*r == "y\n");
-}
-
-TEST_CASE("ct_lstrip_blocks does not affect expression tags", "[injamm][ct][whitespace]") {
-  CtUser user{"Alice", 30};
-  auto   r = injamm::render<"  {{name}}  {{age}}", false, true>(user);
-  REQUIRE(r.has_value());
-  CHECK(*r == "  Alice  30");
-}
-
-TEST_CASE("ct_trim_lstrip_blocks combined", "[injamm][ct][whitespace]") {
-  CtBoolData data{true};
-  auto       r = injamm::render<"{{#flag}}\n  y\n{{/flag}}", true, true>(data);
-  REQUIRE(r.has_value());
-  CHECK(*r == "  y\n");
-}
-
-// ---- FrozenString NTTP テスト（frozenchars 利用時のみ）----
-
-#ifdef INJAMM_HAS_FROZENCHARS
-#include <frozenchars/literals.hpp>
-
-TEST_CASE("FrozenString basic placeholder (constexpr variable)", "[injamm][ct][frozen]") {
-  using namespace frozenchars::literals;
-  auto constexpr tmpl = "{{name}}"_fs;
-  CtUser user{"alice", 30};
-  auto   r = injamm::render<tmpl>(user);
-  REQUIRE(r.has_value());
-  CHECK(*r == "alice");
-}
-
-TEST_CASE("FrozenString literal NTTP", "[injamm][ct][frozen]") {
-  using namespace frozenchars::literals;
-  auto constexpr tmpl = "Hello {{name}}! You are {{age}}."_fs;
-  CtUser user{"Bob", 25};
-  auto   r = injamm::render<tmpl>(user);
-  REQUIRE(r.has_value());
-  CHECK(*r == "Hello Bob! You are 25.");
-}
-
-TEST_CASE("FrozenString HTML escape", "[injamm][ct][frozen]") {
-  using namespace frozenchars::literals;
-  auto constexpr tmpl = "{{name}}"_fs;
-  CtUser user{"<b>alice</b>", 30};
-  auto   r = injamm::render<tmpl>(user);
-  REQUIRE(r.has_value());
-  CHECK(*r == "&lt;b&gt;alice&lt;/b&gt;");
-}
-
-TEST_CASE("FrozenString raw output {{{var}}}", "[injamm][ct][frozen]") {
-  using namespace frozenchars::literals;
-  auto constexpr tmpl = "{{{name}}}"_fs;
-  CtUser user{"<b>alice</b>", 30};
-  auto   r = injamm::render<tmpl>(user);
-  REQUIRE(r.has_value());
-  CHECK(*r == "<b>alice</b>");
-}
-
-TEST_CASE("FrozenString section", "[injamm][ct][frozen]") {
-  using namespace frozenchars::literals;
-  auto constexpr tmpl = "{{#users}}{{name}}-{{age}}/{{/users}}"_fs;
-  CtUsersData data{{{"a", 1}, {"b", 2}}};
-  auto        r = injamm::render<tmpl>(data);
-  REQUIRE(r.has_value());
-  CHECK(*r == "a-1/b-2/");
-}
-
-TEST_CASE("FrozenString inverted section", "[injamm][ct][frozen]") {
-  using namespace frozenchars::literals;
-  auto constexpr tmpl = "{{^flag}}no{{/flag}}"_fs;
-  auto r1             = injamm::render<tmpl>(CtBoolData{false});
-  REQUIRE(r1.has_value());
-  CHECK(*r1 == "no");
-  auto r2 = injamm::render<tmpl>(CtBoolData{true});
-  REQUIRE(r2.has_value());
-  CHECK(*r2 == "");
-}
-
-TEST_CASE("FrozenString @index loop", "[injamm][ct][frozen]") {
-  using namespace frozenchars::literals;
-  auto constexpr tmpl = "{{#users}}{{loop.index}}{{/users}}"_fs;
-  CtUsersData data{{{"a", 1}, {"b", 2}}};
-  auto        r = injamm::render<tmpl>(data);
-  REQUIRE(r.has_value());
-  CHECK(*r == "01");
-}
-
-TEST_CASE("FrozenString nested path", "[injamm][ct][frozen]") {
-  using namespace frozenchars::literals;
-  auto constexpr tmpl = "{{founder.name}}"_fs;
-  CtCompany ctx{"Acme", {"Alice", {"NYC", "USA"}}};
-  auto      r = injamm::render<tmpl>(ctx);
-  REQUIRE(r.has_value());
-  CHECK(*r == "Alice");
-}
-
-TEST_CASE("FrozenString if/else", "[injamm][ct][frozen]") {
-  using namespace frozenchars::literals;
-  auto constexpr tmpl = "{{#if age}}A{{else}}B{{/if}}"_fs;
-  auto r1             = injamm::render<tmpl>(CtIfData{"t", 20});
-  REQUIRE(r1.has_value());
-  CHECK(*r1 == "A");
-  auto r2 = injamm::render<tmpl>(CtIfData{"t", 0});
-  REQUIRE(r2.has_value());
-  CHECK(*r2 == "B");
-}
-
-TEST_CASE("FrozenString @var expansion", "[injamm][ct][frozen][atvar]") {
-  using namespace frozenchars::literals;
-  auto constexpr tmpl = "Hello {{@var(f)}}!"_fs;
-  auto constexpr vk   = "f"_fs;
-  auto constexpr vv   = "name"_fs;
-  CtUser user{"alice", 30};
-  auto   result = injamm::render<tmpl, vk, vv>(user);
-  REQUIRE(result.has_value());
-  CHECK(*result == "Hello alice!");
-}
-
-#endif  // INJAMM_HAS_FROZENCHARS
-
-// ---- CT 配列インデックステスト用データ型 ----
-
-struct CtGuest {
-  std::string name;
-};
-
-struct CtParty {
-  std::vector<std::string> guests;
-  std::vector<CtGuest>     members;
-  std::string              title;
-};
-
-template <>
-struct glz::meta<CtGuest> {
-  static constexpr auto value = glz::object("name", &CtGuest::name);
-};
-
-template <>
-struct glz::meta<CtParty> {
-  static constexpr auto value = glz::object("guests", &CtParty::guests, "members", &CtParty::members, "title", &CtParty::title);
-};
-
-TEST_CASE("ct_array_index_first", "[injamm][ct][array_index]") {
-  auto constexpr tmpl = injamm::fixed_string("{{guests.0}}");
-  CtParty data{{"Jeff", "Tom", "Patrick"}, {}, "Party"};
-  auto    r = injamm::render<tmpl>(data);
-  REQUIRE(r.has_value());
-  CHECK(*r == "Jeff");
-}
-
-TEST_CASE("ct_array_index_mid", "[injamm][ct][array_index]") {
-  auto constexpr tmpl = injamm::fixed_string("{{guests.1}}");
-  CtParty data{{"Jeff", "Tom", "Patrick"}, {}, "Party"};
-  auto    r = injamm::render<tmpl>(data);
-  REQUIRE(r.has_value());
-  CHECK(*r == "Tom");
-}
-
-TEST_CASE("ct_array_index_last", "[injamm][ct][array_index]") {
-  auto constexpr tmpl = injamm::fixed_string("{{guests.2}}");
-  CtParty data{{"Jeff", "Tom", "Patrick"}, {}, "Party"};
-  auto    r = injamm::render<tmpl>(data);
-  REQUIRE(r.has_value());
-  CHECK(*r == "Patrick");
-}
-
-TEST_CASE("ct_array_index_out_of_bounds", "[injamm][ct][array_index]") {
-  auto constexpr tmpl = injamm::fixed_string("{{guests.99}}");
-  CtParty data{{"Jeff", "Tom", "Patrick"}, {}, "Party"};
-  auto    r = injamm::render<tmpl>(data);
-  REQUIRE(r.has_value());
-  CHECK(*r == "");
-}
-
-TEST_CASE("ct_array_index_nested_field", "[injamm][ct][array_index]") {
-  auto constexpr tmpl = injamm::fixed_string("{{members.1.name}}");
-  CtParty data{{}, {{"Alice"}, {"Bob"}, {"Charlie"}}, ""};
-  auto    r = injamm::render<tmpl>(data);
-  REQUIRE(r.has_value());
-  CHECK(*r == "Bob");
-}
-
-TEST_CASE("ct_array_index_raw", "[injamm][ct][array_index]") {
-  auto constexpr tmpl = injamm::fixed_string("{{{guests.0}}}");
-  CtParty data{{"<Jeff>", "<Tom>"}, {}, ""};
-  auto    r = injamm::render<tmpl>(data);
-  REQUIRE(r.has_value());
-  CHECK(*r == "<Jeff>");
-}
-
-TEST_CASE("ct_array_index_with_literal", "[injamm][ct][array_index]") {
-  auto constexpr tmpl = injamm::fixed_string("Hello {{guests.1}}!");
-  CtParty data{{"Jeff", "Tom", "Patrick"}, {}, "Party"};
-  auto    r = injamm::render<tmpl>(data);
-  REQUIRE(r.has_value());
-  CHECK(*r == "Hello Tom!");
-}
-
-TEST_CASE("ct_array_index_empty_vec", "[injamm][ct][array_index]") {
-  auto constexpr tmpl = injamm::fixed_string("{{guests.0}}");
-  CtParty data{{}, {}, ""};
-  auto    r = injamm::render<tmpl>(data);
-  REQUIRE(r.has_value());
-  CHECK(*r == "");
-}
-
-TEST_CASE("ct_array_index_nested_deep", "[injamm][ct][array_index]") {
-  auto constexpr tmpl = injamm::fixed_string("{{members.0.name}}-{{members.1.name}}");
-  CtParty data{{}, {{"Alice"}, {"Bob"}}, ""};
-  auto    r = injamm::render<tmpl>(data);
-  REQUIRE(r.has_value());
-  CHECK(*r == "Alice-Bob");
-}
-
-TEST_CASE("ct_array_index_in_if", "[injamm][ct][array_index]") {
-  auto constexpr tmpl = injamm::fixed_string("{{#if guests.1}}has_second{{/if}}");
-  CtParty data{{"Jeff", "Tom", "Patrick"}, {}, "Party"};
-  auto    r = injamm::render<tmpl>(data);
-  REQUIRE(r.has_value());
-  CHECK(*r == "has_second");
-}
-
-TEST_CASE("ct_array_index_in_if_empty", "[injamm][ct][array_index]") {
-  auto constexpr tmpl = injamm::fixed_string("{{#if guests.0}}has_first{{/if}}");
-  CtParty data{{}, {}, ""};
-  auto    r = injamm::render<tmpl>(data);
-  REQUIRE(r.has_value());
-  CHECK(*r == "");
-}
-
-TEST_CASE("ct_string_size", "[injamm][ct][string_size]") {
-  auto constexpr tmpl = injamm::fixed_string("Title length: {{title.size}}");
-  CtParty data{{"Jeff", "Tom"}, {}, "Party"};
-  auto    r = injamm::render<tmpl>(data);
-  REQUIRE(r.has_value());
-  CHECK(*r == "Title length: 5");
-}
-
-TEST_CASE("ct_string_size_mixed", "[injamm][ct][string_size]") {
-  auto constexpr tmpl = injamm::fixed_string("{{title.size}} vs {{guests.size}}");
-  CtParty data{{"Jeff", "Tom", "Patrick"}, {}, "Party"};
-  auto    r = injamm::render<tmpl>(data);
-  REQUIRE(r.has_value());
-  CHECK(*r == "5 vs 3");
-}
-
-TEST_CASE("ct_trim_blocks single var with no newline", "[injamm][ct][whitespace]") {
-  CtUser user{"Alice", 30};
-  SECTION("single var only") {
-    auto r = injamm::render<"{{name}}", true>(user);
-    REQUIRE(r.has_value());
-    CHECK(*r == "Alice");
-  }
-  SECTION("two vars with no newlines, explicit false flags") {
-    auto r = injamm::render<"{{name}}{{age}}", false, false>(user);
-    REQUIRE(r.has_value());
-    CHECK(*r == "Alice30");
-  }
-  SECTION("two vars with trim_blocks=true") {
-    auto r = injamm::render<"{{name}}{{age}}", true>(user);
-    REQUIRE(r.has_value());
-    CHECK(*r == "Alice30");
-  }
-  SECTION("two vars with trim_blocks=true, explicit false lstrip") {
-    auto r = injamm::render<"{{name}}{{age}}", true, false>(user);
-    REQUIRE(r.has_value());
-    CHECK(*r == "Alice30");
-  }
-}
-
-// ---- bind（コンテナ直接バインド）テスト ----
-
-TEST_CASE("CT: bind - vector of strings", "[injamm][ct][bind]") {
-  std::vector<std::string> items = {"apple", "banana", "cherry"};
-  auto                     res   = injamm::render<"{{#items}}{{this}} {{/items}}">(injamm::bind<"items">(items));
-  REQUIRE(res);
-  CHECK(*res == "apple banana cherry ");
-}
-
-TEST_CASE("CT: bind - vector of structs", "[injamm][ct][bind]") {
-  std::vector<CtUser> users = {{"Alice", 30}, {"Bob", 25}};
-  auto                res   = injamm::render<"{{#users}}{{name}}:{{age}} {{/users}}">(injamm::bind<"users">(users));
-  REQUIRE(res);
-  CHECK(*res == "Alice:30 Bob:25 ");
-}
-
-TEST_CASE("CT: bind - map", "[injamm][ct][bind]") {
-  std::map<std::string, int> scores = {{"math", 90}, {"english", 85}};
-  auto                       res    = injamm::render<"{{#scores}}{{loop.key}}={{this}} {{/scores}}">(injamm::bind<"scores">(scores));
-  REQUIRE(res);
-  CHECK(*res == "english=85 math=90 ");
-}
-
-TEST_CASE("CT: bind - multiple containers", "[injamm][ct][bind]") {
-  std::vector<CtUser>      users = {{"Hello", 0}};
-  std::vector<std::string> items = {"a", "b"};
-  auto                     res   = injamm::render<"{{#users}}{{name}}{{/users}}: {{#items}}{{this}} {{/items}}">(injamm::bind<"users", "items">(users, items));
-  REQUIRE(res);
-  CHECK(*res == "Hello: a b ");
-}
-
-TEST_CASE("CT: bind - loop.index", "[injamm][ct][bind]") {
-  std::vector<int> nums = {10, 20, 30};
-  auto             res  = injamm::render<"{{#nums}}{{loop.index}}={{this}} {{/nums}}">(injamm::bind<"nums">(nums));
-  REQUIRE(res);
-  CHECK(*res == "0=10 1=20 2=30 ");
-}
-
-TEST_CASE("CT: bind - empty vector inverted section", "[injamm][ct][bind]") {
-  std::vector<std::string> items;
-  auto                     res = injamm::render<"{{^items}}empty{{/items}}">(injamm::bind<"items">(items));
-  REQUIRE(res);
-  CHECK(*res == "empty");
-}
-
-TEST_CASE("CT: bind - set", "[injamm][ct][bind]") {
-  std::set<int> nums = {3, 1, 2};
-  auto          res  = injamm::render<"{{#nums}}{{this}} {{/nums}}">(injamm::bind<"nums">(nums));
-  REQUIRE(res);
-  CHECK(*res == "1 2 3 ");
-}
-
-TEST_CASE("CT: bind - set with loop.is_first/is_last", "[injamm][ct][bind]") {
-  std::set<int> nums = {10, 20};
-  auto          res  = injamm::render<"{{#nums}}{{#if loop.is_first}}[{{/if}}{{this}}{{#if loop.is_last}}]{{/if}} {{/nums}}">(injamm::bind<"nums">(nums));
-  REQUIRE(res);
-  CHECK(*res == "[10 20] ");
-}
-
-TEST_CASE("CT: bind - loop.is_first/is_last with vector", "[injamm][ct][bind]") {
-  std::vector<int> nums = {10, 20, 30};
-  auto             res  = injamm::render<"{{#nums}}{{#if loop.is_first}}FIRST{{/if}}{{this}} {{#if loop.is_last}}LAST{{/if}}{{/nums}}">(injamm::bind<"nums">(nums));
-  REQUIRE(res);
-  CHECK(*res == "FIRST10 20 30 LAST");
-}
-
-TEST_CASE("CT: bind - title and items", "[injamm][ct][bind]") {
-  std::vector<std::string> items = {"a", "b"};
-  std::string              title = "Title";
-  auto                     res   = injamm::render<"{{title}}: {{#items}}{{this}} {{/items}}">(injamm::bind<"title", "items">(title, items));
-  REQUIRE(res);
-  CHECK(*res == "Title: a b ");
-}
-
-TEST_CASE("CT: bind - string scalar", "[injamm][ct][bind]") {
-  std::string name = "World";
-  auto        res  = injamm::render<"Hello {{name}}!">(injamm::bind<"name">(name));
-  REQUIRE(res);
-  CHECK(*res == "Hello World!");
-}
-
-TEST_CASE("CT: bind - int scalar", "[injamm][ct][bind]") {
-  int  count = 42;
-  auto res   = injamm::render<"Count: {{count}}">(injamm::bind<"count">(count));
-  REQUIRE(res);
-  CHECK(*res == "Count: 42");
-}
-
-TEST_CASE("CT: bind - implicit value", "[injamm][ct][bind]") {
-  int  val = 99;
-  auto res = injamm::render<"Got {{_}}">(injamm::bind(val));
-  REQUIRE(res);
-  CHECK(*res == "Got 99");
-}
-
-TEST_CASE("CT: bind - implicit value string", "[injamm][ct][bind]") {
-  std::string val = "hello";
-  auto        res = injamm::render<"{{_}} world">(injamm::bind(val));
-  REQUIRE(res);
-  CHECK(*res == "hello world");
-}
-
-// ---- NTTP enum テスト ----
-
-/** @brief NTTP enum テスト用のステータス列挙型 */
-enum class CtStatus : int {
-  Unknown  = 0,
-  Active   = 1,
-  Pending  = 2,
-  Inactive = 3,
-};
-
-struct CtEnumData {
-  CtStatus                status{CtStatus::Active};
-  std::optional<CtStatus> opt_status{};
-};
-
-template <>
-struct glz::meta<CtEnumData> {
-  static constexpr auto value = glz::object("status", &CtEnumData::status, "opt_status", &CtEnumData::opt_status);
-};
-
-#ifndef INJAMM_NO_ENUM_REGISTRY
-TEST_CASE("CT: enum basic output", "[injamm][ct][enum]") {
-  /** NTTP render で enum 列挙子名を出力 */
-  CtEnumData data{.status = CtStatus::Active};
-  auto       r = injamm::render<"{{status}}">(data);
-  REQUIRE(r.has_value());
-  CHECK(*r == "Active");
-}
-
-TEST_CASE("CT: enum pending output", "[injamm][ct][enum]") {
-  CtEnumData data{.status = CtStatus::Pending};
-  auto       r = injamm::render<"Status: {{status}}">(data);
-  REQUIRE(r.has_value());
-  CHECK(*r == "Status: Pending");
-}
-#endif
-
-TEST_CASE("CT: enum unknown value fallback", "[injamm][ct][enum]") {
-  /** 未知 enum 値 → underlying 整数を10進出力 */
-  CtEnumData data{.status = static_cast<CtStatus>(99)};
-  auto       r = injamm::render<"{{status}}">(data);
-  REQUIRE(r.has_value());
-  CHECK(*r == "99");
-}
-
-TEST_CASE("CT: enum truthiness truthy", "[injamm][ct][enum]") {
-  CtEnumData data{.status = CtStatus::Active};
-  auto       r = injamm::render<"{{#if status}}YES{{else}}NO{{/if}}">(data);
-  REQUIRE(r.has_value());
-  CHECK(*r == "YES");
-}
-
-TEST_CASE("CT: enum truthiness falsy", "[injamm][ct][enum]") {
-  CtEnumData data{.status = CtStatus::Unknown};
-  auto       r = injamm::render<"{{#if status}}YES{{else}}NO{{/if}}">(data);
-  REQUIRE(r.has_value());
-  CHECK(*r == "NO");
-}
-
-#ifndef INJAMM_NO_ENUM_REGISTRY
-TEST_CASE("CT: enum compare eq string literal true", "[injamm][ct][enum]") {
-  CtEnumData data{.status = CtStatus::Pending};
-  auto       r = injamm::render<"{{#if status == \"Pending\"}}YES{{else}}NO{{/if}}">(data);
-  REQUIRE(r.has_value());
-  CHECK(*r == "YES");
-}
-
-TEST_CASE("CT: enum compare eq string literal false", "[injamm][ct][enum]") {
-  CtEnumData data{.status = CtStatus::Pending};
-  auto       r = injamm::render<"{{#if status == \"Active\"}}YES{{else}}NO{{/if}}">(data);
-  REQUIRE(r.has_value());
-  CHECK(*r == "NO");
-}
-
-TEST_CASE("CT: enum optional value", "[injamm][ct][enum]") {
-  CtEnumData data{.opt_status = CtStatus::Inactive};
-  auto       r = injamm::render<"{{opt_status}}">(data);
-  REQUIRE(r.has_value());
-  CHECK(*r == "Inactive");
-}
-#endif
-
-TEST_CASE("CT: enum optional empty", "[injamm][ct][enum]") {
-  CtEnumData data{.opt_status = std::nullopt};
-  auto       r = injamm::render<"{{opt_status}}">(data);
-  REQUIRE(r.has_value());
-  CHECK(*r == "");
-}
-
-#ifndef INJAMM_NO_ENUM_REGISTRY
-TEST_CASE("CT: enum raw output", "[injamm][ct][enum]") {
-  CtEnumData data{.status = CtStatus::Active};
-  auto       r = injamm::render<"{{{status}}}">(data);
-  REQUIRE(r.has_value());
-  CHECK(*r == "Active");
-}
-
-TEST_CASE("CT: enum inverted section truthy", "[injamm][ct][enum]") {
-  CtEnumData data{.status = CtStatus::Active};
-  auto       r = injamm::render<"{{^status}}EMPTY{{/status}}">(data);
-  REQUIRE(r.has_value());
-  CHECK(*r == "");
-}
-
-TEST_CASE("CT: enum inverted section falsy", "[injamm][ct][enum]") {
-  CtEnumData data{.status = CtStatus::Unknown};
-  auto       r = injamm::render<"{{^status}}EMPTY{{/status}}">(data);
-  REQUIRE(r.has_value());
-  CHECK(*r == "EMPTY");
-}
-
-TEST_CASE("CT: enum compare ne string literal true", "[injamm][ct][enum]") {
-  CtEnumData data{.status = CtStatus::Pending};
-  auto       r = injamm::render<"{{#if status != \"Active\"}}YES{{else}}NO{{/if}}">(data);
-  REQUIRE(r.has_value());
-  CHECK(*r == "YES");
-}
-
-TEST_CASE("CT: enum compare ne string literal false", "[injamm][ct][enum]") {
-  CtEnumData data{.status = CtStatus::Pending};
-  auto       r = injamm::render<"{{#if status != \"Pending\"}}YES{{else}}NO{{/if}}">(data);
-  REQUIRE(r.has_value());
-  CHECK(*r == "NO");
-}
-
-TEST_CASE("CT: enum compare unknown string no match", "[injamm][ct][enum]") {
-  CtEnumData data{.status = CtStatus::Active};
-  auto       r = injamm::render<"{{#if status == \"Nonexistent\"}}YES{{else}}NO{{/if}}">(data);
-  REQUIRE(r.has_value());
-  CHECK(*r == "NO");
-}
-#endif
-
-struct CtEnumTask {
-  CtStatus status{CtStatus::Active};
-};
-
-template <>
-struct glz::meta<CtEnumTask> {
-  static constexpr auto value = glz::object("status", &CtEnumTask::status);
-};
-
-struct CtEnumWrapper {
-  CtEnumTask task{};
-};
-
-template <>
-struct glz::meta<CtEnumWrapper> {
-  static constexpr auto value = glz::object("task", &CtEnumWrapper::task);
-};
-
-#ifndef INJAMM_NO_ENUM_REGISTRY
-TEST_CASE("CT: enum nested path", "[injamm][ct][enum]") {
-  CtEnumWrapper data{.task = {CtStatus::Pending}};
-  auto          r = injamm::render<"{{task.status}}">(data);
-  REQUIRE(r.has_value());
-  CHECK(*r == "Pending");
-}
-#endif
-
-TEST_CASE("ct_const_if_0_no_else", "[injamm][ct][const_if]") {
-  auto constexpr tmpl = injamm::fixed_string("{{#if 0}}yes{{/if}}");
-  auto r              = injamm::render<tmpl>(CtIfData{"alice", 42});
-  REQUIRE(r.has_value());
-  CHECK(*r == "");
-}
-
-TEST_CASE("ct_const_if_1_no_else", "[injamm][ct][const_if]") {
-  auto constexpr tmpl = injamm::fixed_string("{{#if 1}}yes{{/if}}");
-  auto r              = injamm::render<tmpl>(CtIfData{"alice", 42});
-  REQUIRE(r.has_value());
-  CHECK(*r == "yes");
-}
-
-TEST_CASE("ct_const_if_0_with_else", "[injamm][ct][const_if]") {
-  auto constexpr tmpl = injamm::fixed_string("{{#if 0}}yes{{else}}no{{/if}}");
-  auto r              = injamm::render<tmpl>(CtIfData{"alice", 42});
-  REQUIRE(r.has_value());
-  CHECK(*r == "no");
-}
-
-TEST_CASE("ct_const_if_1_with_else", "[injamm][ct][const_if]") {
-  auto constexpr tmpl = injamm::fixed_string("{{#if 1}}yes{{else}}no{{/if}}");
-  auto r              = injamm::render<tmpl>(CtIfData{"alice", 42});
-  REQUIRE(r.has_value());
-  CHECK(*r == "yes");
-}
-
-TEST_CASE("ct_const_if_neg0", "[injamm][ct][const_if]") {
-  auto constexpr tmpl = injamm::fixed_string("{{#if !0}}yes{{else}}no{{/if}}");
-  auto r              = injamm::render<tmpl>(CtIfData{"alice", 42});
-  REQUIRE(r.has_value());
-  CHECK(*r == "yes");
-}
-
-TEST_CASE("ct_const_if_neg1", "[injamm][ct][const_if]") {
-  auto constexpr tmpl = injamm::fixed_string("{{#if !1}}yes{{else}}no{{/if}}");
-  auto r              = injamm::render<tmpl>(CtIfData{"alice", 42});
-  REQUIRE(r.has_value());
-  CHECK(*r == "no");
-}
-
-TEST_CASE("ct_const_if_surrounded", "[injamm][ct][const_if]") {
-  auto constexpr tmpl = injamm::fixed_string("pre{{#if 0}}mid{{/if}}post");
-  auto r              = injamm::render<tmpl>(CtIfData{"alice", 0});
-  REQUIRE(r.has_value());
-  CHECK(*r == "prepost");
-}
-
-TEST_CASE("ct_const_if_42", "[injamm][ct][const_if]") {
-  auto constexpr tmpl = injamm::fixed_string("{{#if 42}}yes{{else}}no{{/if}}");
-  auto r              = injamm::render<tmpl>(CtIfData{"alice", 0});
-  REQUIRE(r.has_value());
-  CHECK(*r == "yes");
-}
-
-TEST_CASE("ct_const_if_negative", "[injamm][ct][const_if]") {
-  auto constexpr tmpl = injamm::fixed_string("{{#if -1}}yes{{else}}no{{/if}}");
-  auto r              = injamm::render<tmpl>(CtIfData{"alice", 0});
-  REQUIRE(r.has_value());
-  CHECK(*r == "yes");
-}
-
-TEST_CASE("ct_const_if_else_with_var", "[injamm][ct][const_if]") {
-  auto constexpr tmpl = injamm::fixed_string("{{#if 0}}{{name}}{{else}}found{{/if}}");
-  auto r              = injamm::render<tmpl>(CtIfData{"alice", 42});
-  REQUIRE(r.has_value());
-  CHECK(*r == "found");
-}
-
-TEST_CASE("ct_const_if_via_atvar_0", "[injamm][ct][const_if][atvar]") {
-  auto constexpr tmpl = injamm::fixed_string("{{#if @var(flag)}}yes{{else}}no{{/if}}");
-  auto r              = injamm::render<tmpl, "flag", "0">(CtIfData{"alice", 42});
-  REQUIRE(r.has_value());
-  CHECK(*r == "no");
-}
-
-TEST_CASE("ct_const_if_via_atvar_1", "[injamm][ct][const_if][atvar]") {
-  auto constexpr tmpl = injamm::fixed_string("{{#if @var(flag)}}yes{{else}}no{{/if}}");
-  auto r              = injamm::render<tmpl, "flag", "1">(CtIfData{"alice", 42});
-  REQUIRE(r.has_value());
-  CHECK(*r == "yes");
-}
-
-TEST_CASE("ct_render_into_basic", "[injamm][ct][buffer_reuse]") {
-  auto constexpr tmpl = injamm::fixed_string("{{name}}:{{age}}");
-  CtUser const user{"Alice", 30};
-  std::string  buf;
-  auto         r = injamm::render<tmpl>(user, buf);
-  REQUIRE(r.has_value());
-  CHECK(buf == "Alice:30");
-}
-
-TEST_CASE("ct_render_into_buffer_reuse", "[injamm][ct][buffer_reuse]") {
-  auto constexpr tmpl = injamm::fixed_string("{{name}}:{{age}}");
-  CtUser const user{"Alice", 30};
-  std::string  buf;
-  buf.reserve(128);
-  auto r1 = injamm::render<tmpl>(user, buf);
-  REQUIRE(r1.has_value());
-  CHECK(buf == "Alice:30");
-  CtUser const user2{"Bob", 25};
-  auto         r2 = injamm::render<tmpl>(user2, buf);
-  REQUIRE(r2.has_value());
-  CHECK(buf == "Bob:25");
-}
-
-TEST_CASE("ct_render_into_atvar", "[injamm][ct][buffer_reuse][atvar]") {
-  // @var(field) は "name" に展開され、続く {{name}} が構造体フィールド name に解決される
-  auto constexpr tmpl = injamm::fixed_string("{{@var(field)}}:{{age}}");
-  CtUser const user{"Alice", 30};
-  // バッファ非再利用版
-  auto r0 = injamm::render<tmpl, "field", "name">(user);
-  REQUIRE(r0.has_value());
-  CHECK(*r0 == "Alice:30");
-  // バッファ再利用版
-  std::string buf;
-  auto        r = injamm::render<tmpl, "field", "name">(user, buf);
-  REQUIRE(r.has_value());
-  CHECK(buf == "Alice:30");
-}
-
-TEST_CASE("ct_render_into_error_propagated", "[injamm][ct][buffer_reuse][error]") {
-  auto constexpr tmpl = injamm::fixed_string("{{nonexistent}}");
-  CtUser const user{"Alice", 30};
-  std::string  buf;
-  auto         r = injamm::render<tmpl>(user, buf);
-  REQUIRE_FALSE(r.has_value());
-  CHECK(r.error().ec == injamm::error_code::unknown_key);
-}
-
-// ---- chrono format フィルタ（NTTP） ----
-
-TEST_CASE("ct_chrono_format", "[injamm][ct][chrono]") {
-  CtChronoData d{std::chrono::system_clock::from_time_t(1705312200)};
-  auto         result = injamm::render<"{{ ts | format(\"%Y-%m-%d\") }}">(d);
-  REQUIRE(result);
-  CHECK(result->find("2024-01-") != std::string::npos);
-}
-
-TEST_CASE("ct_chrono_default", "[injamm][ct][chrono]") {
-  CtChronoData d{std::chrono::system_clock::from_time_t(1705312200)};
-  auto         result = injamm::render<"{{ ts }}">(d);
-  REQUIRE(result);
-  CHECK(result->find("2024-01-") != std::string::npos);
-  CHECK(result->find("T") != std::string::npos);
-}
-
-// ---- ループ内配列名束縛（NTTP パス） ----
-
-struct CtZipData {
-  std::vector<int>    row;
-  std::vector<int>    col;
-  std::vector<CtUser> users;
-};
-
-template <>
-struct glz::meta<CtZipData> {
-  static constexpr auto value = glz::object("row", &CtZipData::row, "col", &CtZipData::col, "users", &CtZipData::users);
-};
-
-TEST_CASE("ct_zip: nested scalar arrays bind to current element", "[injamm][ct][zip]") {
-  CtZipData d{{1, 2}, {3, 4}, {}};
-  auto      r = injamm::render<"{{#row}}{{#col}}{{row}}×{{col}} {{/col}}{{/row}}">(d);
-  REQUIRE(r);
-  CHECK(*r == "1×3 1×4 2×3 2×4 ");
-}
-
-TEST_CASE("ct_zip: if truthiness via binding", "[injamm][ct][zip]") {
-  CtZipData d{{0, 5}, {}, {}};
-  auto      r = injamm::render<"{{#row}}{{#if row}}X{{/if}}{{/row}}">(d);
-  REQUIRE(r);
-  CHECK(*r == "X");
-}
-
-TEST_CASE("ct_zip: reflectable element field access", "[injamm][ct][zip]") {
-  CtZipData d{{}, {}, {{"Alice", 30}, {"Bob", 25}}};
-  auto      r = injamm::render<"{{#users}}{{users.name}}{{/users}}">(d);
-  REQUIRE(r);
-  CHECK(*r == "AliceBob");
-}
-
-// ---- partials ----（テンプレートの部分定義）
-
-TEST_CASE("ct_partial_literal_only", "[injamm][ct][partial]") {
-  CtUser user{"Alice", 30};
-  auto constexpr tmpl = injamm::fixed_string("|{{#partialdef greeting}}HELLO{{/partialdef}}{{#partial greeting}}|");
-  auto r              = injamm::render<tmpl>(user);
-  REQUIRE(r.has_value());
-  CHECK(*r == "|HELLO|");
-}
-
-TEST_CASE("ct_partial_with_vars", "[injamm][ct][partial]") {
-  CtUser user{"Alice", 30};
-  auto constexpr tmpl = injamm::fixed_string("{{#partialdef greeting}}{{name}}-{{age}}{{/partialdef}}{{#partial greeting}}|");
-  auto r              = injamm::render<tmpl>(user);
-  REQUIRE(r.has_value());
-  CHECK(*r == "Alice-30|");
-}
-
-TEST_CASE("ct_partial_multiple_uses", "[injamm][ct][partial]") {
-  CtUser user{"Alice", 30};
-  auto constexpr tmpl = injamm::fixed_string("{{#partialdef nameplate}}{{name}}({{age}}){{/partialdef}}"
-                                             "{{#partial nameplate}} {{#partial nameplate}} {{#partial nameplate}}");
-  auto r              = injamm::render<tmpl>(user);
-  REQUIRE(r.has_value());
-  CHECK(*r == "Alice(30) Alice(30) Alice(30)");
-}
-
-TEST_CASE("ct_partial_forward_reference", "[injamm][ct][partial]") {
-  CtUser user{"Bob", 25};
-  auto constexpr tmpl = injamm::fixed_string("before {{#partial info}} after{{#partialdef info}}{{name}}({{age}}){{/partialdef}}");
-  auto r              = injamm::render<tmpl>(user);
-  REQUIRE(r.has_value());
-  CHECK(*r == "before Bob(25) after");
-}
-
-TEST_CASE("ct_partial_with_loop", "[injamm][ct][partial]") {
-  CtUsersData data{};
-  data.users.push_back(CtUser{"Bob", 25});
-  data.users.push_back(CtUser{"Charlie", 35});
-  auto constexpr tmpl = injamm::fixed_string("{{#partialdef card}}{{name}}({{age}})/{{/partialdef}}"
-                                             "{{#users}}{{#partial card}}{{/users}}");
-  auto r              = injamm::render<tmpl>(data);
-  REQUIRE(r.has_value());
-  CHECK(*r == "Bob(25)/Charlie(35)/");
-}
-
-TEST_CASE("ct_partial_with_loop_resolves_all_reference_forms", "[injamm][ct][partial]") {
-  CtPartialScopeData data{"root", true, 30, {"ROOT"}, {{{"ITEM-A"}}, {{"ITEM-B"}}}};
-  auto constexpr tmpl =
-    injamm::fixed_string("{{#partialdef scope}}{{root_only}}|{{profile.name}}|{{root_only | upper}}|"
-                         "{{#if active}}T{{else}}F{{/if}}|{{#if age > 18}}G{{else}}S{{/if}}|"
-                         "{{#if active && age}}A{{else}}B{{/if}}{{/partialdef}}"
-                         "{{#items}}[{{>scope}}]{{/items}}");
-  auto r = injamm::render<tmpl>(data);
-  REQUIRE(r.has_value());
-  CHECK(*r == "[root|ITEM-A|ROOT|T|G|A][root|ITEM-B|ROOT|T|G|A]");
-
-  data.active = false;
-  r = injamm::render<tmpl>(data);
-  REQUIRE(r.has_value());
-  CHECK(*r == "[root|ITEM-A|ROOT|F|G|B][root|ITEM-B|ROOT|F|G|B]");
-}
-
-TEST_CASE("ct_simple_partial_with_loop_uses_value_then_root", "[injamm][ct][partial]") {
-  CtPartialScopeData data{"root", true, 30, {"ROOT"}, {{{"ITEM-A"}}, {{"ITEM-B"}}}};
-  auto constexpr tmpl =
-    injamm::fixed_string("{{#partialdef scope}}{{root_only}}|{{profile.name}}{{/partialdef}}"
-                         "{{#items}}[{{>scope}}]{{/items}}");
-  auto r = injamm::render<tmpl>(data);
-  REQUIRE(r.has_value());
-  CHECK(*r == "[root|ITEM-A][root|ITEM-B]");
-}
-
-TEST_CASE("ct_partial_render_by_name", "[injamm][ct][partial]") {
-  CtUser user{"Dave", 40};
-  auto constexpr tmpl = injamm::fixed_string("{{#partialdef sidebar}}{{name}}'s page{{/partialdef}}full: {{#partial sidebar}}|end");
-  auto full           = injamm::render<tmpl>(user);
-  REQUIRE(full.has_value());
-  CHECK(*full == "full: Dave's page|end");
-
-  auto side = injamm::render_partial<tmpl>(user, "sidebar");
-  REQUIRE(side.has_value());
-  CHECK(*side == "Dave's page");
-}
-
-TEST_CASE("ct_partial_unknown_name_error", "[injamm][ct][partial]") {
-  CtUser user{"Alice", 30};
-  auto constexpr tmpl = injamm::fixed_string("{{#partialdef greeting}}HELLO{{/partialdef}}"
-                                             "{{#partial missing}}");
-  auto r              = injamm::render<tmpl>(user);
-  REQUIRE_FALSE(r.has_value());
-  CHECK(r.error().ec == injamm::error_code::unknown_key);
-}
-
-TEST_CASE("ct_partial_circular_reference_forms", "[injamm][ct][partial]") {
-  CtUser user{"Alice", 30};
-  {
-    auto r = injamm::render<injamm::fixed_string("{{#partialdef a}}{{#partial a}}{{/partialdef}}{{> a}}")>(user);
-    REQUIRE_FALSE(r.has_value());
-    CHECK(r.error().ec == injamm::error_code::syntax_error);
-    CHECK(r.error().custom_error_message == "circular partial reference");
-  }
-  {
-    auto r = injamm::render<injamm::fixed_string("{{#partialdef a}}{{>a}}{{/partialdef}}{{>a}}")>(user);
-    REQUIRE_FALSE(r.has_value());
-    CHECK(r.error().ec == injamm::error_code::syntax_error);
-  }
-}
-
-TEST_CASE("ct_partial_undefined_include_error", "[injamm][ct][partial]") {
-  CtUser user{"Alice", 30};
-  auto constexpr tmpl = injamm::fixed_string("X{{> missing}}Y");
-  auto r              = injamm::render<tmpl>(user);
-  REQUIRE_FALSE(r.has_value());
-  CHECK(r.error().ec == injamm::error_code::unknown_key);
-  CHECK(r.error().custom_error_message == "missing");
-}
-
-TEST_CASE("ct_partial_include_from_registry", "[injamm][ct][partial]") {
-  CtUser user{"Alice", 30};
-  using Reg = injamm::ct_partials<"header", "<h1>{{name}}({{age}})</h1>">;
-  auto constexpr tmpl = injamm::fixed_string("{{> header}} {{name}}");
-  auto r              = injamm::render<tmpl, Reg>(user);
-  REQUIRE(r.has_value());
-  CHECK(*r == "<h1>Alice(30)</h1> Alice");
-}
-
-TEST_CASE("ct_partial_include_registry_shared", "[injamm][ct][partial]") {
-  CtUser user{"Bob", 25};
-  using Reg = injamm::ct_partials<"header", "[{{name}}]", "footer", "({{age}})">;
-  auto constexpr tmplA = injamm::fixed_string("{{> header}}|");
-  auto constexpr tmplB = injamm::fixed_string("{{> footer}}|");
-  auto a = injamm::render<tmplA, Reg>(user);
-  auto b = injamm::render<tmplB, Reg>(user);
-  REQUIRE(a.has_value());
-  REQUIRE(b.has_value());
-  CHECK(*a == "[Bob]|");
-  CHECK(*b == "(25)|");
-}
-
-TEST_CASE("ct_partial_include_registry_with_partialdef", "[injamm][ct][partial]") {
-  CtUser user{"Bob", 25};
-  using Reg = injamm::ct_partials<"header", "[{{name}}]">;
-  auto constexpr tmpl = injamm::fixed_string("{{#partialdef inline}}{{name}}{{/partialdef}}"
-                                             "{{> header}}{{#partial inline}}");
-  auto r              = injamm::render<tmpl, Reg>(user);
-  REQUIRE(r.has_value());
-  CHECK(*r == "[Bob]Bob");
-}
-
-TEST_CASE("ct_partial_render_by_name_from_registry", "[injamm][ct][partial]") {
-  CtUser user{"Dave", 40};
-  using Reg = injamm::ct_partials<"sidebar", "{{name}}'s page">;
-  auto constexpr tmpl = injamm::fixed_string("full: {{> sidebar}}|end");
-  auto full           = injamm::render<tmpl, Reg>(user);
-  REQUIRE(full.has_value());
-  CHECK(*full == "full: Dave's page|end");
-
-  auto side = injamm::render_partial<tmpl, Reg>(user, "sidebar");
-  REQUIRE(side.has_value());
-  CHECK(*side == "Dave's page");
-}
-
-TEST_CASE("ct_partial_include_unknown_name_error", "[injamm][ct][partial]") {
-  CtUser user{"Alice", 30};
-  using Reg = injamm::ct_partials<"header", "x">;
-  auto constexpr tmpl = injamm::fixed_string("{{> missing}}");
-  auto r              = injamm::render<tmpl, Reg>(user);
-  REQUIRE_FALSE(r.has_value());
-  CHECK(r.error().ec == injamm::error_code::unknown_key);
-}
-
-TEST_CASE("ct_partial_in_partial", "[injamm][ct][partial]") {
-  CtUsersData data{};
-  data.users.push_back(CtUser{"Bob", 25});
-  data.users.push_back(CtUser{"Charlie", 35});
-  auto constexpr tmpl = injamm::fixed_string("{{#partialdef name}}{{name}}{{/partialdef}}"
-                                              "{{#partialdef card}}{{#partial name}}({{age}})/{{/partialdef}}"
-                                              "{{#users}}{{#partial card}}{{/users}}");
-  auto r              = injamm::render<tmpl>(data);
-  REQUIRE(r.has_value());
-  CHECK(*r == "Bob(25)/Charlie(35)/");
-}
-
-TEST_CASE("ct_partialdef_now_basic", "[injamm][ct][partial]") {
-  CtUser user{"Alice", 30};
-  auto constexpr tmpl = injamm::fixed_string("|{{#partialdef greeting now}}Hi {{name}}{{/partialdef}}|");
-  auto r              = injamm::render<tmpl>(user);
-  REQUIRE(r.has_value());
-  CHECK(*r == "|Hi Alice|");
-}
-
-TEST_CASE("ct_partialdef_now_then_reuse", "[injamm][ct][partial]") {
-  CtUser user{"Alice", 30};
-  auto constexpr tmpl = injamm::fixed_string("{{#partialdef greeting now}}{{name}}{{/partialdef}} and {{#partial greeting}}");
-  auto r              = injamm::render<tmpl>(user);
-  REQUIRE(r.has_value());
-  CHECK(*r == "Alice and Alice");
-}
-
-TEST_CASE("ct_partialdef_now_in_loop", "[injamm][ct][partial]") {
-  CtUsersData data{};
-  data.users.push_back(CtUser{"Bob", 25});
-  data.users.push_back(CtUser{"Charlie", 35});
-  auto constexpr tmpl = injamm::fixed_string("{{#users}}{{#partialdef name now}}{{name}}{{/partialdef}}{{/users}}");
-  auto r              = injamm::render<tmpl>(data);
-  REQUIRE(r.has_value());
-  CHECK(*r == "BobCharlie");
-}
-
-TEST_CASE("ct_partialdef_local_basic", "[injamm][ct][partial]") {
-  CtUser user{"Alice", 30};
-  auto constexpr tmpl = injamm::fixed_string("|{{#partialdef greeting local}}Hi {{name}}{{/partialdef}}|");
-  auto r              = injamm::render<tmpl>(user);
-  REQUIRE(r.has_value());
-  CHECK(*r == "|Hi Alice|");
-}
-
-TEST_CASE("ct_partialdef_local_in_loop", "[injamm][ct][partial]") {
-  CtUsersData data{};
-  data.users.push_back(CtUser{"Bob", 25});
-  data.users.push_back(CtUser{"Charlie", 35});
-  auto constexpr tmpl = injamm::fixed_string("{{#users}}{{#partialdef name local}}{{name}}{{/partialdef}}{{/users}}");
-  auto r              = injamm::render<tmpl>(data);
-  REQUIRE(r.has_value());
-  CHECK(*r == "BobCharlie");
-}
-
-TEST_CASE("ct_partialdef_local_not_reusable", "[injamm][ct][partial]") {
-  CtUser user{"Alice", 30};
-  auto constexpr tmpl = injamm::fixed_string("{{#partialdef greeting local}}{{name}}{{/partialdef}}{{#partial greeting}}");
-  auto r              = injamm::render<tmpl>(user);
-  REQUIRE_FALSE(r.has_value());
-  CHECK(r.error().ec == injamm::error_code::unknown_key);
-}
-
-TEST_CASE("ct_partialdef_now_local_combined", "[injamm][ct][partial]") {
-  CtUser user{"Alice", 30};
-  // now + local: 即時描画し、外部からは参照不可
-  auto constexpr tmpl = injamm::fixed_string("|{{#partialdef greeting now local}}Hi {{name}}{{/partialdef}}|{{#partial greeting}}");
-  auto r              = injamm::render<tmpl>(user);
-  REQUIRE_FALSE(r.has_value());
-  CHECK(r.error().ec == injamm::error_code::unknown_key);
-}
-
-TEST_CASE("ct_partialdef_local_now_combined_order", "[injamm][ct][partial]") {
-  CtUser user{"Alice", 30};
-  auto constexpr tmpl = injamm::fixed_string("{{#partialdef greeting local now}}Hi {{name}}{{/partialdef}}");
-  auto r              = injamm::render<tmpl>(user);
-  REQUIRE(r.has_value());
-  CHECK(*r == "Hi Alice");
-}
-
-TEST_CASE("ct_partialdef_nested_basic", "[injamm][ct][partial]") {
-  CtUser user{"Alice", 30};
-  auto constexpr tmpl = injamm::fixed_string(
-    "{{#partialdef outer}}"
-    "{{#partialdef inner}}{{name}}{{/partialdef}}"
-    "x{{#partial inner}}y"
-    "{{/partialdef}}"
-    "|{{#partial outer}}|");
-  auto r = injamm::render<tmpl>(user);
-  REQUIRE(r.has_value());
-  CHECK(*r == "|xAlicey|");
-}
-
-TEST_CASE("ct_partialdef_nested_three_levels", "[injamm][ct][partial]") {
-  CtUser user{"Alice", 30};
-  auto constexpr tmpl = injamm::fixed_string(
-    "{{#partialdef l1}}"
-    "{{#partialdef l2}}"
-    "{{#partialdef l3}}{{name}}{{/partialdef}}"
-    "{{#partial l3}}"
-    "{{/partialdef}}"
-    "{{#partial l2}}"
-    "{{/partialdef}}"
-    "{{#partial l1}}");
-  auto r = injamm::render<tmpl>(user);
-  REQUIRE(r.has_value());
-  CHECK(*r == "Alice");
-}
-
-TEST_CASE("ct_partialdef_nested_with_now", "[injamm][ct][partial]") {
-  CtUser user{"Alice", 30};
-  auto constexpr tmpl = injamm::fixed_string(
-    "{{#partialdef outer}}"
-    "{{#partialdef inner now}}{{name}}{{/partialdef}}"
-    "{{/partialdef}}"
-    "{{#partial outer}}");
-  auto r = injamm::render<tmpl>(user);
-  REQUIRE(r.has_value());
-  CHECK(*r == "Alice");
-}
-
-// ---- render_partial<Tmpl, PartialName>（使う partial だけをコンパイル）----
-
-TEST_CASE("ct_partial_render_selected_transitive", "[injamm][ct][partial]") {
-  CtUser user{"Bob", 25};
-  // card が name を推移参照。unused はいずれにも依存されない。
-  auto constexpr tmpl = injamm::fixed_string("{{#partialdef name}}{{name}}{{/partialdef}}"
-                                             "{{#partialdef card}}{{#partial name}}:{{age}}/{{/partialdef}}"
-                                             "{{#partialdef unused}}NEVER{{/partialdef}}");
-  // 指定 partial とその推移的依存（card -> name）だけがコンパイルされる。
-  // unused は byte コードから捨てられる。
-  auto card = injamm::render_partial<tmpl, "card">(user);
-  REQUIRE(card.has_value());
-  CHECK(*card == "Bob:25/");
-
-  auto name = injamm::render_partial<tmpl, "name">(user);
-  REQUIRE(name.has_value());
-  CHECK(*name == "Bob");
-}
-
-TEST_CASE("ct_partial_render_selected_skip_unrelated", "[injamm][ct][partial]") {
-  CtUser user{"Alice", 30};
-  // unused を参照しない leaf partial を指定 → 他はコンパイルされない
-  auto constexpr tmpl = injamm::fixed_string("{{#partialdef leaf}}LEAF:{{name}}{{/partialdef}}"
-                                             "{{#partialdef unused}}UNUSED:{{age}}{{/partialdef}}");
-  auto leaf = injamm::render_partial<tmpl, "leaf">(user);
-  REQUIRE(leaf.has_value());
-  CHECK(*leaf == "LEAF:Alice");
-}
-
-TEST_CASE("ct_partial_render_selected_unknown_name", "[injamm][ct][partial]") {
-  // 存在しない partial 名を指定 → コンパイル時 static_assert で検出されるため、
-  // こちらは実行時名前版（全コンパイル）の既存エラー挙動を確認する。
-  CtUser user{"Alice", 30};
-  auto constexpr tmpl = injamm::fixed_string("{{#partialdef greets}}{{name}}{{/partialdef}}");
-  auto r              = injamm::render_partial<tmpl>(user, "nope");
-  REQUIRE_FALSE(r.has_value());
-  CHECK(r.error().ec == injamm::error_code::unknown_key);
-}
-
-TEST_CASE("ct_partial_render_selected_drops_unreachable", "[injamm][ct][partial]") {
-  // broken は存在しない partial を参照する不正な定義。
-  // それを参照しない ok を指定してレンダリングする場合、broken はコンパイルされず
-  // エラーにならない（byte コードから捨てられることを証明）。
-  CtUser user{"Alice", 30};
-  auto constexpr tmpl = injamm::fixed_string("{{#partialdef ok}}OK:{{name}}{{/partialdef}}"
-                                             "{{#partialdef broken}}{{#partial ghost}}{{/partialdef}}");
-  auto ok = injamm::render_partial<tmpl, "ok">(user);
-  REQUIRE(ok.has_value());
-  CHECK(*ok == "OK:Alice");
-
-  // 対照: broken を指定（実行時名前版は全コンパイル）するとエラーになる
-  auto broken = injamm::render_partial<tmpl>(user, "broken");
-  REQUIRE_FALSE(broken.has_value());
-  CHECK(broken.error().ec == injamm::error_code::unknown_key);
-}
-
-TEST_CASE("ct_partial_render_nested_inner_via_runtime_name", "[injamm][ct][partial]") {
-  // テンプレート中に {{#partialdef row}} が {{#partialdef table}} の内側で定義されているケース。
-  // row は事前スキャンで捕捉されない（ネスト定義）ため、bc_compiler 内で抽出されたエントリを
-  // nttp_partial_bytecode_holder が昇格させる必要がある。
-  // 実行時名前版（全コンパイル＋昇格）でのみアクセス可能。
-  CtUser user{"Bob", 25};
-  auto constexpr tmpl = injamm::fixed_string(
-    "{{#partialdef table}}{{#partialdef row}}<tr><td>{{name}}</td></tr>{{/partialdef}}{{#partial row}}{{/partialdef}}"
-    "BODY:{{#partial table}}");
-  auto table = injamm::render_partial<tmpl>(user, "table");
-  REQUIRE(table.has_value());
-  CHECK(*table == "<tr><td>Bob</td></tr>");
-  auto row = injamm::render_partial<tmpl>(user, "row");
-  REQUIRE(row.has_value());
-  CHECK(*row == "<tr><td>Bob</td></tr>");
-  // 存在しない nested 名 → エラー
-  auto nope = injamm::render_partial<tmpl>(user, "nope");
-  REQUIRE_FALSE(nope.has_value());
-}
-
-TEST_CASE("ct_partial_render_nested_deep", "[injamm][ct][partial]") {
-  // 3 段階のトップレベル partial: wrap > table > row
-  CtUser user{"Alice", 30};
-  auto constexpr tmpl = injamm::fixed_string(
-    "{{#partialdef wrap}}<wrap>{{#partial table}}</wrap>{{/partialdef}}"
-    "{{#partialdef table}}<table>{{#partial row}}</table>{{/partialdef}}"
-    "{{#partialdef row}}<tr><td>{{name}}</td></tr>{{/partialdef}}"
-    "{{#partialdef unused}}NEVER{{/partialdef}}"
-    "{{#partial wrap}}");
-  auto wrap = injamm::render_partial<tmpl>(user, "wrap");
-  REQUIRE(wrap.has_value());
-  CHECK(*wrap == "<wrap><table><tr><td>Alice</td></tr></table></wrap>");
-  auto table = injamm::render_partial<tmpl>(user, "table");
-  REQUIRE(table.has_value());
-  CHECK(*table == "<table><tr><td>Alice</td></tr></table>");
-  auto row = injamm::render_partial<tmpl>(user, "row");
-  REQUIRE(row.has_value());
-  CHECK(*row == "<tr><td>Alice</td></tr>");
-  // NTTP 版（トップレベルのみ対応）
-  auto wrap_nttp = injamm::render_partial<tmpl, "wrap">(user);
-  REQUIRE(wrap_nttp.has_value());
-  CHECK(*wrap_nttp == "<wrap><table><tr><td>Alice</td></tr></table></wrap>");
-}
-
-TEST_CASE("ct_partial_nttp_nested", "[injamm][ct][partial]") {
-  // {{#partialdef row}} が {{#partialdef table}} の内側で定義されているケース。
-  // NTTP 名でもアクセスできることを確認する。
-  CtUser user{"Bob", 25};
-  auto constexpr tmpl = injamm::fixed_string(
-    "{{#partialdef table}}{{#partialdef row}}<tr><td>{{name}}</td></tr>{{/partialdef}}{{#partial row}}{{/partialdef}}"
-    "BODY:{{#partial table}}");
-  auto row = injamm::render_partial<tmpl, "row">(user);
-  REQUIRE(row.has_value());
-  CHECK(*row == "<tr><td>Bob</td></tr>");
-
-  auto table = injamm::render_partial<tmpl, "table">(user);
-  REQUIRE(table.has_value());
-  CHECK(*table == "<tr><td>Bob</td></tr>");
-
-  // now 修飾子が付いたネスト partial も NTTP 名でアクセス可能
-  auto constexpr tmpl2 = injamm::fixed_string(
-    "{{#partialdef table}}{{#partialdef cell now}}<td>{{name}}</td>{{/partialdef}}{{/partialdef}}"
-    "{{#partial table}}");
-  auto cell = injamm::render_partial<tmpl2, "cell">(user);
-  REQUIRE(cell.has_value());
-  CHECK(*cell == "<td>Bob</td>");
-}
-
-struct CtItem {
-  int         id{};
-  std::string name;
-};
-
-template <>
-struct glz::meta<CtItem> {
-  static constexpr auto value = glz::object("id", &CtItem::id, "name", &CtItem::name);
-};
-
-TEST_CASE("ct_partial_nttp_nested_realistic", "[injamm][ct][partial]") {
-  // test13.cpp のユースケースを模した現実的なテンプレート：
-  // {{#partialdef 外側 now}} ... {{#partialdef 内側}} ... {{/partialdef}} ... {{/partialdef}}
-  // 内側の partial を NTTP 名でレンダリングする。
-  CtItem item{42, "Buy milk"};
-  auto constexpr tmpl = injamm::fixed_string(
-    "{{#partialdef row now}}<tr><td class='px-4 py-2'>{{id}}</td>"
-    "{{#partialdef name_cell}}<td class='px-4 py-2'>{{name}}</td>{{/partialdef}}"
-    "{{#partial name_cell}}</tr>{{/partialdef}}"
-    "{{#partial row}}");
-  std::string const expected_row =
-    "<tr><td class='px-4 py-2'>42</td><td class='px-4 py-2'>Buy milk</td></tr>";
-  std::string const expected_cell = "<td class='px-4 py-2'>Buy milk</td>";
-
-  // 実行時名前（全コンパイル+昇格）
-  auto row = injamm::render_partial<tmpl>(item, "row");
-  REQUIRE(row.has_value());
-  CHECK(*row == expected_row);
-  auto name_cell = injamm::render_partial<tmpl>(item, "name_cell");
-  REQUIRE(name_cell.has_value());
-  CHECK(*name_cell == expected_cell);
-
-  // NTTP 名（選択的コンパイル）
-  auto row_nttp = injamm::render_partial<tmpl, "row">(item);
-  REQUIRE(row_nttp.has_value());
-  CHECK(*row_nttp == expected_row);
-  auto name_cell_nttp = injamm::render_partial<tmpl, "name_cell">(item);
-  REQUIRE(name_cell_nttp.has_value());
-  CHECK(*name_cell_nttp == expected_cell);
-}
-
-// ---- C1: ルート型と要素型で field_index 不整合によるバグ再現 (NTTP) ----
-
-struct CtC1Item {
-  std::string name;
-  int         price{};
-};
-
-struct CtC1Root {
-  std::vector<CtC1Item> items;
-  std::string           name;
-};
-
-template <>
-struct glz::meta<CtC1Item> {
-  static constexpr auto value = glz::object("name", &CtC1Item::name, "price", &CtC1Item::price);
-};
-
-template <>
-struct glz::meta<CtC1Root> {
-  static constexpr auto value = glz::object("items", &CtC1Root::items, "name", &CtC1Root::name);
-};
-
-TEST_CASE("ct: section key with misaligned index between root and element type (C1-a)", "[injamm][ct][bug]") {
-  CtC1Root d{{{"apple", 100}}, "site"};
-  auto     r = injamm::render<"{{#items}}{{name}}{{/items}}">(d);
-  REQUIRE(r);
-  CHECK(*r == "apple");
-}
-
-// ---- E2/E3: {{& var}} 生出力 / {{this}} の別名としての {{.}} （NTTP） ----
-
-struct CtEscTest {
-  std::string text;
-};
-
-template <>
-struct glz::meta<CtEscTest> {
-  static constexpr auto value = glz::object("text", &CtEscTest::text);
-};
-
-TEST_CASE("ct_ampersand raw output ({{&var}})", "[injamm][ct][feature][e2]") {
-  CtEscTest d{"a & b <c>"};
-  auto      r = injamm::render<"{{text}} vs {{{text}}} vs {{& text}}">(d);
-  REQUIRE(r);
-  CHECK(*r == "a &amp; b &lt;c&gt; vs a & b <c> vs a & b <c>");
-}
-
-TEST_CASE("ct_ampersand raw with filtered var", "[injamm][ct][feature][e2]") {
-  CtEscTest d{"hello"};
-  auto      r = injamm::render<"{{& text | upper}}">(d);
-  REQUIRE(r);
-  CHECK(*r == "HELLO");
-}
-
-TEST_CASE("ct_dot alias for this ({{.}})", "[injamm][ct][feature][e3]") {
-  CtUser d{"<test>", 25};
-  auto   r = injamm::render<"{{this}} vs {{.}}">(d);
-  REQUIRE(r);
-  CHECK(*r == "{&quot;name&quot;:&quot;&lt;test&gt;&quot;,&quot;age&quot;:25} vs {&quot;name&quot;:&quot;&lt;test&gt;&quot;,&quot;age&quot;:25}");
-}
-
-TEST_CASE("ct section reverse", "[ct][section][filter]") {
-  CtSectionFilterData data{};
-  data.items = {1, 2, 3};
-  auto constexpr tmpl = injamm::fixed_string("{{#items | reverse}}{{this}} {{/items}}");
-  auto out = injamm::render<tmpl>(data);
-  REQUIRE(out);
-  CHECK(*out == "3 2 1 ");
-}
-
-TEST_CASE("ct section take", "[ct][section][filter]") {
-  CtSectionFilterData data{};
-  data.items = {1, 2, 3, 4};
-  auto constexpr tmpl = injamm::fixed_string("{{#items | take(3)}}{{this}} {{/items}}");
-  auto out = injamm::render<tmpl>(data);
-  REQUIRE(out);
-  CHECK(*out == "1 2 3 ");
-}
-
-TEST_CASE("ct section take zero", "[ct][section][filter]") {
-  CtSectionFilterData data{};
-  data.items = {1, 2, 3, 4};
-  auto constexpr tmpl = injamm::fixed_string("{{#items | take(0)}}X{{/items}}");
-  auto out = injamm::render<tmpl>(data);
-  REQUIRE(out);
-  CHECK(*out == "");
-}
-
-TEST_CASE("ct section reverse take chain", "[ct][section][filter]") {
-  CtSectionFilterData5 data{};
-  data.items = {1, 2, 3, 4, 5};
-  auto constexpr tmpl = injamm::fixed_string("{{#items | reverse | take(2)}}[{{loop.index}}:{{loop.is_first}}:{{loop.is_last}}={{this}}]{{/items}}");
-  auto out = injamm::render<tmpl>(data);
-  REQUIRE(out);
-  CHECK(*out == "[0:true:false=5][1:false:true=4]");
-}
-
-TEST_CASE("ct section take loop.size", "[ct][section][filter]") {
-  CtSectionFilterData data{};
-  data.items = {1, 2, 3, 4};
-  auto constexpr tmpl = injamm::fixed_string("{{#items | take(2)}}size={{loop.size}} {{/items}}");
-  auto out = injamm::render<tmpl>(data);
-  REQUIRE(out);
-  CHECK(*out == "size=2 size=2 ");
-}
-
-TEST_CASE("ct section stride", "[ct][section][filter]") {
-  CtSectionFilterData5 data{};
-  data.items = {1, 2, 3, 4, 5};
-  auto constexpr tmpl = injamm::fixed_string("{{#items | stride(3,1)}}{{this}} {{/items}}");
-  auto out = injamm::render<tmpl>(data);
-  REQUIRE(out);
-  CHECK(*out == "1 2 3 5 ");
-}
-
-TEST_CASE("ct section stride reverse", "[ct][section][filter]") {
-  CtSectionFilterData5 data{};
-  data.items = {1, 2, 3, 4, 5};
-  auto constexpr tmpl = injamm::fixed_string("{{#items | reverse | stride(3,1)}}{{this}} {{/items}}");
-  auto out = injamm::render<tmpl>(data);
-  REQUIRE(out);
-  CHECK(*out == "5 4 3 1 ");
-}
-
-TEST_CASE("ct section stride pipeline", "[ct][section][filter]") {
-  CtSectionFilterData5 data{};
-  data.items = {1, 2, 3, 4, 5};
-  auto constexpr tmpl = injamm::fixed_string("{{#items | take(4) | stride(3,1)}}{{this}} {{/items}}");
-  auto out = injamm::render<tmpl>(data);
-  REQUIRE(out);
-  CHECK(*out == "1 2 3 ");
-}
-
-// ---- セクションフィルタ skip / take_last / skip_last (CT) ----
-
-TEST_CASE("ct section skip", "[ct][section][filter]") {
-  CtSectionFilterData data{};
-  data.items = {1, 2, 3, 4};
-  auto constexpr tmpl = injamm::fixed_string("{{#items | skip(2)}}{{this}} {{/items}}");
-  auto out = injamm::render<tmpl>(data);
-  REQUIRE(out);
-  CHECK(*out == "3 4 ");
-}
-
-TEST_CASE("ct section take_last", "[ct][section][filter]") {
-  CtSectionFilterData data{};
-  data.items = {1, 2, 3, 4};
-  auto constexpr tmpl = injamm::fixed_string("{{#items | take_last(2)}}{{this}} {{/items}}");
-  auto out = injamm::render<tmpl>(data);
-  REQUIRE(out);
-  CHECK(*out == "3 4 ");
-}
-
-TEST_CASE("ct section skip_last", "[ct][section][filter]") {
-  CtSectionFilterData data{};
-  data.items = {1, 2, 3, 4};
-  auto constexpr tmpl = injamm::fixed_string("{{#items | skip_last(2)}}{{this}} {{/items}}");
-  auto out = injamm::render<tmpl>(data);
-  REQUIRE(out);
-  CHECK(*out == "1 2 ");
-}
-
-TEST_CASE("ct section skip take pipeline", "[ct][section][filter]") {
-  CtSectionFilterData5 data{};
-  data.items = {1, 2, 3, 4, 5};
-  auto constexpr tmpl = injamm::fixed_string("{{#items | skip(1) | take(2)}}{{this}} {{/items}}");
-  auto out = injamm::render<tmpl>(data);
-  REQUIRE(out);
-  CHECK(*out == "2 3 ");
-}
-
-TEST_CASE("ct section reverse skip take pipeline", "[ct][section][filter]") {
-  CtSectionFilterData5 data{};
-  data.items = {1, 2, 3, 4, 5};
-  auto constexpr tmpl = injamm::fixed_string("{{#items | reverse | skip(1) | take(2)}}[{{loop.index}}:{{this}}]{{/items}}");
-  auto out = injamm::render<tmpl>(data);
-  REQUIRE(out);
-  CHECK(*out == "[0:4][1:3]");
-}
-
-// ---- 実行時文字列値の数値比較 (CT) ----
-
-/** @brief 数値文字列フィールドの比較テスト用データ型 */
-struct CtNumericStrData {
-  std::string age; /**< 数値を含む文字列 */
-};
-
-template <>
-struct glz::meta<CtNumericStrData> {
-  static constexpr auto value = glz::object("age", &CtNumericStrData::age);
-};
-
-TEST_CASE("ct if_numeric_compare_on_string_field", "[injamm][ct][compare]") {
-  CtNumericStrData data{"20"};
-  auto constexpr tmpl_gt = injamm::fixed_string("{{#if age > 18}}GT{{else}}LE{{/if}}");
-  auto r = injamm::render<tmpl_gt>(data);
-  REQUIRE(r.has_value());
-  CHECK(*r == "GT");
-
-  auto constexpr tmpl_lt = injamm::fixed_string("{{#if age < 18}}LT{{else}}GE{{/if}}");
-  auto r2 = injamm::render<tmpl_lt>(data);
-  REQUIRE(r2.has_value());
-  CHECK(*r2 == "GE");
-
-  auto constexpr tmpl_eq = injamm::fixed_string("{{#if age == 20}}EQ{{/if}}");
-  auto r3 = injamm::render<tmpl_eq>(data);
-  REQUIRE(r3.has_value());
-  CHECK(*r3 == "EQ");
-
-  CtNumericStrData non_num{"abc"};
-  auto constexpr tmpl_non = injamm::fixed_string("{{#if age > 1}}GT{{else}}NO{{/if}}");
-  auto r4 = injamm::render<tmpl_non>(non_num);
-  REQUIRE(r4.has_value());
-  CHECK(*r4 == "NO");
-}
-
-

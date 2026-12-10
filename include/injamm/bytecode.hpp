@@ -14,11 +14,11 @@
 namespace injamm::detail {
 
 struct string_filter_entry {
-  string_filter filter;       /**< フィルタの種別 */
-  int arg1 = 0;               /**< 第1引数（left/right/center/truncate/substr の幅/開始位置） */
-  int arg2 = 0;               /**< 第2引数（substr の文字数） */
-  std::string_view str_arg1;  /**< 文字列引数1（replace の old 文字列） */
-  std::string_view str_arg2;  /**< 文字列引数2（replace の new 文字列） */
+  string_filter filter;                 /**< フィルタの種別 */
+  int arg1 = 0;                         /**< 第1引数（left/right/center/truncate/substr の幅/開始位置） */
+  int arg2 = 0;                         /**< 第2引数（substr の文字数） */
+  std::string_view str_arg1 = {};       /**< 文字列引数1（replace の old 文字列） */
+  std::string_view str_arg2 = {};       /**< 文字列引数2（replace の new 文字列） */
 };
 
 struct int_filter_entry {
@@ -111,7 +111,9 @@ struct bc_var_ref {
   special_var_kind special = special_var_kind::none; /**< コンパイル時解決: this / loop.* / loop.parent.* の分類 */
   bool binding_first = false;              /**< コンパイル時解決: キーが内包セクションの束縛参照であることが確定しているか（サブパスの field_index 事前解決の根拠） */
   std::uint8_t root_fallback = root_fb_none; /**< コンパイル時解決: ルート型フォールバックのモード（root_fb_*） */
+  bool is_explicit_root = false;            /**< 明示 root.X 参照（partial 内でも値側へフォールバックせずルートのみを走査） */
   bool is_dead = false;                    /**< コンパイル時解決: known コンテキストで解決不能な欠損キー → 実行時走査をスキップ */
+  bool is_size_ref = false;                /**< .size 専用オペランド: key は base キー（"items" 等）で、参照先のコンテナ/文字列サイズを値とする */
   std::uint8_t path_hint_len = 0;          /**< path_indices の有効長 */
   /** @brief コンパイル時解決: ドット区切りパスの階層別フィールドインデックス
    *  @details ヒープを避けるためインライン固定長（4階層まで）。実行時は名前検証付きで使用するため
@@ -121,6 +123,8 @@ struct bc_var_ref {
   std::string compare_rhs_text;            /**< 右オペランド文字列（文字列リテラル or 変数名） */
   std::uint32_t compare_rhs_field_index = UINT32_MAX; /**< 右オペランドの解決済みフィールドインデックス */
   bool compare_rhs_has_dot = false;        /**< 右オペランドがドット区切りパスか */
+  bool compare_rhs_root = false;           /**< 右オペランドが明示 root.X（値側を走査しない） */
+  double compare_rhs_float = 0.0;          /**< 右オペランドの浮動小数リテラル値（float_literal 種別用） */
   /** @brief コンパイル時に事前計算されたフィルタ特殊フラグ（ホットパスのループ排除用）
    *  bit 0: json フィルタ含有
    *  bit 1: chrono format フィルタ含有
@@ -139,6 +143,9 @@ struct bc_var_ref {
   std::vector<string_filter_entry> filters; /**< 文字列フィルタチェーン */
   std::vector<int_filter_entry> int_filters; /**< 整数フィルタチェーン */
   std::vector<float_filter_entry> float_filters; /**< 実数フィルタチェーン */
+  /** @brief フィルタ適用順（テンプレート記述順）。0=string / 1=int / 2=float。
+   *  混在チェーン（例: add(1) | repeat(2)）を記述どおり左から右に適用するために使用する。 */
+  std::vector<std::uint8_t> filter_order;
 };
 
 /**
@@ -288,7 +295,16 @@ struct bytecode {
   void mark_partial_scope() noexcept {
     bool needs_fallback = false;
     for (auto& ref : var_refs) {
-      if (ref.special == special_var_kind::none && !ref.is_loop_parent) {
+      /** partial は実行時にループ要素など別の型を現在値として受け取り得るため、
+       *  通常参照（special == none）に加えて未知 loop.* メンバー（実在フィールド
+       *  として値 → root の順で解決される参照）も root フォールバックを未実証にする。
+       *  既知メタ（this / loop.index 等）は実行時ループ状態で解決されるため対象外。 */
+      bool unknown_member = (ref.special == special_var_kind::loop_unknown ||
+                             ref.special == special_var_kind::lp_unknown);
+      /** 明示 root.X は partial 内でも値側を走査しない（root の proven を維持する） */
+      if (ref.is_explicit_root) continue;
+      if ((ref.special == special_var_kind::none || unknown_member) &&
+          (!ref.is_loop_parent || unknown_member)) {
         ref.root_fallback = root_fb_unproven;
         needs_fallback = true;
       }

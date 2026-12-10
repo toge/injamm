@@ -43,8 +43,41 @@
 #include "case_cmp_lt_literal.hpp"
 #include "case_cmp_lte_literal.hpp"
 #include "case_cmp_string_var.hpp"
+#include "case_cmp_int_numeric_string.hpp"
+#include "case_join_comma_sep.hpp"
+#include "case_join_continue_after_output.hpp"
+#include "case_size_filtered.hpp"
+#include "case_size_dotted_in_loop.hpp"
 #include "case_cmp_string_literal.hpp"
 #include "case_cmp_empty_string.hpp"
+#include "case_cmp_float_rhs.hpp"
+#include "case_cmp_size_rhs.hpp"
+#include "case_bind_self.hpp"
+#include "case_bind_ancestor.hpp"
+#include "case_size_root.hpp"
+#include "case_filter_mixed_order.hpp"
+#include "case_filter_negative_arg.hpp"
+#include "case_root_paths.hpp"
+#include "case_constfold_mixed.hpp"
+#include "case_cmp_unsigned_mix.hpp"
+#include "case_cmp_optional_u64.hpp"
+#include "case_cmp_u64_literal_near.hpp"
+#include "case_cmp_u64_literal_lt.hpp"
+#include "case_cmp_str_u64_literal.hpp"
+#include "case_cmp_i64_literal_min.hpp"
+#include "case_logic_root.hpp"
+#include "case_logic_not_root.hpp"
+#include "case_pluralize_empty.hpp"
+#include "case_cmp_double_u64.hpp"
+#include "case_cmp_string_u64.hpp"
+#include "case_cmp_u64_dynamic_str.hpp"
+#include "case_cmp_u64_float_string.hpp"
+#include "case_cmp_enum_u64_string.hpp"
+#include "case_cmp_exponent.hpp"
+#include "case_cmp_huge_string.hpp"
+#include "case_size_if.hpp"
+#include "case_size_cmp.hpp"
+#include "case_size_section.hpp"
 #include "case_cmp_this_string.hpp"
 #include "case_cmp_loop_index.hpp"
 #include "case_cmp_loop_index1.hpp"
@@ -66,10 +99,75 @@
 #include "case_loop_parent_emit_size.hpp"
 #include "case_loop_parent_emit_no_grandparent.hpp"
 #include "case_loop_parent_emit_nonmeta.hpp"
+#include "case_loop_parent_emit_bare.hpp"
+#include "case_loop_unknown_emit.hpp"
+#include "case_loop_parent_if_bare.hpp"
+#include "case_loop_unknown_if.hpp"
+#include "case_loop_unknown_section.hpp"
+#include "case_loop_parent_section_bare.hpp"
+#include "case_loop_unknown_inverted.hpp"
+#include "case_loop_parent_inverted_bare.hpp"
 #include "case_loop_parent_if_index.hpp"
 #include "case_loop_parent_if_size.hpp"
 #include "case_loop_parent_section_first.hpp"
 #include "case_loop_parent_inverted_first.hpp"
+#include "case_loop_real_emit.hpp"
+#include "case_loop_real_raw.hpp"
+#include "case_loop_real_size.hpp"
+#include "case_loop_real_section.hpp"
+#include "case_loop_real_inverted.hpp"
+#include "case_loop_unknown_map_if.hpp"
+#include "case_loop_unknown_nested_if.hpp"
+#include "case_loop_unknown_top_else_break.hpp"
+#include "case_loop_real_break_else.hpp"
+#include "case_loop_real_continue_else.hpp"
+#include "case_loop_root_only_emit.hpp"
+#include "case_loop_root_only_section.hpp"
+#include "case_loop_root_only_inverted.hpp"
+#include "case_loop_root_only_size.hpp"
+#include "case_loop_map_emit.hpp"
+#include "case_loop_map_section.hpp"
+#include "case_loop_filt_upper.hpp"
+#include "case_loop_filt_absent.hpp"
+#include "case_map_meta_index.hpp"
+#include "case_list_meta_index.hpp"
+#include "case_list_filtered_meta.hpp"
+#include "case_map_filtered_value.hpp"
+#include "case_raw_loop_meta.hpp"
+#include "case_raw_parent_meta.hpp"
+#include "case_filter_loop_meta_absent.hpp"
+#include "case_filter_parent_meta_absent.hpp"
+#include "case_vector_pair_loop_field.hpp"
+#include "case_parent_size_root_field.hpp"
+#include "case_scalar_section_parent_meta.hpp"
+#include "case_optional_section_parent_meta.hpp"
+#include "case_string_section_parent_meta.hpp"
+#include "case_optional_section_loop_index.hpp"
+#include "case_nested_section_parent_meta.hpp"
+#include "case_lps_section_real.hpp"
+#include "case_lps_inverted_real.hpp"
+#include "case_mo_plain.hpp"
+#include "case_mo_join.hpp"
+#include "case_mo_reverse.hpp"
+#include "case_mo_take.hpp"
+#include "case_mo_stride.hpp"
+#include "case_neg_take.hpp"
+#include "case_dbl_stride.hpp"
+#include "case_fl_indexed.hpp"
+#include "case_fl_take.hpp"
+#include "case_fl_join.hpp"
+#include "case_at_section_index1.hpp"
+#include "case_at_section_size.hpp"
+#include "case_at_section_index1_inverted.hpp"
+#include "case_at_section_else.hpp"
+#include "case_at_section_inverted_else.hpp"
+#include "case_lp_section_first.hpp"
+#include "case_lp_inverted_first.hpp"
+#include "case_fl_rev_take_last.hpp"
+#include "case_fl_size.hpp"
+#include "case_fl_size_in_loop.hpp"
+#include "case_stride_zero.hpp"
+#include "case_join_continue_last.hpp"
 #include "case_cmp_string_int.hpp"
 #include "case_cmp_invalid_string.hpp"
 #include "case_cmp_string_float.hpp"
@@ -152,6 +250,13 @@
 #include "case_string_take_control_guard.hpp"
 #include "case_string_reverse_control_guard.hpp"
 #include "case_string_stride_control_guard.hpp"
+#include "case_stride_skip_pipeline.hpp"
+#include "case_stride_skip_rev_pipeline.hpp"
+#include "case_join_empty_sep.hpp"
+#include "case_if_loop_foo_real_field.hpp"
+#include "case_cmp_loop_index_self.hpp"
+#include "case_cmp_score_target_var_rhs.hpp"
+#include "case_cmp_parent_index_eq_zero.hpp"
 
 /** test_codegen_live_partials.cpp（別 TU）で検証する partial ケースの数 */
 int run_partial_loop_checks(CaseData const& d, CaseData const& d2);
@@ -160,7 +265,9 @@ int run_partial_toplevel_checks(CaseData const& d, CaseData const& d2);
 int run_partial_scope_ref_checks(CaseData const& d, CaseData const& d2);
 int run_partial_loop_parent_checks(CaseData const& d, CaseData const& d2);
 int run_partial_sec_else_checks(CaseData const& d, CaseData const& d2);
+int run_partial_error_key_checks(CaseData const& d, CaseData const& d2);
 int run_namespace_composition_checks(CaseData const& d);
+int run_binding_regression_checks();
 
 int main() {
   // truthy 側データセット
@@ -189,6 +296,31 @@ int main() {
   d_empty.name.clear();
   d_empty.items[0].name.clear();
   d_empty.items[1].name.clear();
+  CaseLoopData loop_d;
+  CaseLoopData loop_d2;
+  for (auto& it : loop_d2.items) it.loop.foo.clear();
+  loop_d2.loop.foo.clear();
+  CaseMapData map_d;
+  CaseMapData map_d2;
+  map_d2.config.clear();
+  CaseRootLoopData root_loop_d;
+  CaseRootLoopData root_loop_d2;
+  CaseListData list_d;
+  CaseListData list_d2;
+  list_d2.items.clear();
+  CasePairData pair_d;
+  CasePairData pair_d2;
+  pair_d2.pairs.clear();
+  CaseParentSizeData parent_size_d;
+  CaseParentSizeData parent_size_d2;
+  parent_size_d2.items.clear();
+  CaseForwardData fwd_d;
+  CaseForwardData fwd_d2;
+  fwd_d2.items.clear();
+  CaseScalarParentData scalar_parent_d;
+  CaseScalarParentData scalar_parent_d2;
+  scalar_parent_d2.items.clear();
+
   CaseStringViewData view_data;
   CaseStringViewData empty_view_data{.short_text = {}};
   CaseStringPointerData ptr_data;
@@ -379,6 +511,95 @@ int main() {
     [](auto const& data) { return generated::case_cmp_string_literal(data); });
   live_check("compare empty string", "{{#if name == \"\"}}Y{{else}}N{{/if}}", d, d_empty,
     [](auto const& data) { return generated::case_cmp_empty_string(data); });
+  live_expect_check("compare float literal rhs/true", "{{#if ratio == 1.5}}Y{{else}}N{{/if}}", "Y", d, d,
+    [](auto const& data) { return generated::case_cmp_float_rhs(data); });
+  live_expect_check("compare size rhs/true", "{{#if qty == tags.size}}Y{{else}}N{{/if}}", "Y", d, d,
+    [](auto const& data) { return generated::case_cmp_size_rhs(data); });
+  live_check("binding self", "{{#items}}[{{items}}]{{/items}}", d, d2,
+    [](auto const& data) { return generated::case_bind_self(data); });
+  live_check("binding ancestor", "{{#tags}}{{#items}}<{{tags}}>{{/items}}{{/tags}}", d, d2,
+    [](auto const& data) { return generated::case_bind_ancestor(data); });
+  live_expect_check("root size", "{{root.items.size}}{{#items}} {{root.items.size}}{{/items}}", "2 2 2", d, d,
+    [](auto const& data) { return generated::case_size_root(data); });
+  /** d.qty=3 → add(1)=4 → repeat(2)="44"。逆順（repeat → add）だと "55" になるため順序検証になる */
+  live_expect_check("mixed filter order", "{{qty | add(1) | repeat(2)}}", "44", d, d,
+    [](auto const& data) { return generated::case_filter_mixed_order(data); });
+  live_expect_check("mixed filter order/falsy", "{{qty | add(1) | repeat(2)}}", "55", d2, d2,
+    [](auto const& data) { return generated::case_filter_mixed_order(data); });
+  live_expect_check("negative filter arg", "{{qty | add(-1)}}", "2", d, d,
+    [](auto const& data) { return generated::case_filter_negative_arg(data); });
+  live_expect_check("root reference paths",
+    "{{#items}}{{root.items.size}}{{/items}}|{{root.items.size | add(10)}}|{{#items}}{{#if root.items.size == 2}}Y{{else}}N{{/if}}{{/items}}|{{#items}}{{#root.tags}}{{.}}{{/root.tags}}{{/items}}|{{#items}}{{root.name}}{{/items}}",
+    "22|12|YY|t1t2t3t1t2t3|RR", d, d,
+    [](auto const& data) { return generated::case_root_paths(data); });
+  live_expect_check("constant fold mixed order", "{{ \"3\" | add(1) | repeat(2) }}", "44", d, d,
+    [](auto const& data) { return generated::case_constfold_mixed(data); });
+  {
+    CaseUnsignedData u;
+    live_expect_check("compare unsigned mix",
+      "{{#if zero < umax}}Y{{else}}N{{/if}}{{#if umax > zero}}Y{{else}}N{{/if}}{{#if big > 0}}Y{{else}}N{{/if}}{{#if umax > big}}Y{{else}}N{{/if}}",
+      "YYYY", u, [](auto const& data) { return generated::case_cmp_unsigned_mix(data); });
+    live_expect_check("compare optional unsigned64",
+      "{{#if umax == opt_umax}}Y{{else}}N{{/if}}", "Y", u,
+      [](auto const& data) { return generated::case_cmp_optional_u64(data); });
+    live_expect_check("compare double vs unsigned64",
+      "{{#if dmax == umax}}Y{{else}}N{{/if}}", "Y", u,
+      [](auto const& data) { return generated::case_cmp_double_u64(data); });
+    live_expect_check("compare string vs unsigned64",
+      "{{#if smax == umax}}Y{{else}}N{{/if}}", "Y", u,
+      [](auto const& data) { return generated::case_cmp_string_u64(data); });
+    live_expect_check("compare unsigned64 vs dynamic u64 string",
+      "{{#if umax == smax2}}Y{{else}}N{{/if}}{{#if umax > smax2}}Y{{else}}N{{/if}}", "NY", u,
+      [](auto const& data) { return generated::case_cmp_u64_dynamic_str(data); });
+    live_expect_check("compare u64 string vs float",
+      "{{#if near_u64 == rounded_u64}}Y{{else}}N{{/if}}{{#if near_u64 == 12724082419301259838.0}}Y{{else}}N{{/if}}", "YN", u,
+      [](auto const& data) { return generated::case_cmp_u64_float_string(data); });
+    live_expect_check("compare enum vs u64 string",
+      "{{#if level_n < smax2}}Y{{else}}N{{/if}}", "Y", u,
+      [](auto const& data) { return generated::case_cmp_enum_u64_string(data); });
+    live_expect_check("compare uint64 literal near max",
+      "{{#if umax2 == 18446744073709551615}}Y{{else}}N{{/if}}", "N", u,
+      [](auto const& data) { return generated::case_cmp_u64_literal_near(data); });
+    live_expect_check("compare uint64 literal less",
+      "{{#if umax2 < 18446744073709551615}}Y{{else}}N{{/if}}", "Y", u,
+      [](auto const& data) { return generated::case_cmp_u64_literal_lt(data); });
+    live_expect_check("compare string vs uint64 literal",
+      "{{#if smax2 < 18446744073709551615}}Y{{else}}N{{/if}}", "Y", u,
+      [](auto const& data) { return generated::case_cmp_str_u64_literal(data); });
+    live_expect_check("compare int64 literal min",
+      "{{#if lmin == -9223372036854775808}}Y{{else}}N{{/if}}", "Y", u,
+      [](auto const& data) { return generated::case_cmp_i64_literal_min(data); });
+  }
+  live_expect_check("logical if root &&", "{{#if root.active && root.qty}}Y{{else}}N{{/if}}", "Y", d,
+    [](auto const& data) { return generated::case_logic_root(data); });
+  live_expect_check("logical if !root", "{{#if !root.active}}Y{{else}}N{{/if}}", "N", d,
+    [](auto const& data) { return generated::case_logic_not_root(data); });
+  live_expect_check("pluralize empty str1", "{{qty | pluralize(\"\", \"items\")}}", "items", d,
+    [](auto const& data) { return generated::case_pluralize_empty(data); });
+  live_expect_check("compare exponent literal", "{{#if ratio == 1.5e0}}Y{{else}}N{{/if}}", "Y", d, d,
+    [](auto const& data) { return generated::case_cmp_exponent(data); });
+  {
+    CaseData huge = d;
+    huge.invalid_numeric = std::string(400, '9');
+    live_expect_check("compare huge numeric string", "{{#if invalid_numeric > 0}}Y{{else}}N{{/if}}", "N", huge,
+      [](auto const& data) { return generated::case_cmp_huge_string(data); });
+  }
+  live_expect_check("compare size rhs/false", "{{#if qty == tags.size}}Y{{else}}N{{/if}}", "N", d2, d2,
+    [](auto const& data) { return generated::case_cmp_size_rhs(data); });
+  live_expect_check("compare float literal rhs/false", "{{#if ratio == 1.5}}Y{{else}}N{{/if}}", "N", d2, d2,
+    [](auto const& data) { return generated::case_cmp_float_rhs(data); });
+  live_expect_check("size in if/true", "{{#if items.size}}Y{{else}}N{{/if}}", "Y", d, d,
+    [](auto const& data) { return generated::case_size_if(data); });
+  live_expect_check("size in if/false", "{{#if items.size}}Y{{else}}N{{/if}}", "N", d2, d2,
+    [](auto const& data) { return generated::case_size_if(data); });
+  live_expect_check("size in compare/true", "{{#if items.size == 2}}Y{{else}}N{{/if}}", "Y", d, d,
+    [](auto const& data) { return generated::case_size_cmp(data); });
+  live_expect_check("size in compare/false", "{{#if items.size == 2}}Y{{else}}N{{/if}}", "N", d2, d2,
+    [](auto const& data) { return generated::case_size_cmp(data); });
+  live_expect_check("size in section/true", "{{#items.size}}Y{{else}}N{{/items.size}}", "Y", d, d,
+    [](auto const& data) { return generated::case_size_section(data); });
+  live_expect_check("size in section/false", "{{#items.size}}Y{{else}}N{{/items.size}}", "N", d2, d2,
+    [](auto const& data) { return generated::case_size_section(data); });
   live_check("compare this string", "{{#tags}}{{#if this == \"t1\"}}Y{{else}}N{{/if}}{{/tags}}", d, d2,
     [](auto const& data) { return generated::case_cmp_this_string(data); });
   live_check("compare loop index", "{{#items}}{{#if loop.index == 0}}F{{else}}N{{/if}}{{/items}}", d, d2,
@@ -439,6 +660,38 @@ int main() {
                        "{{#items}}{{#tags}}{{loop.parent.name}}|{{/tags}}{{/items}}",
                        d, d2,
     [](auto const& data) { return generated::case_loop_parent_emit_nonmeta(data); });
+  live_check("emit bare loop.parent",
+                       "{{#items}}{{#tags}}[{{loop.parent}}]{{/tags}}{{/items}}",
+                       d, d2,
+    [](auto const& data) { return generated::case_loop_parent_emit_bare(data); });
+  live_check("emit unknown loop attribute",
+                       "{{#items}}[{{loop.foo}}]{{/items}}",
+                       d, d2,
+    [](auto const& data) { return generated::case_loop_unknown_emit(data); });
+  live_check("if bare loop.parent",
+                       "{{#items}}{{#tags}}{{#if loop.parent}}Y{{else}}N{{/if}}{{/tags}}{{/items}}",
+                       d, d2,
+    [](auto const& data) { return generated::case_loop_parent_if_bare(data); });
+  live_check("if unknown loop attribute",
+                       "{{#items}}{{#if loop.foo}}Y{{else}}N{{/if}}{{/items}}",
+                       d, d2,
+    [](auto const& data) { return generated::case_loop_unknown_if(data); });
+  live_check("section unknown loop attribute",
+                       "{{#items}}{{#loop.foo}}X{{else}}E{{/loop.foo}}|{{/items}}",
+                       d, d2,
+    [](auto const& data) { return generated::case_loop_unknown_section(data); });
+  live_check("section bare loop.parent",
+                       "{{#items}}{{#tags}}{{#loop.parent}}X{{else}}E{{/loop.parent}}|{{/tags}}{{/items}}",
+                       d, d2,
+    [](auto const& data) { return generated::case_loop_parent_section_bare(data); });
+  live_check("inverted unknown loop attribute",
+                       "{{#items}}{{^loop.foo}}X{{/loop.foo}}|{{/items}}",
+                       d, d2,
+    [](auto const& data) { return generated::case_loop_unknown_inverted(data); });
+  live_check("inverted bare loop.parent",
+                       "{{#items}}{{#tags}}{{^loop.parent}}X{{/loop.parent}}|{{/tags}}{{/items}}",
+                       d, d2,
+    [](auto const& data) { return generated::case_loop_parent_inverted_bare(data); });
   live_check("if loop.parent.index",
                        "{{#items}}{{#tags}}{{#if loop.parent.index == 0}}P{{else}}N{{/if}}{{/tags}}{{/items}}",
                        d, d2,
@@ -455,6 +708,380 @@ int main() {
                        "{{#items}}{{#tags}}{{^loop.parent.is_first}}N{{/loop.parent.is_first}}{{/tags}}{{/items}}",
                        d, d2,
     [](auto const& data) { return generated::case_loop_parent_inverted_first(data); });
+  live_check("emit real loop.foo field",
+                       "{{#items}}[{{loop.foo}}]{{/items}}",
+                       loop_d, loop_d2,
+    [](auto const& data) { return generated::case_loop_real_emit(data); });
+  live_check("raw emit real loop.foo field",
+                       "{{#items}}[{{{loop.foo}}}]{{/items}}",
+                       loop_d, loop_d2,
+    [](auto const& data) { return generated::case_loop_real_raw(data); });
+  live_check("size of real loop.foo field",
+                       "{{#items}}[{{loop.foo.size}}]{{/items}}",
+                       loop_d, loop_d2,
+    [](auto const& data) { return generated::case_loop_real_size(data); });
+  live_check("section real loop.foo field",
+                       "{{#items}}{{#loop.foo}}X{{else}}E{{/loop.foo}}|{{/items}}",
+                       loop_d, loop_d2,
+    [](auto const& data) { return generated::case_loop_real_section(data); });
+  live_check("inverted real loop.foo field",
+                       "{{#items}}{{^loop.foo}}X{{else}}E{{/loop.foo}}|{{/items}}",
+                       loop_d, loop_d2,
+    [](auto const& data) { return generated::case_loop_real_inverted(data); });
+  live_check("if unknown loop.foo on map section",
+                       "{{#config}}{{#if loop.foo}}Y{{else}}N{{/if}}{{/config}}",
+                       map_d, map_d2,
+    [](auto const& data) { return generated::case_loop_unknown_map_if(data); });
+  live_check("nested if unknown loop.foo on list",
+                       "{{#items}}{{#tags}}{{#if loop.foo}}Y{{else}}N{{/if}}{{/tags}}{{/items}}",
+                       d, d2,
+    [](auto const& data) { return generated::case_loop_unknown_nested_if(data); });
+  live_check("unknown loop.foo section else with break",
+                       "{{#loop.foo}}A{{else}}{{#break}}B{{/loop.foo}}TAIL",
+                       d, d2,
+    [](auto const& data) { return generated::case_loop_unknown_top_else_break(data); });
+  live_check("break in else of real loop.foo propagates",
+                       "{{#items}}[{{#loop.foo}}A{{else}}{{#break}}B{{/loop.foo}}]{{/items}}TAIL",
+                       loop_d, loop_d2,
+    [](auto const& data) { return generated::case_loop_real_break_else(data); });
+  live_check("continue in else of real loop.foo propagates",
+                       "{{#items}}[{{#loop.foo}}A{{else}}{{#continue}}B{{/loop.foo}}]{{/items}}TAIL",
+                       loop_d, loop_d2,
+    [](auto const& data) { return generated::case_loop_real_continue_else(data); });
+  live_check("emit root-only loop.foo stays silent",
+                       "{{#items}}[{{loop.foo}}]{{/items}}",
+                       root_loop_d, root_loop_d2,
+    [](auto const& data) { return generated::case_loop_root_only_emit(data); });
+  live_check("size of root-only loop.foo stays silent",
+                       "{{#items}}[{{loop.foo.size}}]{{/items}}",
+                       root_loop_d, root_loop_d2,
+    [](auto const& data) { return generated::case_loop_root_only_size(data); });
+  live_check("section root-only loop.foo falls back to root",
+                       "{{#items}}{{#loop.foo}}X{{else}}E{{/loop.foo}}{{/items}}",
+                       root_loop_d, root_loop_d2,
+    [](auto const& data) { return generated::case_loop_root_only_section(data); });
+  live_check("inverted root-only loop.foo falls back to root",
+                       "{{#items}}{{^loop.foo}}X{{else}}Y{{/loop.foo}}{{/items}}",
+                       root_loop_d, root_loop_d2,
+    [](auto const& data) { return generated::case_loop_root_only_inverted(data); });
+  live_check("emit loop.foo on map mapped value",
+                       "{{#config}}[{{loop.foo}}]{{/config}}",
+                       map_d, map_d2,
+    [](auto const& data) { return generated::case_loop_map_emit(data); });
+  live_check("section loop.foo on map mapped value",
+                       "{{#config}}{{#loop.foo}}X{{else}}E{{/loop.foo}}{{/config}}",
+                       map_d, map_d2,
+    [](auto const& data) { return generated::case_loop_map_section(data); });
+  live_check("filter on real loop.foo",
+                       "{{#items}}{{loop.foo | upper}}{{/items}}",
+                       loop_d, loop_d2,
+    [](auto const& data) { return generated::case_loop_filt_upper(data); });
+  live_check("emit loop.parent.size",
+                       "{{#items}}{{#tags}}{{loop.parent.size}}/{{/tags}}{{/items}}",
+                       d, d2,
+    [](auto const& data) { return generated::case_loop_parent_emit_size(data); });
+  live_generated_check("emit loop.parent.size explicit value", "2/2/2/2/2/2/", d,
+    [](auto const& data) { return generated::case_loop_parent_emit_size(data); });
+  live_check("loop.index on map section",
+                       "{{#config}}{{loop.index}}:{{name}} {{/config}}",
+                       map_d, map_d2,
+    [](auto const& data) { return generated::case_map_meta_index(data); });
+  live_check("loop.index on list section",
+                       "{{#items}}{{loop.index}}:{{name}} {{/items}}",
+                       list_d, list_d2,
+    [](auto const& data) { return generated::case_list_meta_index(data); });
+  live_check("loop.index on filtered list section",
+                       "{{#items | take(1)}}{{loop.index}}{{/items}}",
+                       list_d, list_d2,
+    [](auto const& data) { return generated::case_list_filtered_meta(data); });
+  live_check("filtered map section yields mapped value",
+                       "{{#config | take(1)}}{{name}}{{/config}}",
+                       map_d, map_d2,
+    [](auto const& data) { return generated::case_map_filtered_value(data); });
+  live_check("raw emit of known loop metadata stays silent",
+                       "{{#items}}{{{loop.index}}}{{/items}}",
+                       list_d, list_d2,
+    [](auto const& data) { return generated::case_raw_loop_meta(data); });
+  live_check("raw emit of loop.parent.size",
+                       "{{#items}}{{#tags}}{{{loop.parent.size}}}{{/tags}}{{/items}}",
+                       d, d2,
+    [](auto const& data) { return generated::case_raw_parent_meta(data); });
+  live_check("loop.foo on vector of pair stays silent",
+                       "{{#pairs}}[{{loop.foo}}]{{/pairs}}",
+                       pair_d, pair_d2,
+    [](auto const& data) { return generated::case_vector_pair_loop_field(data); });
+  live_check("loop.parent.size falls back to real root field",
+                       "{{loop.parent.size}}",
+                       parent_size_d, parent_size_d2,
+    [](auto const& data) { return generated::case_parent_size_root_field(data); });
+  live_generated_check("loop.parent.size root field explicit value", "REALSIZE", parent_size_d,
+    [](auto const& data) { return generated::case_parent_size_root_field(data); });
+  {
+    /** NTTP (render<>) の回帰: ct コンパイラの loop.parent.* / .size 分類とネストセクション */
+    ++live_test_count;
+    CaseParentSizeData np;
+    auto vm_n = injamm::engine<CaseParentSizeData>{"{{#items}}{{#tags}}[{{loop.parent.index}}:{{loop.parent.size}}]{{/tags}}{{/items}}"}.render(np);
+    auto nt_n = injamm::render<"{{#items}}{{#tags}}[{{loop.parent.index}}:{{loop.parent.size}}]{{/tags}}{{/items}}">(np);
+    auto vm_s = injamm::engine<CaseData>{"{{#active}}Y{{else}}N{{/active}}"}.render(d);
+    auto nt_s = injamm::render<"{{#active}}Y{{else}}N{{/active}}">(d);
+    auto vm_i = injamm::engine<CaseData>{"{{#items}}[{{loop.index}}:{{loop.size}}]{{/items}}"}.render(d);
+    auto nt_i = injamm::render<"{{#items}}[{{loop.index}}:{{loop.size}}]{{/items}}">(d);
+    bool const ok = vm_n && nt_n && *vm_n == *nt_n && vm_s && nt_s && *vm_s == *nt_s && vm_i && nt_i && *vm_i == *nt_i;
+    if (ok) {
+      std::cout << "PASS [NTTP nested/scalar loop metadata]\n";
+      ++live_pass_count;
+    } else {
+      std::cerr << "FAIL [NTTP nested/scalar loop metadata] vm_n=" << (vm_n ? *vm_n : "ERR")
+                << " nt_n=" << (nt_n ? *nt_n : "ERR") << "\n";
+    }
+  }
+  live_check("scalar section keeps outer loop as parent",
+                       "{{#items}}{{#on}}T{{else}}{{loop.parent.size}}{{/on}}{{/items}}",
+                       scalar_parent_d, scalar_parent_d2,
+    [](auto const& data) { return generated::case_scalar_section_parent_meta(data); });
+  live_check("optional section keeps outer loop as parent",
+                       "{{#items}}{{#opt_limit}}{{loop.parent.size}}{{/opt_limit}}{{/items}}",
+                       scalar_parent_d, scalar_parent_d2,
+    [](auto const& data) { return generated::case_optional_section_parent_meta(data); });
+  live_check("string section creates child loop context",
+                       "{{#items}}{{#name}}{{loop.parent.size}}{{/name}}{{/items}}",
+                       scalar_parent_d, scalar_parent_d2,
+    [](auto const& data) { return generated::case_string_section_parent_meta(data); });
+  live_check("optional section inherits outer loop index",
+                       "{{#items}}{{#opt_limit}}{{loop.index}}{{/opt_limit}}{{/items}}",
+                       scalar_parent_d, scalar_parent_d2,
+    [](auto const& data) { return generated::case_optional_section_loop_index(data); });
+  live_check("nested sections resolve loop.parent metadata",
+                       "{{#items}}{{#tags}}[{{loop.parent.index}}:{{loop.parent.size}}]{{/tags}}{{/items}}",
+                       parent_size_d, parent_size_d2,
+    [](auto const& data) { return generated::case_nested_section_parent_meta(data); });
+  live_generated_check("nested loop.parent metadata explicit value", "[0:2][0:2][0:2][1:2][1:2][1:2]", parent_size_d,
+    [](auto const& data) { return generated::case_nested_section_parent_meta(data); });
+  live_check("section over real loop.parent.size field",
+                       "{{#loop.parent.size}}X{{else}}E{{/loop.parent.size}}|",
+                       parent_size_d, parent_size_d2,
+    [](auto const& data) { return generated::case_lps_section_real(data); });
+  live_check("inverted over real loop.parent.size field",
+                       "{{^loop.parent.size}}X{{else}}Y{{/loop.parent.size}}|",
+                       parent_size_d, parent_size_d2,
+    [](auto const& data) { return generated::case_lps_inverted_real(data); });
+  live_generated_check("section real loop.parent.size explicit value", "X|", parent_size_d,
+    [](auto const& data) { return generated::case_lps_section_real(data); });
+  live_generated_check("inverted real loop.parent.size explicit value", "Y|", parent_size_d,
+    [](auto const& data) { return generated::case_lps_inverted_real(data); });
+  live_generated_check("loop.index on map explicit value", "0:c1 1:c2 ", map_d,
+    [](auto const& data) { return generated::case_map_meta_index(data); });
+  live_check("negative take is clamped to zero",
+                       "{{#items | take(-1)}}{{name}}{{/items}}",
+                       d, d2,
+    [](auto const& data) { return generated::case_neg_take(data); });
+  live_check("last stride op wins",
+                       "{{#items | stride(2,1) | stride(1,1)}}{{name}}{{/items}}",
+                       d, d2,
+    [](auto const& data) { return generated::case_dbl_stride(data); });
+  live_check("forward_list indexed section uses pre-scanned size",
+                       "{{#items}}{{loop.index}}:{{name}} {{/items}}",
+                       fwd_d, fwd_d2,
+    [](auto const& data) { return generated::case_fl_indexed(data); });
+  live_check("forward_list filtered section",
+                       "{{#items | take(2)}}{{name}}{{/items}}",
+                       fwd_d, fwd_d2,
+    [](auto const& data) { return generated::case_fl_take(data); });
+  live_check("forward_list join section",
+                       "{{#items | join(\",\")}}{{name}}{{/items}}",
+                       fwd_d, fwd_d2,
+    [](auto const& data) { return generated::case_fl_join(data); });
+  live_generated_check("forward_list indexed explicit value", "0:f1 1:f2 2:f3 ", fwd_d,
+    [](auto const& data) { return generated::case_fl_indexed(data); });
+  live_check("loop.index1 section",
+                       "{{#items}}{{#loop.index1}}A{{/loop.index1}}{{/items}}",
+                       d, d2,
+    [](auto const& data) { return generated::case_at_section_index1(data); });
+  live_check("loop.size section",
+                       "{{#items}}{{#loop.size}}S{{/loop.size}}{{/items}}",
+                       d, d2,
+    [](auto const& data) { return generated::case_at_section_size(data); });
+  live_check("loop.index1 inverted section",
+                       "{{#items}}{{^loop.index1}}X{{/loop.index1}}{{/items}}",
+                       d, d2,
+    [](auto const& data) { return generated::case_at_section_index1_inverted(data); });
+  live_check("loop.is_first section else",
+                       "{{#items}}{{#loop.is_first}}F{{else}}N{{/loop.is_first}}{{/items}}",
+                       d, d2,
+    [](auto const& data) { return generated::case_at_section_else(data); });
+  live_check("loop.is_first inverted section else",
+                       "{{#items}}{{^loop.is_first}}N{{else}}F{{/loop.is_first}}{{/items}}",
+                       d, d2,
+    [](auto const& data) { return generated::case_at_section_inverted_else(data); });
+  {
+    CaseNestData nest_d;
+    CaseNestData nest_d2;
+    nest_d2.tags.clear();
+    live_check("loop.parent metadata section",
+                         "{{#tags}}{{#elems}}{{#loop.parent.is_first}}P{{else}}E{{/loop.parent.is_first}}{{name}}{{/elems}}{{/tags}}",
+                         nest_d, nest_d2,
+      [](auto const& data) { return generated::case_lp_section_first(data); });
+    live_check("loop.parent metadata inverted section",
+                         "{{#tags}}{{#elems}}{{^loop.parent.is_first}}N{{/loop.parent.is_first}}{{name}}{{/elems}}{{/tags}}",
+                         nest_d, nest_d2,
+      [](auto const& data) { return generated::case_lp_inverted_first(data); });
+  }
+  {
+    CaseForwardData fwd_d;
+    CaseForwardData fwd_d2;
+    fwd_d2.items.clear();
+    live_check("forward_list reverse take_last",
+                         "{{#items | reverse | take_last(2)}}{{name}}{{/items}}",
+                         fwd_d, fwd_d2,
+      [](auto const& data) { return generated::case_fl_rev_take_last(data); });
+    live_check("forward_list size",
+                         "{{items.size}}",
+                         fwd_d, fwd_d2,
+      [](auto const& data) { return generated::case_fl_size(data); });
+    live_check("forward_list size in loop",
+                         "{{#items}}[{{items.size}}]{{/items}}",
+                         fwd_d, fwd_d2,
+      [](auto const& data) { return generated::case_fl_size_in_loop(data); });
+  }
+  live_check("stride(0,0) section",
+                       "{{#items | stride(0,0)}}{{name}}{{/items}}",
+                       d, d2,
+    [](auto const& data) { return generated::case_stride_zero(data); });
+  live_check("join continue last",
+                       "{{#items | join(\",\")}}{{#if loop.is_last}}{{#continue}}{{/if}}{{name}}{{/items}}Z",
+                       d, d2,
+    [](auto const& data) { return generated::case_join_continue_last(data); });
+  live_generated_check("loop.index1 section explicit value", "AA", d,
+    [](auto const& data) { return generated::case_at_section_index1(data); });
+  {
+    /** フィルタは左から右に合成される（stride(1,1) で [1,3,5] → skip(1) で [3,5]）。
+     *  VM/AOT が同時に誤る（旧実装の rel 基準 stride）のを明示期待値で検出する。 */
+    CaseStrideData stride_d;
+    live_expect_check("stride|skip pipeline explicit value", "{{#items | stride(1,1) | skip(1)}}{{this}}{{/items}}",
+                      "35", stride_d,
+      [](CaseStrideData const& data) { return generated::case_stride_skip_pipeline(data); });
+    live_expect_check("reverse|stride|skip pipeline explicit value", "{{#items | reverse | stride(1,1) | skip(1)}}{{this}}{{/items}}",
+                      "42", stride_d,
+      [](CaseStrideData const& data) { return generated::case_stride_skip_rev_pipeline(data); });
+    /** join("") 空区切り: 区切りなしだが join パス（VM と同一規則）で連結する */
+    live_expect_check("join empty separator explicit value", "{{#items | join(\"\")}}{{name}}{{/items}}",
+                      "ab", d,
+      [](auto const& data) { return generated::case_join_empty_sep(data); });
+    /** 未知 loop.*（loop.foo）は実在フィールド走査で解決する（要素内 loop.foo = "REAL"） */
+    live_expect_check("if loop.foo real field explicit value", "{{#items}}{{#if loop.foo}}[{{name}}]{{else}}N{{/if}}{{/items}}",
+                      "[a][b]", loop_d,
+      [](CaseLoopData const& data) { return generated::case_if_loop_foo_real_field(data); });
+    /** loop.index == loop.index は恒真（両辺ともループメタ数値化） */
+    live_expect_check("cmp loop.index == loop.index explicit value", "{{#items}}{{#if loop.index == loop.index}}Y{{else}}N{{/if}}{{/items}}",
+                      "YYYYYY", stride_d,
+      [](CaseStrideData const& data) { return generated::case_cmp_loop_index_self(data); });
+    /** 非ルート変数 RHS（要素 score == root target）は実行時解決 */
+    CaseScoreData score_d;
+    live_expect_check("cmp score == target (variable rhs) explicit value", "{{#items}}{{#if score == target}}Y{{else}}N{{/if}}{{/items}}",
+                      "NYN", score_d,
+      [](CaseScoreData const& data) { return generated::case_cmp_score_target_var_rhs(data); });
+    /** loop.parent.index == 0 は親ループの index メタ値と比較 */
+    CaseNestedTagsData nested_tags_d;
+    live_expect_check("cmp loop.parent.index == 0 explicit value", "{{#items}}{{#tags}}{{#if loop.parent.index == 0}}P{{else}}N{{/if}}{{/tags}}{{/items}}",
+                      "PPNN", nested_tags_d,
+      [](CaseNestedTagsData const& data) { return generated::case_cmp_parent_index_eq_zero(data); });
+  }
+  {
+    /** move-only 要素（list）の通常/join/reverse/take/stride セクション（VM・AOT・明示期待値）。
+     *  join は全反復可能コンテナ（list を含む）で区切りを出力する（VM と同一規則）。 */
+    struct mo_check_t {
+      const char* name;
+      const char* tmpl;
+      const char* expect;
+      std::expected<std::string, injamm::error_ctx> (*gen)(CaseMoveListData const&);
+    };
+    CaseMoveListData md;
+    md.items.push_back(CaseMoveItem{"m1", nullptr});
+    md.items.push_back(CaseMoveItem{"m2", nullptr});
+    md.items.push_back(CaseMoveItem{"m3", nullptr});
+    auto const checks = std::vector<mo_check_t>{
+      {"move-only plain  ", "{{#items}}{{name}}{{/items}}", "m1m2m3",
+       [](CaseMoveListData const& d) { return generated::case_mo_plain(d); }},
+      {"move-only join   ", "{{#items | join(\",\")}}{{name}}{{/items}}", "m1,m2,m3",
+       [](CaseMoveListData const& d) { return generated::case_mo_join(d); }},
+      {"move-only reverse", "{{#items | reverse}}{{name}}{{/items}}", "m3m2m1",
+       [](CaseMoveListData const& d) { return generated::case_mo_reverse(d); }},
+      {"move-only take   ", "{{#items | take(1)}}{{name}}{{/items}}", "m1",
+       [](CaseMoveListData const& d) { return generated::case_mo_take(d); }},
+      {"move-only stride ", "{{#items | stride(1,1)}}{{name}}{{/items}}", "m1m3",
+       [](CaseMoveListData const& d) { return generated::case_mo_stride(d); }},
+    };
+    for (auto const& c : checks) {
+      ++live_test_count;
+      auto vm_r = injamm::engine<CaseMoveListData>{std::string(c.tmpl)}.render(md);
+      auto cg_r = c.gen(md);
+      if (vm_r && cg_r && *vm_r == c.expect && *cg_r == c.expect) {
+        std::cout << "PASS [" << c.name << " VM/AOT/explicit]\n";
+        ++live_pass_count;
+      } else {
+        std::cerr << "FAIL [" << c.name << "] vm=" << (vm_r ? *vm_r : "ERR")
+                  << " cg=" << (cg_r ? *cg_r : "ERR") << " expect=" << c.expect << "\n";
+      }
+    }
+  }
+  {
+    /** VM も codegen もループ内の既知 loop メタへのフィルタ適用は unknown_key エラー（ec も一致） */
+    ++live_test_count;
+    injamm::engine<CaseData> eng{"{{#items}}{{loop.index | upper}}{{/items}}"};
+    auto vm_r = eng.render(d);
+    auto cg_r = generated::case_filter_loop_meta_absent(d);
+    if (!vm_r && !cg_r && vm_r.error().ec == cg_r.error().ec) {
+      std::cout << "PASS [filter on known loop metadata errors]\n";
+      ++live_pass_count;
+    } else {
+      std::cerr << "FAIL [filter on known loop metadata errors] vm_err=" << static_cast<bool>(vm_r)
+                << " cg_err=" << static_cast<bool>(cg_r) << "\n";
+    }
+  }
+  {
+    /** VM も codegen も loop.parent.size へのフィルタ適用は unknown_key エラー（ec も一致） */
+    ++live_test_count;
+    injamm::engine<CaseData> eng{"{{#items}}{{#tags}}{{loop.parent.size | upper}}{{/tags}}{{/items}}"};
+    auto vm_r = eng.render(d);
+    auto cg_r = generated::case_filter_parent_meta_absent(d);
+    if (!vm_r && !cg_r && vm_r.error().ec == cg_r.error().ec) {
+      std::cout << "PASS [filter on loop.parent.size errors]\n";
+      ++live_pass_count;
+    } else {
+      std::cerr << "FAIL [filter on loop.parent.size errors] vm_err=" << static_cast<bool>(vm_r)
+                << " cg_err=" << static_cast<bool>(cg_r) << "\n";
+    }
+  }
+  {
+    /** NTTP (render<>) の回帰: ct コンパイラの .size / loop.parent.size 分類 */
+    ++live_test_count;
+    auto vm1 = injamm::engine<CaseData>{"{{name.size}}"}.render(d);
+    auto nt1 = injamm::render<"{{name.size}}">(d);
+    auto vm2 = injamm::engine<CaseData>{"{{loop.parent.size}}"}.render(d);
+    auto nt2 = injamm::render<"{{loop.parent.size}}">(d);
+    if (vm1 && nt1 && *vm1 == *nt1 && vm2 && nt2 && *vm2 == *nt2) {
+      std::cout << "PASS [NTTP size and loop.parent.size classification]\n";
+      ++live_pass_count;
+    } else {
+      std::cerr << "FAIL [NTTP size and loop.parent.size classification]\n";
+    }
+  }
+  {
+    /** VM も codegen も未解決 loop.* へのフィルタ適用は unknown_key エラー。
+     *  ループ本体（void ラムダ）内では既存の partial と同じ規約でエラーを報告できないため、
+     *  トップレベルのケースでエラー一致を検証する。 */
+    ++live_test_count;
+    injamm::engine<CaseData> eng{"{{loop.foo | upper}}"};
+    auto vm_r = eng.render(d);
+    auto cg_r = generated::case_loop_filt_absent(d);
+    if (!vm_r && !cg_r) {
+      std::cout << "PASS [filter on unknown loop.foo errors]\n";
+      ++live_pass_count;
+    } else {
+      std::cerr << "FAIL [filter on unknown loop.foo errors] vm_err=" << static_cast<bool>(vm_r)
+                << " cg_err=" << static_cast<bool>(cg_r) << "\n";
+    }
+  }
   live_check("compare string and integer variable", "{{#if numeric == age}}Y{{else}}N{{/if}}", d, d2,
     [](auto const& data) { return generated::case_cmp_string_int(data); });
   live_check("compare invalid numeric string", "{{#if invalid_numeric == age}}Y{{else}}N{{/if}}", d, d2,
@@ -465,6 +1092,18 @@ int main() {
     [](auto const& data) { return generated::case_cmp_string_float(data); });
   live_check("compare integer and string variable", "{{#if qty == alias}}Y{{else}}N{{/if}}", d, d2,
     [](auto const& data) { return generated::case_cmp_int_string(data); });
+  live_check("compare integer and numeric string variable", "{{#if qty == numeric}}Y{{else}}N{{/if}}", d, d2,
+    [](auto const& data) { return generated::case_cmp_int_numeric_string(data); });
+  live_expect_check("join comma separator", "{{#tags | join(\",\")}}{{this}}{{/tags}}", "t1,t2,t3", d,
+    [](auto const& data) { return generated::case_join_comma_sep(data); });
+  live_expect_check("join continue after output",
+                    "{{#tags | join(\", \")}}<{{this}}>{{#if loop.index == 1}}{{#continue}}{{/if}}{{/tags}}",
+                    "<t1>, <t3>", d,
+    [](auto const& data) { return generated::case_join_continue_after_output(data); });
+  live_expect_check("filtered .size", "{{tags.size | add(10)}}", "13", d,
+    [](auto const& data) { return generated::case_size_filtered(data); });
+  live_expect_check("dotted .size in loop", "{{#items}}{{profile.name.size}}{{/items}}", "44", d,
+    [](auto const& data) { return generated::case_size_dotted_in_loop(data); });
   live_check("compare floating variables", "{{#if ratio >= ceiling}}Y{{else}}N{{/if}}", d, d2,
     [](auto const& data) { return generated::case_cmp_float_vars(data); });
   live_check("compare optional rhs", "{{#if qty == opt_limit}}Y{{else}}N{{/if}}", d, d2,
@@ -562,6 +1201,7 @@ int main() {
   live_test_count += run_partial_scope_ref_checks(d, d_partial_falsy);
   live_test_count += run_partial_loop_parent_checks(d, d2);
   live_test_count += run_partial_sec_else_checks(d, d2);
+  live_test_count += run_partial_error_key_checks(d, d2);
   live_check(
     "nested partial comparison loop context",
     "{{#partialdef inner}}{{#if this == \"t1\"}}T{{else}}N{{/if}}:"
@@ -583,6 +1223,7 @@ int main() {
     std::cerr << "FAIL [public partial comparison loop context]\n";
   }
   live_test_count += run_namespace_composition_checks(d);
+  live_test_count += run_binding_regression_checks();
 
   std::cout << "\n=== 結果: " << live_pass_count << "/" << live_test_count << " passed ===\n";
   return (live_pass_count == live_test_count) ? 0 : 1;

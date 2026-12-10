@@ -17,6 +17,8 @@
 #ifndef INJAMM_NO_ENUM_REGISTRY
 #include <enchantum/enchantum.hpp>
 #endif
+#include <limits>
+#include <optional>
 #include <string_view>
 #include <type_traits>
 
@@ -55,14 +57,33 @@ inline bool serialize_enum(Buffer& out, E value, bool raw) {
   return true;
 }
 
+/** @brief 列挙子名から enum の基底型値を narrowing なしで解決する */
+template <class E>
+  requires std::is_enum_v<E>
+inline constexpr auto enum_name_to_underlying(std::string_view name) noexcept
+    -> std::optional<std::underlying_type_t<E>> {
+#ifndef INJAMM_NO_ENUM_REGISTRY
+  if (auto ev = enchantum::cast<E>(name)) {
+    return static_cast<std::underlying_type_t<E>>(*ev);
+  }
+#endif
+  return std::nullopt;
+}
+
+/** @brief 列挙子名を long long へ変換する（long long 範囲外の unsigned 64bit 列挙値は nullopt） */
 template <class E>
   requires std::is_enum_v<E>
 inline constexpr auto enum_name_to_int(std::string_view name) noexcept -> std::optional<long long> {
-#ifndef INJAMM_NO_ENUM_REGISTRY
-  if (auto ev = enchantum::cast<E>(name)) {
-    return static_cast<long long>(static_cast<std::underlying_type_t<E>>(*ev));
+  if (auto ev = enum_name_to_underlying<E>(name)) {
+    using U = std::underlying_type_t<E>;
+    if constexpr (std::is_unsigned_v<U>) {
+      if (static_cast<unsigned long long>(*ev) >
+          static_cast<unsigned long long>(std::numeric_limits<long long>::max())) {
+        return std::nullopt;
+      }
+    }
+    return static_cast<long long>(*ev);
   }
-#endif
   return std::nullopt;
 }
 

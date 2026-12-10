@@ -110,10 +110,17 @@ enum class float_filter : std::uint8_t {
 };
 
 enum class compare_operand_kind : std::uint8_t {
-  none,
-  int_literal,
-  string_literal,
-  variable
+  none = 0,
+  int_literal,          /**< 整数リテラル（int_filters[0] = {eq, 値}） */
+  string_literal,       /**< 文字列リテラル（compare_rhs_text。空文字も有効） */
+  variable,             /**< 未解決変数（実行時に 値 → root → 外側ループ束縛 の順で解決） */
+  float_literal,        /**< 浮動小数リテラル（compare_rhs_float） */
+  field,                /**< コンパイル時に現在値フィールドへ解決済み（field_index 使用。実行時に値 → root） */
+  this_,                /**< this（現在要素）。ループ外では未解決（0 と比較しない） */
+  loop_special,         /**< loop.* メタ（compare_rhs_text を classify_special_var で分類）。ループ外では未解決 */
+  parent_loop_special,  /**< loop.parent.* メタ。親ループが無ければ未解決 */
+  int64_literal,        /**< signed 64bit 整数リテラル（compare_rhs_text に十進表現。int 範囲外） */
+  uint64_literal        /**< unsigned 64bit 整数リテラル（compare_rhs_text に十進表現。LLONG_MAX 超） */
 };
 
 /** @brief セクションフィルタオペコード種別 */
@@ -126,6 +133,11 @@ enum class section_filter_op_kind : std::uint8_t {
   stride = 5,      /**< 先頭 n 個を残し m 個飛ばすことを繰り返す */
   join = 7         /**< 要素間に separator (str_arg1) を挿入。arg1=separator 文字列ID */
 };
+
+/** @brief バイトコード形式のバージョン（v7-only）。
+ *  writer は常にこの値を出力し、全 reader は一致しない入力を即座に拒否する。
+ *  v1–v6 の .bc には互換読み込み・自動変換を提供しない（テンプレートから再生成する）。 */
+inline constexpr std::uint32_t bytecode_version = 7;
 
 struct bytecode;
 

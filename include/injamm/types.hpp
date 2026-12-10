@@ -117,9 +117,9 @@ constexpr source_location getSourceLocation(std::string_view source, std::size_t
  *  エラー発生位置とエラーコード、カスタムメッセージを保持する。
  */
 struct error_ctx {
-  std::size_t      position{};           /**< エラー発生位置（バイトオフセット） */
-  error_code       ec{error_code::none}; /**< エラーコード */
-  std::string_view custom_error_message; /**< カスタムエラーメッセージ */
+  std::size_t      position{};                  /**< エラー発生位置（バイトオフセット） */
+  error_code       ec{error_code::none};        /**< エラーコード */
+  std::string_view custom_error_message = {};   /**< カスタムエラーメッセージ */
 
   /** @brief エラーメッセージを生成する */
   [[nodiscard]] std::string message() const {

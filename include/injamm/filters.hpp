@@ -817,30 +817,53 @@ namespace injamm::detail {
 try_fold_string_constant(std::string_view key, bool raw,
                          std::vector<string_filter_entry> const& filters,
                          std::vector<int_filter_entry> const& int_filters,
-                         std::vector<float_filter_entry> const& float_filters) {
+                         std::vector<float_filter_entry> const& float_filters,
+                         std::vector<std::uint8_t> const& filter_order = {}) {
   auto str_val = parse_string_literal(key);
   if (!str_val) return std::nullopt;
 
   std::string result = std::move(*str_val);
   bool use_raw = raw;
 
-  for (auto const& f : filters) {
-    if (f.filter == string_filter::safe) { use_raw = true; continue; }
-    // to_json と format はランタイムで特殊処理されるため畳み込み不可
-    if (f.filter == string_filter::to_json || f.filter == string_filter::format)
-      return std::nullopt;
-    auto r = apply_string_filter(result, f);
-    if (!r) return std::nullopt;
-  }
-
-  for (auto const& f : int_filters) {
-    auto r = apply_int_filter(result, f);
-    if (!r) return std::nullopt;
-  }
-
-  for (auto const& f : float_filters) {
-    auto r = apply_float_filter(result, f);
-    if (!r) return std::nullopt;
+  /** 混在チェーンもテンプレート記述順で適用する（実行時と同一順）。filter_order が
+   *  空の旧経路は従来のグループ順。数値フィルタが文字列に適用できない場合は
+   *  畳み込み不可（ランタイムへ委譲）する。 */
+  std::size_t si2 = 0, ii2 = 0, fi2 = 0;
+  auto step = [&](std::uint8_t tag) -> bool {
+    switch (tag) {
+      case 0: {
+        auto const& f = filters[si2++];
+        if (f.filter == string_filter::safe) { use_raw = true; return true; }
+        // to_json と format はランタイムで特殊処理されるため畳み込み不可
+        if (f.filter == string_filter::to_json || f.filter == string_filter::format) return false;
+        return apply_string_filter(result, f).has_value();
+      }
+      case 1: return apply_int_filter(result, int_filters[ii2++]).has_value();
+      case 2: return apply_float_filter(result, float_filters[fi2++]).has_value();
+      default: return false;
+    }
+  };
+  if (!filter_order.empty()) {
+    for (auto tag : filter_order) {
+      if (!step(tag)) return std::nullopt;
+    }
+  } else {
+    for (auto const& f : filters) {
+      if (f.filter == string_filter::safe) { use_raw = true; continue; }
+      // to_json と format はランタイムで特殊処理されるため畳み込み不可
+      if (f.filter == string_filter::to_json || f.filter == string_filter::format)
+        return std::nullopt;
+      auto r = apply_string_filter(result, f);
+      if (!r) return std::nullopt;
+    }
+    for (auto const& f : int_filters) {
+      auto r = apply_int_filter(result, f);
+      if (!r) return std::nullopt;
+    }
+    for (auto const& f : float_filters) {
+      auto r = apply_float_filter(result, f);
+      if (!r) return std::nullopt;
+    }
   }
 
   if (!use_raw) {
