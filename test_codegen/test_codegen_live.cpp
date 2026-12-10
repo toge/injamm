@@ -44,7 +44,7 @@
 #include "case_cmp_lte_literal.hpp"
 #include "case_cmp_string_var.hpp"
 #include "case_cmp_int_numeric_string.hpp"
-#include "case_join_pipe_sep.hpp"
+#include "case_join_comma_sep.hpp"
 #include "case_join_continue_after_output.hpp"
 #include "case_size_filtered.hpp"
 #include "case_size_dotted_in_loop.hpp"
@@ -1094,8 +1094,8 @@ int main() {
     [](auto const& data) { return generated::case_cmp_int_string(data); });
   live_check("compare integer and numeric string variable", "{{#if qty == numeric}}Y{{else}}N{{/if}}", d, d2,
     [](auto const& data) { return generated::case_cmp_int_numeric_string(data); });
-  live_expect_check("join pipe separator", "{{#tags | join(\"|\")}}{{this}}{{/tags}}", "t1|t2|t3", d,
-    [](auto const& data) { return generated::case_join_pipe_sep(data); });
+  live_expect_check("join comma separator", "{{#tags | join(\",\")}}{{this}}{{/tags}}", "t1,t2,t3", d,
+    [](auto const& data) { return generated::case_join_comma_sep(data); });
   live_expect_check("join continue after output",
                     "{{#tags | join(\", \")}}<{{this}}>{{#if loop.index == 1}}{{#continue}}{{/if}}{{/tags}}",
                     "<t1>, <t3>", d,

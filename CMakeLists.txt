@@ -200,6 +200,8 @@ if(BUILD_TEST)
     target_compile_features(injamm_tests PRIVATE cxx_std_23)
     if(EMSCRIPTEN)
       target_compile_options(injamm_tests PRIVATE "-sNO_DISABLE_EXCEPTION_CATCHING")
+      # テストバイナリのヒープ使用量が既定 INITIAL_HEAP (16MB) を超え起動直後に Aborted(OOM) になるため、メモリ成長を許可する。
+      target_link_options(injamm_tests PRIVATE "-sALLOW_MEMORY_GROWTH=1")
     endif()
 
     # Optional: FrozenString NTTP tests (frozenchars header-only library)
@@ -415,7 +417,8 @@ if(BUILD_UTIL)
     add_codegen_case(cmp_lte_literal     "{{#if qty <= 3}}Y{{else}}N{{/if}}")
     add_codegen_case(cmp_string_var      "{{#if name == alias}}Y{{else}}N{{/if}}")
     add_codegen_case(cmp_int_numeric_string "{{#if qty == numeric}}Y{{else}}N{{/if}}")
-    add_codegen_case(join_pipe_sep       "{{#tags | join(\"|\")}}{{this}}{{/tags}}")
+    # 区切り "|" は Windows cmd で引用符トグルによりパイプ演算子化し生成に失敗するためカンマを使う（パイプ区切り自体は VM/NTTP テストで検証）。
+    add_codegen_case(join_comma_sep      "{{#tags | join(\",\")}}{{this}}{{/tags}}")
     add_codegen_case(join_continue_after_output
                                          "{{#tags | join(\", \")}}<{{this}}>{{#if loop.index == 1}}{{#continue}}{{/if}}{{/tags}}")
     add_codegen_case(size_filtered       "{{tags.size | add(10)}}")
