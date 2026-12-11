@@ -636,6 +636,7 @@ auto r = injamm::render<injamm::fixed_string(
 | `{{loop.is_odd}}`   | 奇数インデックスなら `true`  | `true` / `false` |
 | `{{loop.key}}`      | 現在のキー名（マップ反復時） | `"alice"`        |
 | `{{loop.parent.*}}` | 親ループの loop 変数         | `{{loop.parent.index}}` |
+| `{{loop.parent}}`   | 親ループ自体の真偽ではない（サフィックス必須、下記注記参照） | `{{#if loop.parent}}...{{else}}...{{/if}}` |
 
 > **AOT (injamm_codegen) の制約**: `{{loop.key}}` と `{{loop.parent.key}}` はマップ反復キーが
 > 生成コードのループ文脈に存在しないため AOT 未対応です。emit・if・比較の右辺を含む全命令種別で
@@ -692,6 +693,26 @@ auto r = injamm::render<injamm::fixed_string(
   "{{#groups}}{{#items}}({{loop.parent.index}}/{{loop.index}}={{this}}){{/items}}{{/groups}}")>(
   Nested{{{{1, 2}}, {{3}}}});
 // r == "(0/0=1)(0/1=2)(1/0=3)"
+```
+
+**素の `loop.parent`（サフィックスなし）の扱い**: `loop.parent` 単独は親ループを表す
+メタ変数ではなく、未知の `loop.*` メンバーとして現在値 → 束縛 → ルートの実在
+フィールド走査にフォールバックします。実在する `loop.parent` フィールドが無い型では
+absent として扱われ、VM / NTTP / AOT 共通で、出力は空、`{{#if loop.parent}}` は偽、
+`{{#loop.parent}}` は else 側、`{{^loop.parent}}` は本体が描画されます。親ループが
+存在しても素の `loop.parent` は真にならないため、親ループの有無や位置は
+`loop.parent.index` 等のサフィックス付きメタデータで判定してください。
+
+```cpp
+auto r = injamm::render<injamm::fixed_string(
+  "{{#groups}}{{#items}}{{#if loop.parent}}Y{{else}}N{{/if}}{{/items}}{{/groups}}")>(
+  Nested{{{{1, 2}}, {{3}}}});
+// r == "NNN"（親ループ内でも素の loop.parent は偽）
+
+auto r2 = injamm::render<injamm::fixed_string(
+  "{{#groups}}{{#items}}{{^loop.parent}}X{{/loop.parent}}{{/items}}{{/groups}}")>(
+  Nested{{{{1, 2}}, {{3}}}});
+// r2 == "XXX"
 ```
 
 ### 8.1 `{{#loop.is_first}}...{{/loop.is_first}}`
