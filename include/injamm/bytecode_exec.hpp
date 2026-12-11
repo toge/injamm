@@ -2861,18 +2861,25 @@ public:
                 if (ref.is_dead) break;
                 bool raw = (instr.op == bc_opcode::emit_litvar_raw);
                 if (!ref.is_loop_parent || !resolve_loop_parent_var(*this, ref.special, raw)) {
+                  bool found = false;
                   if (ref.root_fallback == root_fb_proven && ref.is_explicit_root) {
                     /** 明示 root.X はルート型のみを走査する（partial 内でも値側へ落とさない） */
-                    bool root_found = false;
                     auto rr = for_each_field_ref(root_value_, ref,
-                      [&](auto const& field) { root_found = true; emit_var_value(field, raw); });
+                      [&](auto const& field) { found = true; emit_var_value(field, raw); });
                     if (!rr) return std::unexpected(rr.error());
-                    if (!root_found) return std::unexpected(error_ctx{.position = i, .ec = error_code::unknown_key});
+                    if (!found) return std::unexpected(error_ctx{.position = i, .ec = error_code::unknown_key});
+                  } else if (ref.binding_first && ref.special == special_var_kind::none && try_resolve_loop_binding(*this, ref, raw)) [[unlikely]] {
+                    found = true;
                   } else {
                     auto r = for_each_field_ref(value_, ref,
-                      [&](auto const& field) { emit_var_value(field, raw); });
-                    if (!r) return r;
+                      [&](auto const& field) { found = true; emit_var_value(field, raw); });
+                    if (!r && r.error().ec != error_code::unknown_key) [[unlikely]] return std::unexpected(r.error());
+                    if (!found) [[unlikely]] {
+                      if (try_resolve_loop_binding(*this, ref, raw)) found = true;
+                      else if (!r) return std::unexpected(r.error());
+                    }
                   }
+                  (void)found;
                 }
                 break;
               }

@@ -287,26 +287,88 @@ struct bytecode {
     var_refs[var_ref_idx].field_index = field_index;
   }
 
+  static constexpr int max_partial_scope_depth = 64;
+
   /**
-   * @brief partial の参照を呼び出し時の現在値 → ルートの二段解決に切り替える
-   * @details partial はルート型でコンパイルされるが、実行時にはループ要素など
-   *          別の型を現在値として受け取り得るため、通常参照は常に未実証として扱う。
+   * @brief このバイトコード自身に partial スコープ正規化による変更が必要かを非破壊で判定する
+   * @tparam Pred std::string_view -> bool（キーがルート型に存在し得るなら true）
    */
-  void mark_partial_scope() noexcept {
+  template <class Pred>
+  [[nodiscard]] bool needs_partial_scope_update_self_if(Pred&& may_exist_in_root) const noexcept {
     bool needs_fallback = false;
-    for (auto& ref : var_refs) {
-      /** partial は実行時にループ要素など別の型を現在値として受け取り得るため、
-       *  通常参照（special == none）に加えて未知 loop.* メンバー（実在フィールド
-       *  として値 → root の順で解決される参照）も root フォールバックを未実証にする。
-       *  既知メタ（this / loop.index 等）は実行時ループ状態で解決されるため対象外。 */
-      bool unknown_member = (ref.special == special_var_kind::loop_unknown ||
-                             ref.special == special_var_kind::lp_unknown);
-      /** 明示 root.X は partial 内でも値側を走査しない（root の proven を維持する） */
-      if (ref.is_explicit_root) continue;
+    for (auto const& ref : var_refs) {
+      if (ref.is_explicit_root) {
+        if (ref.root_fallback != root_fb_proven) {
+          needs_fallback = true;
+        }
+        continue;
+      }
+      bool const unknown_member = (ref.special == special_var_kind::loop_unknown ||
+                                   ref.special == special_var_kind::lp_unknown);
       if ((ref.special == special_var_kind::none || unknown_member) &&
           (!ref.is_loop_parent || unknown_member)) {
-        ref.root_fallback = root_fb_unproven;
-        needs_fallback = true;
+        if (ref.has_dot || may_exist_in_root(std::string_view{ref.key}) ||
+            ref.root_fallback != root_fb_none) {
+          if (ref.root_fallback != root_fb_unproven) {
+            return true;
+          }
+          needs_fallback = true;
+        }
+      }
+    }
+    return needs_fallback && is_simple;
+  }
+
+  /**
+   * @brief このバイトコードおよびネストされた partial 群に正規化変更が必要かを再帰判定する
+   */
+  template <class Pred>
+  [[nodiscard]] bool needs_partial_scope_update_if(Pred&& may_exist_in_root, int depth = 0) const noexcept {
+    if (depth > max_partial_scope_depth) {
+      return false;
+    }
+    if (needs_partial_scope_update_self_if(may_exist_in_root)) {
+      return true;
+    }
+    for (auto const& entry : partial_entries) {
+      if (entry.bc && entry.bc->needs_partial_scope_update_if(may_exist_in_root, depth + 1)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * @brief このバイトコード自身の参照を partial 実行時スコープ（現在値 → ルート）へ正規化する
+   * @details ルート型に存在しない単一キー参照（ドットなし・root_fb_none）はルートフォールバックが
+   *          絶対に成功しないため root_fb_none のまま維持し、全参照が不要なら is_simple を保つ。
+   *          ドットパス参照・ルート型に存在し得るキー・既存の非 none 参照は保守的に
+   *          root_fb_unproven とし、is_simple を無効化する。
+   */
+  template <class Pred>
+  void mark_partial_scope_self_if(Pred&& may_exist_in_root) noexcept {
+    bool needs_fallback = false;
+    for (auto& ref : var_refs) {
+      /** 明示 root.X は partial 内でも値側を走査しない（root の proven を維持する） */
+      if (ref.is_explicit_root) {
+        if (ref.root_fallback != root_fb_proven) {
+          needs_fallback = true;
+        }
+        continue;
+      }
+      /** partial は実行時にループ要素など別の型を現在値として受け取り得るため、
+       *  通常参照（special == none）に加えて未知 loop.* メンバー（実在フィールド
+       *  として値 → root の順で解決される参照）を判定対象とする。
+       *  既知メタ（this / loop.index 等）は実行時ループ状態で解決されるため対象外。 */
+      bool const unknown_member = (ref.special == special_var_kind::loop_unknown ||
+                                   ref.special == special_var_kind::lp_unknown);
+      if ((ref.special == special_var_kind::none || unknown_member) &&
+          (!ref.is_loop_parent || unknown_member)) {
+        if (ref.has_dot || may_exist_in_root(std::string_view{ref.key}) ||
+            ref.root_fallback != root_fb_none) {
+          ref.root_fallback = root_fb_unproven;
+          needs_fallback = true;
+        }
       }
     }
     if (needs_fallback) {
@@ -314,7 +376,31 @@ struct bytecode {
     }
   }
 
-  /** @brief デシリアライズ済みバイトコードの全 partial を実行時スコープへ正規化する */
+  /**
+   * @brief 述語に基づき自身とネストされた partial を実行時スコープへ再帰正規化する
+   */
+  template <class Pred>
+  void mark_partial_scope_if(Pred&& may_exist_in_root, int depth = 0) noexcept {
+    if (depth > max_partial_scope_depth) {
+      return;
+    }
+    mark_partial_scope_self_if(may_exist_in_root);
+    for (auto const& entry : partial_entries) {
+      if (entry.bc) {
+        entry.bc->mark_partial_scope_if(may_exist_in_root, depth + 1);
+      }
+    }
+  }
+
+  /**
+   * @brief partial の参照を呼び出し時の現在値 → ルートの二段解決に切り替える（型消去・保守的版）
+   * @details ルート型が不明な場合は全通常参照を未実証としてマークする。
+   */
+  void mark_partial_scope() noexcept {
+    mark_partial_scope_if([](std::string_view) noexcept { return true; });
+  }
+
+  /** @brief デシリアライズ済みバイトコードの全 partial を実行時スコープへ正規化する（型消去・保守的版） */
   void mark_partial_scopes() noexcept {
     for (auto const& entry : partial_entries) {
       if (entry.bc) {
