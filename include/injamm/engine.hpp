@@ -149,7 +149,7 @@ class engine {
    * @param bc プリコンパイル済みバイトコード
    */
   explicit engine(detail::bytecode bc) : bc_(std::move(bc)) {
-    detail::mark_partial_scopes_for<T>(bc_);
+    detail::mark_partial_scopes_with(bc_, &detail::root_may_have_key<T>);
   }
 
   /**
@@ -276,7 +276,7 @@ template <class T>
 [[nodiscard]] detail::partial_entry make_partial(std::string name, std::string_view body,
                                                  bool trim_blocks = false, bool lstrip_blocks = false) {
   auto bc = detail::bc_compile<T>(body, trim_blocks, lstrip_blocks);
-  detail::mark_partial_scope_for<T>(bc);
+  bc.mark_partial_scope_self(&detail::root_may_have_key<T>);
   return detail::partial_entry{std::move(name),
                                 std::make_shared<detail::bytecode>(std::move(bc))};
 }

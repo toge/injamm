@@ -589,24 +589,6 @@ TEST_CASE("simple_partial_with_loop_uses_value_then_root", "[injamm][partial]") 
   CHECK(*legacy_result == "[root|ITEM-A][root|ITEM-B]");
 }
 
-struct PartialFastLeaf {
-  std::string label;
-  int         qty = 0;
-};
-
-struct PartialFastRoot {
-  std::string                  title;
-  std::vector<PartialFastLeaf> leaves;
-};
-
-struct PartialBindMid {
-  std::vector<std::string> tags;
-};
-
-struct PartialBindRoot {
-  std::vector<PartialBindMid> mids;
-};
-
 struct PartialRuntimeMapRoot {
   int         dummy = 0;
   std::string find(std::string_view key) const {
@@ -616,43 +598,19 @@ struct PartialRuntimeMapRoot {
 };
 
 template <>
-struct glz::meta<PartialFastLeaf> {
-  using T                     = PartialFastLeaf;
-  static constexpr auto value = glz::object("label", &T::label, "qty", &T::qty);
-};
-
-template <>
-struct glz::meta<PartialFastRoot> {
-  using T                     = PartialFastRoot;
-  static constexpr auto value = glz::object("title", &T::title, "leaves", &T::leaves);
-};
-
-template <>
-struct glz::meta<PartialBindMid> {
-  using T                     = PartialBindMid;
-  static constexpr auto value = glz::object("tags", &T::tags);
-};
-
-template <>
-struct glz::meta<PartialBindRoot> {
-  using T                     = PartialBindRoot;
-  static constexpr auto value = glz::object("mids", &T::mids);
-};
-
-template <>
 struct glz::meta<PartialRuntimeMapRoot> {
   using T                     = PartialRuntimeMapRoot;
   static constexpr auto value = glz::object("dummy", &T::dummy);
 };
 
 TEST_CASE("partial_keeps_is_simple_when_keys_absent_from_root", "[injamm][partial]") {
-  PartialFastRoot data{"ROOT", {{"A", 1}, {"B", 2}}};
+  BcPartialUsers data{{{"A", 1}, {"B", 2}}};
 
   // 要素専用キーのみ参照するインライン partial は is_simple と root_fb_none を維持する
-  auto inline_eng = injamm::engine<PartialFastRoot>{
-    "{{#partialdef leaf}}{{label}}={{qty}};{{/partialdef}}"
+  auto inline_eng = injamm::engine<BcPartialUsers>{
+    "{{#partialdef leaf}}{{name}}={{age}};{{/partialdef}}"
     "{{#partialdef wrap}}[{{>leaf}}]{{/partialdef}}"
-    "{{#leaves}}{{>wrap}}{{/leaves}}"};
+    "{{#users}}{{>wrap}}{{/users}}"};
   auto const& entries = inline_eng.get_bytecode().partial_entries;
   auto leaf_it = std::find_if(entries.begin(), entries.end(), [](auto const& e) { return e.name == "leaf"; });
   REQUIRE(leaf_it != entries.end());
@@ -667,10 +625,10 @@ TEST_CASE("partial_keeps_is_simple_when_keys_absent_from_root", "[injamm][partia
   CHECK(*r == "[A=1;][B=2;]");
 
   // 外部 make_partial でも is_simple と root_fb_none を維持する
-  auto ext_entry = injamm::make_partial<PartialFastRoot>("leaf", "{{label}}:{{qty}};");
+  auto ext_entry = injamm::make_partial<BcPartialUsers>("leaf", "{{name}}:{{age}};");
   REQUIRE(ext_entry.bc != nullptr);
   CHECK(ext_entry.bc->is_simple);
-  auto ext_eng = injamm::engine<PartialFastRoot>{"{{#leaves}}{{>leaf}}{{/leaves}}", {ext_entry}};
+  auto ext_eng = injamm::engine<BcPartialUsers>{"{{#users}}{{>leaf}}{{/users}}", {ext_entry}};
   REQUIRE(ext_eng.get_bytecode().partial_entries.size() == 1);
   CHECK(ext_eng.get_bytecode().partial_entries[0].bc->is_simple);
   auto ext_r = ext_eng.render(data);
@@ -681,9 +639,9 @@ TEST_CASE("partial_keeps_is_simple_when_keys_absent_from_root", "[injamm][partia
   std::ostringstream oss;
   REQUIRE(injamm::save_bytecode(inline_eng.get_bytecode(), oss) == injamm::error_code::none);
   std::istringstream iss(oss.str());
-  auto loaded = injamm::load_bytecode<PartialFastRoot>(iss);
+  auto loaded = injamm::load_bytecode<BcPartialUsers>(iss);
   REQUIRE(loaded.has_value());
-  auto reloaded_eng = injamm::engine<PartialFastRoot>{std::move(*loaded)};
+  auto reloaded_eng = injamm::engine<BcPartialUsers>{std::move(*loaded)};
   auto const& r_entries = reloaded_eng.get_bytecode().partial_entries;
   auto r_leaf_it = std::find_if(r_entries.begin(), r_entries.end(), [](auto const& e) { return e.name == "leaf"; });
   REQUIRE(r_leaf_it != r_entries.end());
@@ -695,26 +653,27 @@ TEST_CASE("partial_keeps_is_simple_when_keys_absent_from_root", "[injamm][partia
 }
 
 TEST_CASE("partial_explicit_root_and_leaf_keys_keep_is_simple", "[injamm][partial]") {
-  PartialFastRoot data{"ROOT", {{"A", 1}, {"B", 2}}};
-  auto eng = injamm::engine<PartialFastRoot>{
-    "{{#partialdef row}}{{root.title}}/{{label}}={{qty}};{{/partialdef}}"
-    "{{#leaves}}{{>row}}{{/leaves}}"};
+  BcC1Root data{{{"A", 10}, {"B", 20}}, "ROOT"};
+  auto eng = injamm::engine<BcC1Root>{
+    "{{#partialdef row}}{{root.name}}/{{price}};{{/partialdef}}"
+    "{{#items}}{{>row}}{{/items}}"};
   REQUIRE(eng.get_bytecode().partial_entries.size() == 1);
   auto const& pbc = eng.get_bytecode().partial_entries[0].bc;
   REQUIRE(pbc != nullptr);
   CHECK(pbc->is_simple);
   auto r = eng.render(data);
   REQUIRE(r.has_value());
-  CHECK(*r == "ROOT/A=1;ROOT/B=2;");
+  CHECK(*r == "ROOT/10;ROOT/20;");
 }
 
 TEST_CASE("partial_marks_fallback_for_root_key_dot_path_and_runtime_root", "[injamm][partial]") {
-  PartialFastRoot data{"ROOT", {{"A", 1}, {"B", 2}}};
+  BcC1Root           c1_data{{{"A", 10}, {"B", 20}}, "ROOT"};
+  BcPartialScopeData scope_data{"root", true, 30, {"ROOT"}, {{{"ITEM-A"}}, {{"ITEM-B"}}}};
 
-  // ルート型に存在するキーを含む partial は is_simple = false / root_fb_unproven
-  auto root_key_eng = injamm::engine<PartialFastRoot>{
-    "{{#partialdef row}}{{title}}:{{label}};{{/partialdef}}"
-    "{{#leaves}}{{>row}}{{/leaves}}"};
+  // ルート型に存在するキーを含む partial は is_simple = false / root_fb_unproven、要素専用キーは root_fb_none
+  auto root_key_eng = injamm::engine<BcC1Root>{
+    "{{#partialdef row}}{{name}}:{{price}};{{/partialdef}}"
+    "{{#items}}{{>row}}{{/items}}"};
   REQUIRE(root_key_eng.get_bytecode().partial_entries.size() == 1);
   auto const& rk_bc = root_key_eng.get_bytecode().partial_entries[0].bc;
   REQUIRE(rk_bc != nullptr);
@@ -722,9 +681,9 @@ TEST_CASE("partial_marks_fallback_for_root_key_dot_path_and_runtime_root", "[inj
   REQUIRE(rk_bc->var_refs.size() == 2);
   CHECK(rk_bc->var_refs[0].root_fallback == injamm::detail::root_fb_unproven);
   CHECK(rk_bc->var_refs[1].root_fallback == injamm::detail::root_fb_none);
-  auto rk_r = root_key_eng.render(data);
+  auto rk_r = root_key_eng.render(c1_data);
   REQUIRE(rk_r.has_value());
-  CHECK(*rk_r == "ROOT:A;ROOT:B;");
+  CHECK(*rk_r == "A:10;B:20;");
 
   // ドットパスを含む partial は保守的に is_simple = false
   auto dot_eng = injamm::engine<BcPartialScopeData>{
@@ -732,18 +691,18 @@ TEST_CASE("partial_marks_fallback_for_root_key_dot_path_and_runtime_root", "[inj
   REQUIRE(dot_eng.get_bytecode().partial_entries.size() == 1);
   CHECK_FALSE(dot_eng.get_bytecode().partial_entries[0].bc->is_simple);
 
-  // 異型 make_partial<Leaf> を engine<Root> に渡した場合、Root のキーに合わせて昇格し元エントリは破壊しない
-  // （title は Leaf に無いが Root に存在する）
-  auto leaf_partial = injamm::make_partial<PartialFastLeaf>("p", "{{title}};");
+  // 異型 make_partial<BcPartialUser> を engine<BcPartialScopeData> に渡した場合、Root のキーに合わせて昇格し元エントリは破壊しない
+  // （root_only は BcPartialUser に無いが BcPartialScopeData に存在する）
+  auto leaf_partial = injamm::make_partial<BcPartialUser>("p", "{{root_only}};");
   REQUIRE(leaf_partial.bc != nullptr);
   CHECK(leaf_partial.bc->is_simple);
-  auto cross_eng = injamm::engine<PartialFastRoot>{"{{#leaves}}{{>p}}{{/leaves}}", {leaf_partial}};
+  auto cross_eng = injamm::engine<BcPartialScopeData>{"{{#items}}{{>p}}{{/items}}", {leaf_partial}};
   CHECK(leaf_partial.bc->is_simple);  // 元の partial_entry は非破壊
   REQUIRE(cross_eng.get_bytecode().partial_entries.size() == 1);
   CHECK_FALSE(cross_eng.get_bytecode().partial_entries[0].bc->is_simple);
-  auto cross_r = cross_eng.render(data);
+  auto cross_r = cross_eng.render(scope_data);
   REQUIRE(cross_r.has_value());
-  CHECK(*cross_r == "ROOT;ROOT;");
+  CHECK(*cross_r == "root;root;");
 
   // runtime_field_accessible なルート型は保守的に root_fb_unproven / is_simple = false
   auto rt_eng = injamm::engine<PartialRuntimeMapRoot>{
@@ -757,17 +716,17 @@ TEST_CASE("partial_marks_fallback_for_root_key_dot_path_and_runtime_root", "[inj
 }
 
 TEST_CASE("partial_is_simple_litvar_resolves_nested_loop_binding", "[injamm][partial]") {
-  PartialBindRoot data{{PartialBindMid{{"a", "b"}}, PartialBindMid{{"c"}}}};
-  auto eng = injamm::engine<PartialBindRoot>{
-    "{{#partialdef p}}tag={{tags}};{{/partialdef}}"
-    "{{#mids}}{{#tags}}{{>p}}{{/tags}}{{/mids}}"};
+  MetaShadowData data{};
+  auto eng = injamm::engine<MetaShadowData>{
+    "{{#partialdef p}}x={{elems}};{{/partialdef}}"
+    "{{#tags}}{{#elems}}{{>p}}{{/elems}}{{/tags}}"};
   REQUIRE(eng.get_bytecode().partial_entries.size() == 1);
   auto const& pbc = eng.get_bytecode().partial_entries[0].bc;
   REQUIRE(pbc != nullptr);
   CHECK(pbc->is_simple);
   auto r = eng.render(data);
   REQUIRE(r.has_value());
-  CHECK(*r == "tag=a;tag=b;tag=c;");
+  CHECK(*r == "x={&quot;index&quot;:&quot;USER&quot;};x={&quot;index&quot;:&quot;USER&quot;};x={&quot;index&quot;:&quot;A&quot;};");
 }
 
 TEST_CASE("partial_render_by_name", "[injamm][partial]") {

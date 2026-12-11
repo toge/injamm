@@ -288,13 +288,15 @@ struct bytecode {
   }
 
   static constexpr int max_partial_scope_depth = 64;
+  using root_key_probe_fn = bool (*)(std::string_view) noexcept;
+
+  static constexpr bool always_may_exist_in_root(std::string_view) noexcept { return true; }
 
   /**
    * @brief このバイトコード自身に partial スコープ正規化による変更が必要かを非破壊で判定する
-   * @tparam Pred std::string_view -> bool（キーがルート型に存在し得るなら true）
+   * @param may_exist_in_root キーがルート型に存在し得るなら true を返す関数ポインタ
    */
-  template <class Pred>
-  [[nodiscard]] bool needs_partial_scope_update_self_if(Pred&& may_exist_in_root) const noexcept {
+  [[nodiscard]] bool needs_partial_scope_update_self(root_key_probe_fn may_exist_in_root) const noexcept {
     bool needs_fallback = false;
     for (auto const& ref : var_refs) {
       if (ref.is_explicit_root) {
@@ -322,16 +324,15 @@ struct bytecode {
   /**
    * @brief このバイトコードおよびネストされた partial 群に正規化変更が必要かを再帰判定する
    */
-  template <class Pred>
-  [[nodiscard]] bool needs_partial_scope_update_if(Pred&& may_exist_in_root, int depth = 0) const noexcept {
+  [[nodiscard]] bool needs_partial_scope_update(root_key_probe_fn may_exist_in_root, int depth = 0) const noexcept {
     if (depth > max_partial_scope_depth) {
       return false;
     }
-    if (needs_partial_scope_update_self_if(may_exist_in_root)) {
+    if (needs_partial_scope_update_self(may_exist_in_root)) {
       return true;
     }
     for (auto const& entry : partial_entries) {
-      if (entry.bc && entry.bc->needs_partial_scope_update_if(may_exist_in_root, depth + 1)) {
+      if (entry.bc && entry.bc->needs_partial_scope_update(may_exist_in_root, depth + 1)) {
         return true;
       }
     }
@@ -345,8 +346,7 @@ struct bytecode {
    *          ドットパス参照・ルート型に存在し得るキー・既存の非 none 参照は保守的に
    *          root_fb_unproven とし、is_simple を無効化する。
    */
-  template <class Pred>
-  void mark_partial_scope_self_if(Pred&& may_exist_in_root) noexcept {
+  void mark_partial_scope_self(root_key_probe_fn may_exist_in_root) noexcept {
     bool needs_fallback = false;
     for (auto& ref : var_refs) {
       /** 明示 root.X は partial 内でも値側を走査しない（root の proven を維持する） */
@@ -377,17 +377,16 @@ struct bytecode {
   }
 
   /**
-   * @brief 述語に基づき自身とネストされた partial を実行時スコープへ再帰正規化する
+   * @brief 判定関数に基づき自身とネストされた partial を実行時スコープへ再帰正規化する
    */
-  template <class Pred>
-  void mark_partial_scope_if(Pred&& may_exist_in_root, int depth = 0) noexcept {
+  void mark_partial_scope(root_key_probe_fn may_exist_in_root, int depth = 0) noexcept {
     if (depth > max_partial_scope_depth) {
       return;
     }
-    mark_partial_scope_self_if(may_exist_in_root);
+    mark_partial_scope_self(may_exist_in_root);
     for (auto const& entry : partial_entries) {
       if (entry.bc) {
-        entry.bc->mark_partial_scope_if(may_exist_in_root, depth + 1);
+        entry.bc->mark_partial_scope(may_exist_in_root, depth + 1);
       }
     }
   }
@@ -397,7 +396,7 @@ struct bytecode {
    * @details ルート型が不明な場合は全通常参照を未実証としてマークする。
    */
   void mark_partial_scope() noexcept {
-    mark_partial_scope_if([](std::string_view) noexcept { return true; });
+    mark_partial_scope(&always_may_exist_in_root);
   }
 
   /** @brief デシリアライズ済みバイトコードの全 partial を実行時スコープへ正規化する（型消去・保守的版） */
