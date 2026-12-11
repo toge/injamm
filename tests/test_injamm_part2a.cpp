@@ -589,8 +589,6 @@ TEST_CASE("simple_partial_with_loop_uses_value_then_root", "[injamm][partial]") 
   CHECK(*legacy_result == "[root|ITEM-A][root|ITEM-B]");
 }
 
-namespace {
-
 struct PartialFastLeaf {
   std::string label;
   int         qty = 0;
@@ -610,14 +608,12 @@ struct PartialBindRoot {
 };
 
 struct PartialRuntimeMapRoot {
-  int dummy = 0;
+  int         dummy = 0;
   std::string find(std::string_view key) const {
     if (key == "dyn") return "FROM_ROOT";
     return {};
   }
 };
-
-}  // namespace
 
 template <>
 struct glz::meta<PartialFastLeaf> {
@@ -641,6 +637,12 @@ template <>
 struct glz::meta<PartialBindRoot> {
   using T                     = PartialBindRoot;
   static constexpr auto value = glz::object("mids", &T::mids);
+};
+
+template <>
+struct glz::meta<PartialRuntimeMapRoot> {
+  using T                     = PartialRuntimeMapRoot;
+  static constexpr auto value = glz::object("dummy", &T::dummy);
 };
 
 TEST_CASE("partial_keeps_is_simple_when_keys_absent_from_root", "[injamm][partial]") {
