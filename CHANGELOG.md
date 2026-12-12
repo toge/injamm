@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-11
+
+- `perf: root フォールバック不要な partial の VM 高速パス（is_simple）を維持（#13）` — partial の参照スコープ正規化（`mark_partial_scope`）をキー単位の型付き判定（`bytecode::mark_partial_scope_self` / `bytecode_compile.hpp` の `root_may_have_key<T>`・`mark_partial_scopes_with`、関数ポインタ型消去で非テンプレート化）へ改善。静的構造が確定しているルート型（`ct_glz_reflectable<T> && !runtime_field_accessible<T> && !forward_iterable<T>`）に存在しない単一キー参照（ドットなし）はルートフォールバックが絶対に成功しないため `root_fb_none` のまま維持し、全参照で不要であれば `is_simple`（VM 高速パス）を保持する（明示 `root.X` と要素専用キーの組み合わせも `is_simple` を維持）。ドットパス・ルート型に存在するキー・`runtime_field_accessible` なルート型は従来どおり保守的に `root_fb_unproven` + `is_simple = false` へフォールバック。`set_partial_entries` および `engine<T>(detail::bytecode)` は COW 再帰正規化で共有 `shared_ptr<bytecode>` を破壊せず、異型 `make_partial` やデシリアライズ済み `.bc`・手組 bytecode に対してもロード先の型 `T` に合わせて安全に正規化する。あわせて `is_simple` 高速パスの `emit_litvar` / `emit_litvar_raw` に `[[unlikely]]` 付きのループ束縛フォールバック（`try_resolve_loop_binding`）を追加して通常パスと整合させ、`examples/codegen_bench` に要素専用 partial (`render_h`)・root 参照 partial (`render_i`) の 2 ワークロードと、インライン/外部/リロード/異型 COW/runtime_field_accessible/ネスト束縛の回帰テストを追加。
+
 ## 2026-12-10
 
 - `fix: wasip1 CI の throw 検査が C++ キーワード一覧文字列を誤検出する問題を修正` — `bytecode_io.hpp` の `is_cpp_keyword` が文字列リテラル `"throw", "true", "try", …` を含むため、wasip1 ジョブの raw `throw` 検査（`-fno-exceptions` 担保）が実態のない `throw` を検出して失敗していた。当該キーワード一覧の行だけを検査から除外し、実際の `throw` 文は従来どおり検出する。

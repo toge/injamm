@@ -13,7 +13,9 @@
  *          - render_d: ループ内逆セクション（半分の要素で本体実行）
  *          - render_e: ループ内スカラーセクション + {{else}}
  *          - render_f: std::optional のセクション
- *          - render_g: ループ内グローバル partial（値 → ルートの二段解決）
+ *          - render_g: ループ内グローバル partial（値 → ルートの二段解決、同名キーあり）
+ *          - render_h: ループ内 partial（要素専用キーのみ参照、VM 高速パス is_simple 対象）
+ *          - render_i: ループ内 partial（ルート専用キー + 要素キー参照、root フォールバック発動）
  *
  *          codegen を改良した場合は gen.sh で render_*.hpp を再生成してから
  *          再実行することで、改善前後のスループットを比較できる。
@@ -40,6 +42,8 @@
 #include "render_e.hpp"
 #include "render_f.hpp"
 #include "render_g.hpp"
+#include "render_h.hpp"
+#include "render_i.hpp"
 
 // ============================================================
 // テストデータ型
@@ -55,6 +59,7 @@ struct Item {
 
 struct Data {
   std::string name;
+  std::string title = "Catalog";
   bool active = true;
   std::optional<std::string> opt = std::string{"optional-value"};
   std::vector<Item> items;
@@ -67,7 +72,7 @@ struct glz::meta<Item> {
 
 template <>
 struct glz::meta<Data> {
-  static constexpr auto value = glz::object("name", &Data::name, "active", &Data::active, "opt", &Data::opt, "items", &Data::items);
+  static constexpr auto value = glz::object("name", &Data::name, "title", &Data::title, "active", &Data::active, "opt", &Data::opt, "items", &Data::items);
 };
 
 // ベンチマーク対象テンプレート（gen.sh と同一の文字列を指定すること）
@@ -78,6 +83,8 @@ static constexpr char const* T_D = "{{#items}}{{^note}}x{{/note}}{{/items}}";
 static constexpr char const* T_E = "{{#items}}{{#active}}Y{{else}}N{{/active}}{{/items}}";
 static constexpr char const* T_F = "{{#opt}}[{{this}}]{{/opt}}";
 static constexpr char const* T_G = "{{#partialdef g}}{{name}};{{/partialdef}}{{#items}}{{>g}}{{/items}}";
+static constexpr char const* T_H = "{{#partialdef h}}{{quantity}}/{{price}};{{/partialdef}}{{#items}}{{>h}}{{/items}}";
+static constexpr char const* T_I = "{{#partialdef i}}{{title}}:{{quantity}};{{/partialdef}}{{#items}}{{>i}}{{/items}}";
 
 volatile std::size_t g_sink = 0;
 
@@ -125,6 +132,8 @@ int main(int argc, char** argv) {
   injamm::engine<Data> eng_e{std::string(T_E)};
   injamm::engine<Data> eng_f{std::string(T_F)};
   injamm::engine<Data> eng_g{std::string(T_G)};
+  injamm::engine<Data> eng_h{std::string(T_H)};
+  injamm::engine<Data> eng_i{std::string(T_I)};
 
   std::string out;
   out.reserve(1u << 20);
@@ -146,6 +155,8 @@ int main(int argc, char** argv) {
     check([](auto const& d, std::string& o) { return generated::render_e(d, o); }, eng_e, "render_e");
     check([](auto const& d, std::string& o) { return generated::render_f(d, o); }, eng_f, "render_f");
     check([](auto const& d, std::string& o) { return generated::render_g(d, o); }, eng_g, "render_g");
+    check([](auto const& d, std::string& o) { return generated::render_h(d, o); }, eng_h, "render_h");
+    check([](auto const& d, std::string& o) { return generated::render_i(d, o); }, eng_i, "render_i");
   }
 
   std::printf("codegen vs runtime (items=%d iters=%d reps=%d, best-of-reps)\n\n", item_count, iters, reps);
@@ -181,6 +192,16 @@ int main(int argc, char** argv) {
   std::printf("[G] partial in loop (render_g)\n");
   report("runtime", ns_per_op([&] { auto r = eng_g.render(data, out); g_sink += out.size() + (r ? 0 : 1); }, iters, reps));
   report("codegen", ns_per_op([&] { auto r = generated::render_g(data, out); g_sink += out.size() + (r ? 0 : 1); }, iters, reps));
+
+  std::printf("[H] partial elem-only in loop (render_h, is_simple=%s)\n",
+              eng_h.get_bytecode().partial_entries[0].bc->is_simple ? "true" : "false");
+  report("runtime", ns_per_op([&] { auto r = eng_h.render(data, out); g_sink += out.size() + (r ? 0 : 1); }, iters, reps));
+  report("codegen", ns_per_op([&] { auto r = generated::render_h(data, out); g_sink += out.size() + (r ? 0 : 1); }, iters, reps));
+
+  std::printf("[I] partial root-ref in loop (render_i, is_simple=%s)\n",
+              eng_i.get_bytecode().partial_entries[0].bc->is_simple ? "true" : "false");
+  report("runtime", ns_per_op([&] { auto r = eng_i.render(data, out); g_sink += out.size() + (r ? 0 : 1); }, iters, reps));
+  report("codegen", ns_per_op([&] { auto r = generated::render_i(data, out); g_sink += out.size() + (r ? 0 : 1); }, iters, reps));
 
   std::printf("\nnote: codegen は render(data, out) バッファ再利用 API を使用\n");
   return 0;

@@ -177,6 +177,43 @@ std::optional<long long> compile_ctx_enum_lookup(std::uint32_t field_idx, std::s
   return result;
 }
 
+/** @brief ルート型 T に単一キー key が存在し得るかを判定する
+ *  @details ct_glz_reflectable かつ静的構造が確定している型（非 runtime_field_accessible /
+ *           非 forward_iterable）のみコンパイル時フィールド解決で不在を証明する。
+ *           それ以外の型（map / カスタム find 等）は保守的に true を返す。 */
+template <class T>
+bool root_may_have_key(std::string_view key) noexcept {
+  if constexpr (ct_glz_reflectable<T> && !runtime_field_accessible<T> && !forward_iterable<T>) {
+    return compile_ctx_resolve_field<T>(key) != UINT32_MAX;
+  } else {
+    return true;
+  }
+}
+
+/** @brief 共有され得る partial バイトコードを判定関数に基づき COW 再帰正規化する（非テンプレート） */
+inline void normalize_partial_bc(std::shared_ptr<bytecode>& bc_ptr,
+                                 bytecode::root_key_probe_fn may_exist_in_root, int depth = 0) {
+  if (!bc_ptr || depth > bytecode::max_partial_scope_depth) {
+    return;
+  }
+  if (!bc_ptr->needs_partial_scope_update(may_exist_in_root, depth)) {
+    return;
+  }
+  auto cloned = std::make_shared<bytecode>(*bc_ptr);
+  cloned->mark_partial_scope_self(may_exist_in_root);
+  for (auto& nested : cloned->partial_entries) {
+    normalize_partial_bc(nested.bc, may_exist_in_root, depth + 1);
+  }
+  bc_ptr = std::move(cloned);
+}
+
+/** @brief バイトコードの全 partial エントリを判定関数に基づき正規化する（非テンプレート） */
+inline void mark_partial_scopes_with(bytecode& bc, bytecode::root_key_probe_fn may_exist_in_root) {
+  for (auto& entry : bc.partial_entries) {
+    normalize_partial_bc(entry.bc, may_exist_in_root, 0);
+  }
+}
+
 /** @brief 型 V のコンテキスト ops を生成する
  *  @details known は「コンパイル時の解決失敗＝実行時の走査失敗」が保証される型のみ true。
  *           runtime_field_accessible な型は実行時 find() で任意キーを解決しうるため false。 */
@@ -1792,21 +1829,13 @@ class bc_compiler {
 #if INJAMM_HAS_EXCEPTIONS
     try {
       bc_.partial_entries = entries;
-      for (auto const& entry : bc_.partial_entries) {
-        if (entry.bc) {
-          entry.bc->mark_partial_scope();
-        }
-      }
+      mark_partial_scopes_with(bc_, &root_may_have_key<T>);
     } catch (...) {
       bc_.error = error_ctx{0, error_code::out_of_memory, "Out of memory"};
     }
 #else
     bc_.partial_entries = entries;
-    for (auto const& entry : bc_.partial_entries) {
-      if (entry.bc) {
-        entry.bc->mark_partial_scope();
-      }
-    }
+    mark_partial_scopes_with(bc_, &root_may_have_key<T>);
 #endif
   }
 
@@ -1835,7 +1864,7 @@ class bc_compiler {
   /** @brief partial 本体としてテンプレートをコンパイルする */
   bytecode compile_partial(std::string_view tmpl, bool trim_blocks = false, bool lstrip_blocks = false) noexcept {
     auto bc = compile(tmpl, trim_blocks, lstrip_blocks);
-    bc.mark_partial_scope();
+    bc.mark_partial_scope_self(&root_may_have_key<T>);
     return bc;
   }
 

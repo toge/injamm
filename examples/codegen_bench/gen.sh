@@ -26,7 +26,7 @@ fi
 # codegen_helpers.hpp は include/injamm/ の共通ヘッダ（コピー同期は不要）。
 
 
-# bench_codegen.cpp の T_A〜T_G と同一のテンプレートで生成すること。
+# bench_codegen.cpp の T_A〜T_I と同一のテンプレートで生成すること。
 "$CG" -e '{{#items}}[{{name}}/{{quantity}}/{{price}}]
 {{/items}}' -t Item -p render_a -o "$DIR/render_a.hpp"
 "$CG" -e '{{#items}}{{name|upper}}{{/items}}' -t Item -p render_b -o "$DIR/render_b.hpp"
@@ -35,5 +35,7 @@ fi
 "$CG" -e '{{#items}}{{#active}}Y{{else}}N{{/active}}{{/items}}' -t Item -p render_e -o "$DIR/render_e.hpp"
 "$CG" -e '{{#opt}}[{{this}}]{{/opt}}' -t Item -p render_f -o "$DIR/render_f.hpp"
 "$CG" -e '{{#partialdef g}}{{name}};{{/partialdef}}{{#items}}{{>g}}{{/items}}' -t Item -p render_g -o "$DIR/render_g.hpp"
+"$CG" -e '{{#partialdef h}}{{quantity}}/{{price}};{{/partialdef}}{{#items}}{{>h}}{{/items}}' -t Item -p render_h -o "$DIR/render_h.hpp"
+"$CG" -e '{{#partialdef i}}{{title}}:{{quantity}};{{/partialdef}}{{#items}}{{>i}}{{/items}}' -t Item -p render_i -o "$DIR/render_i.hpp"
 
-echo "regenerated render_{a..g}.hpp with $CG"
+echo "regenerated render_{a..i}.hpp with $CG"
