@@ -963,6 +963,21 @@ TEST_CASE("ct_cmp_float_precision 1e308 and underflow 1e-400", "[injamm][ct][com
     REQUIRE(r.has_value());
     CHECK(*r == "Y");
   }
+  {
+    auto constexpr tmpl = injamm::fixed_string("{{#if price == 1e-400}}Y{{else}}N{{/if}}");
+    auto r              = injamm::render<tmpl>(CtCmpFloatData{0.0});
+    REQUIRE(r.has_value());
+    CHECK(*r == "N");
+  }
+  {
+    auto constexpr tmpl = injamm::fixed_string("{{#if price == e1}}Y{{else}}N{{/if}}");
+    auto r              = injamm::render<tmpl>(CtCmpFloatVarRhsData{0.0, 5.0});
+    REQUIRE(r.has_value());
+    CHECK(*r == "N");
+    auto r2 = injamm::render<tmpl>(CtCmpFloatVarRhsData{5.0, 5.0});
+    REQUIRE(r2.has_value());
+    CHECK(*r2 == "Y");
+  }
 }
 
 

@@ -162,19 +162,6 @@ struct pf_big_uint {
     }
     return 0;
   }
-  constexpr void sub_assign(pf_big_uint const& b) noexcept {
-    std::int64_t borrow = 0;
-    for (int i = 0; i < limbs; ++i) {
-      std::int64_t cur = static_cast<std::int64_t>(d[i]) - static_cast<std::int64_t>(b.d[i]) - borrow;
-      if (cur < 0) {
-        cur += (std::int64_t{1} << 32);
-        borrow = 1;
-      } else {
-        borrow = 0;
-      }
-      d[i] = static_cast<std::uint32_t>(cur);
-    }
-  }
   static constexpr std::uint32_t shifted_limb(pf_big_uint const& b, int i, int shift) noexcept {
     int const ls = shift / 32;
     int const bs = shift % 32;
@@ -261,6 +248,7 @@ constexpr bool pf_divide_round(pf_big_uint num, pf_big_uint den, bool sticky, st
 
 /** @brief constexpr 経路の厳密な十進→double 変換（最近接偶数丸め、inf/アンダーフロー拒否） */
 constexpr bool parse_float_strict_exact(std::string_view s, double& out) noexcept {
+  if (!is_decimal_float_syntax(s)) return false;
   std::size_t i = 0;
   bool neg = false;
   if (s[0] == '+' || s[0] == '-') {
@@ -319,7 +307,7 @@ constexpr bool parse_float_strict_exact(std::string_view s, double& out) noexcep
     }
     std::size_t const exp_begin = i;
     while (i < s.size() && s[i] >= '0' && s[i] <= '9') {
-      if (exp_val < 100000) exp_val = exp_val * 10 + (s[i] - '0');
+      if (exp_val < 1000000000LL) exp_val = exp_val * 10 + (s[i] - '0');
       ++i;
     }
     if (i == exp_begin) return false;
