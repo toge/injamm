@@ -8,6 +8,7 @@
  *           bytecode_exec.hpp（VM）の双方から include される。
  */
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
