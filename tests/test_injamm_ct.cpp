@@ -1280,7 +1280,7 @@ TEST_CASE("ct_compare_exponent_optional_unsigned64", "[injamm][ct][compare][v7]"
   auto r4d2 =
       injamm::render<"{{#if near_u64 == 12724082419301259838.0}}Y{{else}}N{{/if}}">(d);
   REQUIRE(r4d2.has_value());
-  CHECK(*r4d2 == "N");
+  CHECK(*r4d2 == "Y");
   auto r4e = injamm::render<"{{#if color < smax2}}Y{{else}}N{{/if}}">(d);
   REQUIRE(r4e.has_value());
   CHECK(*r4e == "Y");

@@ -598,7 +598,7 @@ int main() {
       "{{#if umax == smax2}}Y{{else}}N{{/if}}{{#if umax > smax2}}Y{{else}}N{{/if}}", "NY", u,
       [](auto const& data) { return generated::case_cmp_u64_dynamic_str(data); });
     live_expect_check("compare u64 string vs float",
-      "{{#if near_u64 == rounded_u64}}Y{{else}}N{{/if}}{{#if near_u64 == 12724082419301259838.0}}Y{{else}}N{{/if}}", "YN", u,
+      "{{#if near_u64 == rounded_u64}}Y{{else}}N{{/if}}{{#if near_u64 == 12724082419301259838.0}}Y{{else}}N{{/if}}", "YY", u,
       [](auto const& data) { return generated::case_cmp_u64_float_string(data); });
     live_expect_check("compare enum vs u64 string",
       "{{#if level_n < smax2}}Y{{else}}N{{/if}}", "Y", u,

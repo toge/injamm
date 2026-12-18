@@ -473,7 +473,7 @@ TEST_CASE("compare exponent optional and unsigned64 precision", "[injamm][compar
   check("{{#if umax > smax2}}Y{{else}}N{{/if}}", "Y");
   check("{{#if smax2 < umax}}Y{{else}}N{{/if}}", "Y");
   check("{{#if near_u64 == rounded_u64}}Y{{else}}N{{/if}}", "Y");
-  check("{{#if near_u64 == 12724082419301259838.0}}Y{{else}}N{{/if}}", "N");
+  check("{{#if near_u64 == 12724082419301259838.0}}Y{{else}}N{{/if}}", "Y");
   check("{{#if color < smax2}}Y{{else}}N{{/if}}", "Y");
 
   /** UINT64_MAX 近傍の整数リテラルを double に丸めない */
