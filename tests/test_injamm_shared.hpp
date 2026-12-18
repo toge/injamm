@@ -865,6 +865,16 @@ struct CmpFloatStrData {
   std::string text{"1.5"};
 };
 
+/** @brief 1e308 精度・1e-400 アンダーフロー比較の回帰用 */
+struct CmpFloatPrecisionData {
+  double      price{1.0};
+  std::string text{"1.0"};
+};
+
+template <> struct glz::meta<CmpFloatPrecisionData> {
+  static constexpr auto value = glz::object("price", &CmpFloatPrecisionData::price, "text", &CmpFloatPrecisionData::text);
+};
+
 template <> struct glz::meta<CmpFloatStrData> {
   static constexpr auto value = glz::object("price", &CmpFloatStrData::price, "text", &CmpFloatStrData::text);
 };
