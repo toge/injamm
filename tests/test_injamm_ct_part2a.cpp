@@ -204,6 +204,19 @@ TEST_CASE("FrozenString @var expansion", "[injamm][ct][frozen][atvar]") {
   CHECK(*result == "Hello alice!");
 }
 
+TEST_CASE("FrozenString @var recursive expansion", "[injamm][ct][frozen][atvar]") {
+  using namespace frozenchars::literals;
+  auto constexpr tmpl = "{{@var(a)}}"_fs;
+  auto constexpr ka   = "a"_fs;
+  auto constexpr va   = "@var(b)"_fs;
+  auto constexpr kb   = "b"_fs;
+  auto constexpr vb   = "name"_fs;
+  CtUser user{"alice", 30};
+  auto   result = injamm::render<tmpl, ka, va, kb, vb>(user);
+  REQUIRE(result.has_value());
+  CHECK(*result == "alice");
+}
+
 #endif  // INJAMM_HAS_FROZENCHARS
 
 // ---- CT 配列インデックステスト用データ型 ----
