@@ -221,9 +221,15 @@ inline void filter_pad(std::string& s, int n, std::string_view pad_str) {
 }
 
 inline void filter_pluralize(std::string& s, std::string_view sg, std::string_view pl) {
+  auto const last = s.data() + s.size();
   long long val = 0;
-  if (auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), val); ec == std::errc{}) {
+  if (auto [p, ec] = std::from_chars(s.data(), last, val); ec == std::errc{} && p == last) {
     s.assign((val == 1) ? sg : pl);
+    return;
+  }
+  double dval = 0.0;
+  if (auto [p, ec] = std::from_chars(s.data(), last, dval); ec == std::errc{} && p == last && std::isfinite(dval)) {
+    s.assign((dval == 1.0) ? sg : pl);
   }
 }
 

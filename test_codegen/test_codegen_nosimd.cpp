@@ -84,6 +84,23 @@ int main() {
     check(s == "-1000000000000000000000000000000000000000000000000000000000000000", "bin LLONG_MIN");
   }
 
+  // pluralize: 小数・末尾ゴミを 1 と誤判定しない
+  {
+    std::string s = "1.5";
+    filter_pluralize(s, "item", "items");
+    check(s == "items", "pluralize decimal");
+  }
+  {
+    std::string s = "1abc";
+    filter_pluralize(s, "item", "items");
+    check(s == "1abc", "pluralize trailing garbage");
+  }
+  {
+    std::string s = "1";
+    filter_pluralize(s, "item", "items");
+    check(s == "item", "pluralize integer one");
+  }
+
   // int_filter eq: double 比較パスと整数パス
   {
     std::string s = "1.9";

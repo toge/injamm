@@ -302,9 +302,16 @@ namespace injamm::detail {
   }
   case string_filter::pluralize: {
     long long val{};
-    auto [p, ec] = std::from_chars(str.data(), str.data() + str.size(), val);
-    if (ec == std::errc()) {
+    auto const last = str.data() + str.size();
+    auto [p, ec] = std::from_chars(str.data(), last, val);
+    if (ec == std::errc() && p == last) {
       str.assign((val == 1) ? entry.str_arg1 : entry.str_arg2);
+      break;
+    }
+    double dval{};
+    auto [dp, dec] = glz::fast_float::from_chars(str.data(), last, dval);
+    if (dec == std::errc() && dp == last && std::isfinite(dval)) {
+      str.assign((dval == 1.0) ? entry.str_arg1 : entry.str_arg2);
     }
     break;
   }

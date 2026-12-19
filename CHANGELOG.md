@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `fix: pluralize が数値の先頭だけを解釈して小数や末尾ゴミを 1 と誤判定する問題を修正する（#35）` — VM/NTTP (`filters.hpp`) と AOT (`codegen_helpers.hpp`) の `pluralize` で `from_chars` の全体消費を確認するよう修正。整数として完全一致しない場合は有限小数として解釈し、1 以外は複数形・非数値はそのまま出力する。VM / NTTP / AOT の回帰テストと README / SYNTAX を更新。
+
 - `fix: 文字列と数値の比較で浮動小数変換を正しく丸める・アンダーフローを拒否する（#33）` — `compare_ops.hpp` の `parse_float_strict` を実行時は `from_chars`（Glaze の fast_float、未導入時は `std::from_chars`）で正しく最近接丸めし、NTTP の定数評価時は多倍長整数による厳密な十進→double 変換を実装。`1e308` の比較が精度不足で不一致になる問題と、`1e-400` が `0.0` にアンダーフローして一致扱いになる問題を修正。VM / NTTP / AOT の回帰テストと README / SYNTAX を更新。
 
 - NTTP で `trim_blocks=true` のとき、VM と同様に `{{else}}` 直後の改行を 1 つだけ除去するように修正（#39）。

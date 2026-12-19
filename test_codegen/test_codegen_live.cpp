@@ -74,6 +74,7 @@
 #include "case_logic_root.hpp"
 #include "case_logic_not_root.hpp"
 #include "case_pluralize_empty.hpp"
+#include "case_pluralize_float.hpp"
 #include "case_cmp_double_u64.hpp"
 #include "case_cmp_string_u64.hpp"
 #include "case_cmp_u64_dynamic_str.hpp"
@@ -622,6 +623,15 @@ int main() {
     [](auto const& data) { return generated::case_logic_not_root(data); });
   live_expect_check("pluralize empty str1", "{{qty | pluralize(\"\", \"items\")}}", "items", d,
     [](auto const& data) { return generated::case_pluralize_empty(data); });
+  {
+    char const* const tmpl = "{{ratio | pluralize(\"item\", \"items\")}}|{{numeric | pluralize(\"item\", \"items\")}}";
+    live_expect_check("pluralize decimal and numeric string", tmpl, "items|items", d,
+      [](auto const& data) { return generated::case_pluralize_float(data); });
+    CaseData garbage = d;
+    garbage.numeric = "1abc";
+    live_expect_check("pluralize trailing garbage", tmpl, "items|1abc", garbage,
+      [](auto const& data) { return generated::case_pluralize_float(data); });
+  }
   live_expect_check("compare exponent literal", "{{#if ratio == 1.5e0}}Y{{else}}N{{/if}}", "Y", d, d,
     [](auto const& data) { return generated::case_cmp_exponent(data); });
   {

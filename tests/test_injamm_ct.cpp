@@ -1414,6 +1414,24 @@ TEST_CASE("ct_filter_replace_args", "[injamm][ct]") {
   REQUIRE(*r == "hello injamm!");
 }
 
+TEST_CASE("ct_filter_pluralize_decimal_and_garbage", "[injamm][ct][filter]") {
+  {
+    auto constexpr tmpl = injamm::fixed_string("{{value | pluralize(\"item\", \"items\")}}");
+    auto r              = injamm::render<tmpl>(CtFloatData{1.5});
+    REQUIRE(r.has_value());
+    REQUIRE(*r == "items");
+    auto r1 = injamm::render<tmpl>(CtFloatData{1.0});
+    REQUIRE(r1.has_value());
+    REQUIRE(*r1 == "item");
+  }
+  {
+    auto constexpr tmpl = injamm::fixed_string("{{name | pluralize(\"item\", \"items\")}}");
+    auto r              = injamm::render<tmpl>(CtUser{"1abc", 0});
+    REQUIRE(r.has_value());
+    REQUIRE(*r == "1abc");
+  }
+}
+
 TEST_CASE("ct_filter_args_comma_in_quotes", "[injamm][ct]") {
   {
     auto constexpr tmpl = injamm::fixed_string("{{name | replace(\",\", \";\")}}");
