@@ -905,6 +905,8 @@ auto bc2 = injamm::engine<User>("a\n  {{#active}}y{{/active}}", false, true);  /
 | `repeat(n)`   | 文字列を n 回繰り返し | `"ab"` | `"ababab"` (`repeat(3)`) |
 | `format("fmt")` | `std::format` / chrono `format` による書式化 | `42` / chrono | `"00042"` (`format("05")`) |
 
+`format` の不正な書式指定は `invalid_format` を返します（`-fno-exceptions` ビルドでも型ごとの文法・幅/精度/型文字を事前検証して abort しません）。
+
 ```cpp
 auto r = injamm::render<injamm::fixed_string("{{name | upper}}")>(User{"hello", 0});
 // r == "HELLO"

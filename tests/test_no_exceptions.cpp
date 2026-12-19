@@ -55,6 +55,19 @@ struct glz::meta<smoke_min> {
   static constexpr auto value = glz::object("n", &smoke_min::n);
 };
 
+struct smoke_formats {
+  int         age{};
+  double      value{};
+  std::string text;
+  char        ch{};
+};
+
+template <>
+struct glz::meta<smoke_formats> {
+  static constexpr auto value =
+      glz::object("age", &smoke_formats::age, "value", &smoke_formats::value, "text", &smoke_formats::text, "ch", &smoke_formats::ch);
+};
+
 int main() {
   const smoke_group data{"team", {{"Alice", 30}, {"Bob", 20}}, false};
 
@@ -130,6 +143,116 @@ int main() {
     auto r = injamm::render<"{{age | format(\"q\")}}">(smoke_user{"x", 30});
     check(!r.has_value() && r.error().ec == injamm::error_code::invalid_format,
           "invalid format returns invalid_format");
+  }
+  {
+    auto r = injamm::render<"{{age | format(\".2c\")}}">(smoke_user{"x", 30});
+    check(!r.has_value() && r.error().ec == injamm::error_code::invalid_format,
+          "integer precision with c returns invalid_format");
+  }
+  {
+    auto r = injamm::render<"{{name | format(\"05\")}}">(smoke_user{"x", 30});
+    check(!r.has_value() && r.error().ec == injamm::error_code::invalid_format,
+          "string zero-prefixed width returns invalid_format");
+  }
+  {
+    auto r = injamm::render<"{{age | format(\"005d\")}}">(smoke_user{"x", 30});
+    check(!r.has_value() && r.error().ec == injamm::error_code::invalid_format,
+          "integer leading-zero width returns invalid_format");
+  }
+  {
+    auto r = injamm::render<"{{age | format(\"n\")}}">(smoke_user{"x", 30});
+    check(!r.has_value() && r.error().ec == injamm::error_code::invalid_format,
+          "unsupported integer type n returns invalid_format");
+  }
+  {
+    auto r = injamm::render<"{{name | format(\"L\")}}">(smoke_user{"x", 30});
+    check(!r.has_value() && r.error().ec == injamm::error_code::invalid_format,
+          "string L option returns invalid_format");
+  }
+  {
+    auto r = injamm::render<"{{age | format(\"05d\")}}">(smoke_user{"x", 30});
+    check(r.has_value() && *r == "00030", "valid integer format");
+  }
+  {
+    auto r = injamm::render<"{{name | format(\".2\")}}">(smoke_user{"team", 30});
+    check(r.has_value() && *r == "te", "valid string precision format");
+  }
+  {
+    auto r = injamm::render<"{{name | format(\"s\")}}">(smoke_user{"team", 30});
+    check(r.has_value() && *r == "team", "valid string s format");
+  }
+  {
+    auto r = injamm::render<"{{age | format(\"005\")}}">(smoke_user{"x", 30});
+    check(!r.has_value() && r.error().ec == injamm::error_code::invalid_format,
+          "integer leading-zero zerofill width returns invalid_format");
+  }
+  {
+    // 整数 c 指定は char 範囲外で invalid_format（abort しない）
+    auto r = injamm::render<"{{age | format(\"c\")}}">(smoke_user{"x", 300});
+    check(!r.has_value() && r.error().ec == injamm::error_code::invalid_format,
+          "out-of-range integer c returns invalid_format");
+    auto ok = injamm::render<"{{age | format(\"c\")}}">(smoke_user{"x", 65});
+    check(ok.has_value() && *ok == "A", "in-range integer c format");
+  }
+  {
+    smoke_formats data{300, 1.23, "team", 'a'};
+    {
+      auto r = injamm::render<"{{ch | format(\"+\")}}">(data);
+      check(!r.has_value() && r.error().ec == injamm::error_code::invalid_format,
+            "char sign returns invalid_format");
+    }
+    {
+      auto r = injamm::render<"{{ch | format(\"#\")}}">(data);
+      check(!r.has_value() && r.error().ec == injamm::error_code::invalid_format,
+            "char alt returns invalid_format");
+    }
+    {
+      auto r = injamm::render<"{{ch | format(\"05c\")}}">(data);
+      check(!r.has_value() && r.error().ec == injamm::error_code::invalid_format,
+            "char zero flag with c returns invalid_format");
+    }
+    {
+      auto r = injamm::render<"{{ch | format(\"05\")}}">(data);
+      check(!r.has_value() && r.error().ec == injamm::error_code::invalid_format,
+            "char zero-prefixed width returns invalid_format");
+    }
+    {
+      auto r = injamm::render<"{{ch | format(\"c\")}}">(data);
+      check(r.has_value() && *r == "a", "char c format");
+    }
+    {
+      auto r = injamm::render<"{{ch | format(\"d\")}}">(data);
+      check(r.has_value() && *r == "97", "char d format");
+    }
+    {
+      auto r = injamm::render<"{{value | format(\".2f\")}}">(data);
+      check(r.has_value() && *r == "1.23", "valid double format");
+    }
+    {
+      auto r = injamm::render<"{{value | format(\".000002f\")}}">(data);
+      check(r.has_value() && *r == "1.23", "precision leading zeros format");
+    }
+    {
+      auto r = injamm::render<"{{value | format(\"n\")}}">(data);
+      check(!r.has_value() && r.error().ec == injamm::error_code::invalid_format,
+            "invalid double type returns invalid_format");
+    }
+    {
+      auto r = injamm::render<"{{text | format(\".000000\")}}">(data);
+      check(r.has_value() && r->empty(), "string precision leading zeros format");
+    }
+    {
+      // int の c に sign/#/0 は標準文法で不正
+      auto ri = injamm::render<"{{age | format(\"+c\")}}">(smoke_formats{65, 0.0, "", 'a'});
+      check(!ri.has_value() && ri.error().ec == injamm::error_code::invalid_format,
+            "int c with sign returns invalid_format");
+      auto ra = injamm::render<"{{age | format(\"#c\")}}">(smoke_formats{65, 0.0, "", 'a'});
+      check(!ra.has_value() && ra.error().ec == injamm::error_code::invalid_format,
+            "int c with alt returns invalid_format");
+      auto rz = injamm::render<"{{age | format(\"05c\")}}">(smoke_formats{65, 0.0, "", 'a'});
+      check(!rz.has_value() && rz.error().ec == injamm::error_code::invalid_format,
+            "int c with zero flag returns invalid_format");
+    }
   }
 
   // bin フィルタが LLONG_MIN を変換できること

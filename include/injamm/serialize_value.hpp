@@ -24,6 +24,7 @@
 #endif
 #endif
 #include <glaze/util/zmij.hpp>
+#include <limits>
 #include <map>
 #include <optional>
 #include <string>
@@ -293,73 +294,91 @@ inline void serialize_chrono(Buffer& out, std::chrono::time_point<Clock, Duratio
 #endif // !INJAMM_NO_CHRONO
 
 #ifndef INJAMM_NO_FMT
-#if !INJAMM_HAS_EXCEPTIONS
-/**
- * @brief std::format の書式指定子を簡易検証する
- *
- * -fno-exceptions では不正な指定子を渡すと std::vformat が abort するため、
- * 明らかに不正な指定子を事前に invalid_format として弾く。完全な文法検証ではなく、
- * 未知の型文字・波括弧・壊れた precision を拒否する保守的なチェック。
- */
 /** @brief 幅/精度の数字列 f[from,to) が std::format 実装の上限 65535 を超えるか
  *  @details libstdc++ / libc++ の vformat は幅・精度 > 65535 で format_error を送出する。
  *           -fno-exceptions ではそれが abort になるため、事前に invalid_format で弾く。 */
 constexpr bool format_digits_overflow(std::string_view f, std::size_t from, std::size_t to) noexcept {
+  while (from < to && f[from] == '0') ++from;
   if (to - from > 5) return true;  // 6 桁以上は必ず 65535 を超える
   std::size_t v = 0;
   for (std::size_t i = from; i < to; ++i) v = v * 10 + static_cast<std::size_t>(f[i] - '0');
   return v > 65535;
 }
 
-constexpr bool is_valid_format_spec(std::string_view f, bool integral, bool string_value) noexcept {
+#if !INJAMM_HAS_EXCEPTIONS
+/**
+ * @brief std::format の書式指定子を型ごとの文法で検証する
+ *
+ * -fno-exceptions では不正な指定子を渡すと std::vformat が abort するため、
+ * 整数・浮動小数・文字列・char それぞれの文法（fill/align・sign・#・0・width・
+ * precision・L・型文字の組み合わせ）を事前に検証して invalid_format で弾く。
+ */
+constexpr bool is_valid_format_spec(std::string_view f, bool integral, bool string_value, bool char_value = false,
+                                    bool char_in_range = true) noexcept {
   if (f.find('{') != std::string_view::npos || f.find('}') != std::string_view::npos) return false;
   std::size_t i = 0;
+  auto const is_digit = [](char c) { return c >= '0' && c <= '9'; };
   auto const is_align = [](char c) { return c == '<' || c == '>' || c == '^'; };
+  auto parse_width = [&]() -> bool {
+    std::size_t const begin = i;
+    while (i < f.size() && is_digit(f[i])) ++i;
+    if (i > begin && f[begin] == '0') return false;
+    return !format_digits_overflow(f, begin, i);
+  };
+  auto parse_precision = [&]() -> bool {
+    ++i;  // '.'
+    if (i >= f.size() || !is_digit(f[i])) return false;
+    std::size_t const begin = i;
+    while (i < f.size() && is_digit(f[i])) ++i;
+    return !format_digits_overflow(f, begin, i);
+  };
   if (f.size() >= 2 && is_align(f[1])) i = 2;
   else if (!f.empty() && is_align(f[0])) i = 1;
   if (string_value) {
-    std::size_t width_begin = i;
-    while (i < f.size() && f[i] >= '0' && f[i] <= '9') ++i;
-    if (format_digits_overflow(f, width_begin, i)) return false;
-    if (i < f.size() && f[i] == '.') {
-      ++i;
-      if (i >= f.size() || f[i] < '0' || f[i] > '9') return false;
-      std::size_t prec_begin = i;
-      while (i < f.size() && f[i] >= '0' && f[i] <= '9') ++i;
-      if (format_digits_overflow(f, prec_begin, i)) return false;
-    }
-    if (i < f.size() && f[i] == 'L') ++i;
+    if (!parse_width()) return false;
+    if (i < f.size() && f[i] == '.' && !parse_precision()) return false;
     if (i < f.size() && f[i] == 's') ++i;
     return i == f.size();
   }
-  if (i < f.size() && (f[i] == '+' || f[i] == '-' || f[i] == ' ')) ++i;
-  if (i < f.size() && f[i] == '#') ++i;
-  if (i < f.size() && f[i] == '0') ++i;
-  {
-    std::size_t width_begin = i;
-    while (i < f.size() && f[i] >= '0' && f[i] <= '9') ++i;
-    if (format_digits_overflow(f, width_begin, i)) return false;
-  }
-  if (i < f.size() && f[i] == '.') {
-    ++i;
-    if (i >= f.size() || f[i] < '0' || f[i] > '9') return false;
-    std::size_t prec_begin = i;
-    while (i < f.size() && f[i] >= '0' && f[i] <= '9') ++i;
-    if (format_digits_overflow(f, prec_begin, i)) return false;
-  }
+  bool const has_sign = i < f.size() && (f[i] == '+' || f[i] == '-' || f[i] == ' ');
+  if (has_sign) ++i;
+  bool const has_alt = i < f.size() && f[i] == '#';
+  if (has_alt) ++i;
+  bool const has_zero = i < f.size() && f[i] == '0';
+  if (has_zero) ++i;
+  if (!parse_width()) return false;
+  if (!integral && i < f.size() && f[i] == '.' && !parse_precision()) return false;
   if (i < f.size() && f[i] == 'L') ++i;
+  bool has_type = false;
+  char type = '\0';
   if (i < f.size()) {
-    char const t = f[i++];
-    auto const allowed = integral ? std::string_view{"bBcdoxXn"} : std::string_view{"aAeEfFgGn"};
-    if (allowed.find(t) == std::string_view::npos) return false;
+    has_type = true;
+    type = f[i++];
+    auto const allowed = integral ? std::string_view{"bBcdoxX"} : std::string_view{"aAeEfFgG"};
+    if (allowed.find(type) == std::string_view::npos) return false;
   }
+  if (((char_value && !has_type) || (integral && type == 'c')) && (has_sign || has_alt || has_zero)) return false;
+  if (integral && !char_value && type == 'c' && !char_in_range) return false;
   return i == f.size();
 }
 
 /** @brief 算術値用の書式検証（value の型から整数/浮動を判定） */
 template <class T>
-constexpr bool is_valid_format_spec_for(T const&, std::string_view f) noexcept {
-  return is_valid_format_spec(f, std::is_integral_v<T>, false);
+constexpr bool is_valid_format_spec_for(T const& value, std::string_view f) noexcept {
+  using base_t = std::remove_cvref_t<T>;
+  bool constexpr is_char = std::same_as<base_t, char>;
+  bool char_in_range = true;
+  if constexpr (std::is_integral_v<base_t> && !is_char && !std::same_as<base_t, bool>) {
+    if constexpr (std::is_unsigned_v<base_t>) {
+      char_in_range = static_cast<unsigned long long>(value) <=
+                      static_cast<unsigned long long>(std::numeric_limits<char>::max());
+    } else {
+      auto const v = static_cast<long long>(value);
+      char_in_range = v >= static_cast<long long>(std::numeric_limits<char>::min()) &&
+                      v <= static_cast<long long>(std::numeric_limits<char>::max());
+    }
+  }
+  return is_valid_format_spec(f, std::is_integral_v<base_t>, false, is_char, char_in_range);
 }
 /** @brief 文字列用の書式検証 */
 constexpr bool is_valid_format_spec_for(std::string_view, std::string_view f) noexcept {
@@ -387,12 +406,13 @@ INJAMM_COLD inline ::injamm::expected<void> serialize_formatted(Buffer& out, T v
   // libc++ (macOS) では "{:05}" の 0-埋めフラグが誤って解析され std::format_error となる。
   // fmt ライブラリでも同様の問題があるため、純粋な 0埋め幅指定（例: "05","008"）は
   // 自前で実装し、他の指定子（"#06x",".2f" 等）は std::vformat/fmt::vformat に委譲する。
-  bool zerofill_only = std::is_integral_v<T> && !fmt.empty() && fmt.front() == '0';
+  bool zerofill_only = std::is_integral_v<T> && !std::same_as<std::remove_cvref_t<T>, char> && !fmt.empty() && fmt.front() == '0';
   if (zerofill_only) {
     for (char c : fmt)
       if (c < '0' || c > '9') { zerofill_only = false; break; }
   }
   if (zerofill_only) {
+    if ((fmt.size() > 1 && fmt[1] == '0') || format_digits_overflow(fmt, 1, fmt.size())) return invalid_format_error();
 #if INJAMM_HAS_EXCEPTIONS
     try {
 #endif
