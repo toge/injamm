@@ -3,6 +3,7 @@
 #include "detail/append_guard.hpp"
 
 #include "bytecode.hpp"
+#include "compare_ops.hpp"
 #include "escape.hpp"
 #include "int_filter_math.hpp"
 #include "parse.hpp"
@@ -302,15 +303,12 @@ namespace injamm::detail {
   }
   case string_filter::pluralize: {
     long long val{};
-    auto const last = str.data() + str.size();
-    auto [p, ec] = std::from_chars(str.data(), last, val);
-    if (ec == std::errc() && p == last) {
+    if (parse_int_strict(str, val)) {
       str.assign((val == 1) ? entry.str_arg1 : entry.str_arg2);
       break;
     }
     double dval{};
-    auto [dp, dec] = glz::fast_float::from_chars(str.data(), last, dval);
-    if (dec == std::errc() && dp == last && std::isfinite(dval)) {
+    if (parse_float_strict(str, dval)) {
       str.assign((dval == 1.0) ? entry.str_arg1 : entry.str_arg2);
     }
     break;

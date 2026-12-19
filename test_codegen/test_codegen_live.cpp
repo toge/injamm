@@ -631,6 +631,15 @@ int main() {
     garbage.numeric = "1abc";
     live_expect_check("pluralize trailing garbage", tmpl, "items|1abc", garbage,
       [](auto const& data) { return generated::case_pluralize_float(data); });
+    CaseData one = d;
+    one.ratio = 1.0;
+    one.numeric = "1.0";
+    live_expect_check("pluralize decimal one", tmpl, "item|item", one,
+      [](auto const& data) { return generated::case_pluralize_float(data); });
+    CaseData inf = d;
+    inf.numeric = "inf";
+    live_expect_check("pluralize inf unchanged", tmpl, "items|inf", inf,
+      [](auto const& data) { return generated::case_pluralize_float(data); });
   }
   live_expect_check("compare exponent literal", "{{#if ratio == 1.5e0}}Y{{else}}N{{/if}}", "Y", d, d,
     [](auto const& data) { return generated::case_cmp_exponent(data); });

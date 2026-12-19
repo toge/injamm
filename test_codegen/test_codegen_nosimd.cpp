@@ -100,6 +100,19 @@ int main() {
     filter_pluralize(s, "item", "items");
     check(s == "item", "pluralize integer one");
   }
+  {
+    std::string s = "1.0";
+    filter_pluralize(s, "item", "items");
+    check(s == "item", "pluralize decimal one");
+  }
+  {
+    std::string inf = "inf";
+    filter_pluralize(inf, "item", "items");
+    check(inf == "inf", "pluralize inf unchanged");
+    std::string nan = "nan";
+    filter_pluralize(nan, "item", "items");
+    check(nan == "nan", "pluralize nan unchanged");
+  }
 
   // int_filter eq: double 比較パスと整数パス
   {

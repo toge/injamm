@@ -1429,6 +1429,29 @@ TEST_CASE("ct_filter_pluralize_decimal_and_garbage", "[injamm][ct][filter]") {
     auto r              = injamm::render<tmpl>(CtUser{"1abc", 0});
     REQUIRE(r.has_value());
     REQUIRE(*r == "1abc");
+    auto r10 = injamm::render<tmpl>(CtUser{"1.0", 0});
+    REQUIRE(r10.has_value());
+    REQUIRE(*r10 == "item");
+    auto rinf = injamm::render<tmpl>(CtUser{"inf", 0});
+    REQUIRE(rinf.has_value());
+    REQUIRE(*rinf == "inf");
+    auto rnan = injamm::render<tmpl>(CtUser{"nan", 0});
+    REQUIRE(rnan.has_value());
+    REQUIRE(*rnan == "nan");
+  }
+  {
+    auto constexpr t15 = injamm::fixed_string("{{ \"1.5\" | pluralize(\"item\", \"items\") }}");
+    auto r15           = injamm::render<t15>(CtUser{"x", 0});
+    REQUIRE(r15.has_value());
+    REQUIRE(*r15 == "items");
+    auto constexpr t10 = injamm::fixed_string("{{ \"1.0\" | pluralize(\"item\", \"items\") }}");
+    auto r10           = injamm::render<t10>(CtUser{"x", 0});
+    REQUIRE(r10.has_value());
+    REQUIRE(*r10 == "item");
+    auto constexpr tbad = injamm::fixed_string("{{ \"1abc\" | pluralize(\"item\", \"items\") }}");
+    auto rbad           = injamm::render<tbad>(CtUser{"x", 0});
+    REQUIRE(rbad.has_value());
+    REQUIRE(*rbad == "1abc");
   }
 }
 
