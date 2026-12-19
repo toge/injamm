@@ -901,7 +901,7 @@ auto bc2 = injamm::engine<User>("a\n  {{#active}}y{{/active}}", false, true);  /
 | `json`        | JSON エンコード（`to_json` の別名） | `"a\"b"` | `"\"a\\\"b\""` |
 | `indent(n)`   | 改行後に n 個の空白を挿入 | `"a\nb"` | `"a\n    b"` (`indent(4)`) |
 | `pad(n)` / `pad(n,"s")` | n 文字幅までパディング（文字列指定可） | `"hi"` | `"hi___"` (`pad(5,"_")`) |
-| `pluralize("one","many")` | 数値が 1 なら第1引数、以外は第2引数 | `1` / `2` | `"item"` / `"items"` |
+| `pluralize("one","many")` | 数値が 1 なら第1引数、以外は第2引数（小数は 1 以外なら複数形、非数値はそのまま） | `1` / `2` | `"item"` / `"items"` |
 | `repeat(n)`   | 文字列を n 回繰り返し | `"ab"` | `"ababab"` (`repeat(3)`) |
 | `format("fmt")` | `std::format` / chrono `format` による書式化 | `42` / chrono | `"00042"` (`format("05")`) |
 

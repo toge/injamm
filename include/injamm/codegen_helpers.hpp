@@ -222,8 +222,13 @@ inline void filter_pad(std::string& s, int n, std::string_view pad_str) {
 
 inline void filter_pluralize(std::string& s, std::string_view sg, std::string_view pl) {
   long long val = 0;
-  if (auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), val); ec == std::errc{}) {
+  if (injamm::detail::parse_int_strict(s, val)) {
     s.assign((val == 1) ? sg : pl);
+    return;
+  }
+  double dval = 0.0;
+  if (injamm::detail::parse_float_strict(s, dval)) {
+    s.assign((dval == 1.0) ? sg : pl);
   }
 }
 

@@ -1649,6 +1649,47 @@ TEST_CASE("filter: pluralize zero", "[filter][pluralize]") {
   REQUIRE(*result == "items");
 }
 
+TEST_CASE("filter: pluralize decimal and trailing garbage", "[filter][pluralize]") {
+  {
+    BcFloatData data{1.5};
+    auto        bc = injamm::engine<BcFloatData>("{{value | pluralize(\"item\", \"items\")}}");
+    auto        r  = bc.render(data);
+    REQUIRE(r);
+    REQUIRE(*r == "items");
+  }
+  {
+    BcFloatData data{1.0};
+    auto        bc = injamm::engine<BcFloatData>("{{value | pluralize(\"item\", \"items\")}}");
+    auto        r  = bc.render(data);
+    REQUIRE(r);
+    REQUIRE(*r == "item");
+  }
+  {
+    BcUser data{"1abc", 0};
+    auto   bc = injamm::engine<BcUser>("{{name | pluralize(\"item\", \"items\")}}");
+    auto   r  = bc.render(data);
+    REQUIRE(r);
+    REQUIRE(*r == "1abc");
+  }
+  {
+    BcUser data{"1.0", 0};
+    auto   bc = injamm::engine<BcUser>("{{name | pluralize(\"item\", \"items\")}}");
+    auto   r  = bc.render(data);
+    REQUIRE(r);
+    REQUIRE(*r == "item");
+  }
+  {
+    BcUser inf{"inf", 0};
+    auto   bc = injamm::engine<BcUser>("{{name | pluralize(\"item\", \"items\")}}");
+    auto   r  = bc.render(inf);
+    REQUIRE(r);
+    REQUIRE(*r == "inf");
+    auto nan = bc.render(BcUser{"nan", 0});
+    REQUIRE(nan);
+    REQUIRE(*nan == "nan");
+  }
+}
+
 TEST_CASE("filter: pluralize zero ct", "[ct][filter][pluralize]") {
   auto r = injamm::render<"{{val | pluralize(\"item\", \"items\")}}">(BcLlData{0});
   REQUIRE(r.has_value());

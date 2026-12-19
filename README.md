@@ -518,7 +518,7 @@ auto r3 = injamm::render<"{{title}}: {{status}}">(Task{"fix bug", Status::Active
 | `json`        | JSON エンコード（`to_json` の別名）              | `{{name \| json}}`        |
 | `indent(n)`   | 改行後に n 個の空白を挿入                           | `{{name \| indent(4)}}`   |
 | `pad(n)` / `pad(n,"s")` | n 文字幅までパディング                     | `{{name \| pad(8)}}`      |
-| `pluralize("one","many")` | 数値が 1 なら第1引数、以外は第2引数      | `{{n \| pluralize("item","items")}}` |
+| `pluralize("one","many")` | 数値が 1 なら第1引数、以外は第2引数（小数は 1 以外なら複数形、非数値はそのまま） | `{{n \| pluralize("item","items")}}` |
 | `repeat(n)`   | 文字列を n 回繰り返し                               | `{{name \| repeat(3)}}`   |
 | `format("fmt")` | `std::format` / chrono `format` による書式化      | `{{age \| format("05")}}` |
 
