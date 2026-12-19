@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- NTTP で `trim_blocks=true` のとき、VM と同様に `{{else}}` 直後の改行を 1 つだけ除去するように修正（#39）。
+
 - `fix: replace / pluralize のフィルタ引数分割が引用符内のカンマを考慮するよう修正する（#34）` — `parse.hpp` に `find_filter_arg_comma` を追加し、ダブルクォートで囲まれた引数内のカンマを考慮してトップレベルのカンマだけで引数を分割するよう修正。`replace(",", ";")` や `pluralize("a,b", "c,d")` が壊れず動作する VM / NTTP 回帰テストを追加。
 
 - `fix: -fno-exceptions ビルドの format 書式検証を型ごとの文法に合わせて厳密化する（#32）` — `serialize_value.hpp` の `is_valid_format_spec` で、整数への精度指定（`.2c` 等）・`n` 型・文字列の先頭ゼロ幅（`05`）や `L` 指定・先頭ゼロ幅（`005`）・char の不正フラグ・`c` 指定への sign/#/0・`char` 範囲外の整数 `c` を `std::format` の文法に合わせて拒否し、`vformat` による abort ではなく `invalid_format` を返すよう修正。`format_digits_overflow` は精度の先頭ゼロを許容するよう修正し、`test_no_exceptions` に char/double を含む不正・正常ケースの回帰テストを追加。

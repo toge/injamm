@@ -341,6 +341,17 @@ constexpr void ct_parse_into(ct_parse_context<MaxChunks>& ctx, std::string_view 
     if (std::is_constant_evaluated()) INJAMM_THROW(std::overflow_error("injamm: nesting too deep"));
     return;
   }
+  auto getElseBody = [trim_blocks, lstrip_blocks](std::string_view body, std::size_t else_pos) {
+    auto end = constexpr_find(body, "}}", else_pos + 2);
+    if (end == std::string_view::npos) return std::string_view{};
+    auto tail = body.substr(end + 2);
+    if (trim_blocks) {
+      if (tail.starts_with('\r')) tail.remove_prefix(1);
+      if (tail.starts_with('\n')) tail.remove_prefix(1);
+    }
+    return lstrip_blocks ? trim_tail_whitespace_for_lstrip(tail) : tail;
+  };
+
   /** @brief 現在のパース位置（バイトオフセット） */
   std::size_t pos = 0;
 
@@ -688,9 +699,7 @@ constexpr void ct_parse_into(ct_parse_context<MaxChunks>& ctx, std::string_view 
         if (else_pos != std::string_view::npos) {
           then_body = body.substr(0, else_pos);
           if (lstrip_blocks) then_body = trim_tail_whitespace_for_lstrip(then_body);
-          auto else_tag_end = constexpr_find(body, "}}", else_pos + 2);
-          else_body = (else_tag_end != std::string_view::npos) ? body.substr(else_tag_end + 2) : std::string_view{};
-          if (lstrip_blocks) else_body = trim_tail_whitespace_for_lstrip(else_body);
+          else_body = getElseBody(body, else_pos);
         } else {
           then_body = body;
           else_body = {};
@@ -766,9 +775,7 @@ constexpr void ct_parse_into(ct_parse_context<MaxChunks>& ctx, std::string_view 
           if (else_pos != std::string_view::npos) {
             main_body = body.substr(0, else_pos);
             if (lstrip_blocks) main_body = trim_tail_whitespace_for_lstrip(main_body);
-            auto else_tag_end = constexpr_find(body, "}}", else_pos + 2);
-            else_body = (else_tag_end != std::string_view::npos) ? body.substr(else_tag_end + 2) : std::string_view{};
-            if (lstrip_blocks) else_body = trim_tail_whitespace_for_lstrip(else_body);
+            else_body = getElseBody(body, else_pos);
           } else {
             main_body = body;
             else_body = {};
@@ -862,9 +869,7 @@ constexpr void ct_parse_into(ct_parse_context<MaxChunks>& ctx, std::string_view 
         if (else_pos != std::string_view::npos) {
           main_body = body.substr(0, else_pos);
           if (lstrip_blocks) main_body = trim_tail_whitespace_for_lstrip(main_body);
-          auto else_tag_end = constexpr_find(body, "}}", else_pos + 2);
-          else_body = (else_tag_end != std::string_view::npos) ? body.substr(else_tag_end + 2) : std::string_view{};
-          if (lstrip_blocks) else_body = trim_tail_whitespace_for_lstrip(else_body);
+          else_body = getElseBody(body, else_pos);
         } else {
           main_body = body;
           else_body = {};
@@ -913,9 +918,7 @@ constexpr void ct_parse_into(ct_parse_context<MaxChunks>& ctx, std::string_view 
           if (else_pos != std::string_view::npos) {
             main_body = body.substr(0, else_pos);
             if (lstrip_blocks) main_body = trim_tail_whitespace_for_lstrip(main_body);
-            auto else_tag_end = constexpr_find(body, "}}", else_pos + 2);
-            else_body = (else_tag_end != std::string_view::npos) ? body.substr(else_tag_end + 2) : std::string_view{};
-            if (lstrip_blocks) else_body = trim_tail_whitespace_for_lstrip(else_body);
+            else_body = getElseBody(body, else_pos);
           } else {
             main_body = body;
             else_body = {};
@@ -972,9 +975,7 @@ constexpr void ct_parse_into(ct_parse_context<MaxChunks>& ctx, std::string_view 
         if (else_pos != std::string_view::npos) {
           main_body = body.substr(0, else_pos);
           if (lstrip_blocks) main_body = trim_tail_whitespace_for_lstrip(main_body);
-          auto else_tag_end = constexpr_find(body, "}}", else_pos + 2);
-          else_body = (else_tag_end != std::string_view::npos) ? body.substr(else_tag_end + 2) : std::string_view{};
-          if (lstrip_blocks) else_body = trim_tail_whitespace_for_lstrip(else_body);
+          else_body = getElseBody(body, else_pos);
         } else {
           main_body = body;
           else_body = {};
