@@ -910,7 +910,7 @@ for (auto& t : threads) {
 - **比較の RHS は型付きオペランド**（整数リテラル / 浮動小数リテラル / 文字列リテラル / フィールド / `this` / `loop.*` メタ / `loop.parent.*` メタ / 変数）。inactive な loop メタ（ループ外の `loop.index` 等）は **0 と比較せず未解決** として扱い、比較は常に偽になります
 - 空文字リテラル比較（`{{#if s == ""}}`）は「RHS なし」とは別の比較として扱われます
 - 文字列 → 数値の変換は **signed 64bit → unsigned 64bit → 有限浮動小数** の順で解釈します
-  （`"1.5"` は浮動小数、`"18446744073709551614"` は unsigned 64bit として比較されます）
+  （`"1.5"` は浮動小数、`"18446744073709551614"` は unsigned 64bit として比較されます）。浮動小数変換は正しく丸められ、無限大に飽和する文字列やアンダーフローして `0` になる非ゼロ文字列は数値として扱いません
 - **`.size` は専用オペランド**（base 参照 + size 操作）として正規化され、emit / raw / filter / if / 比較 / セクション / 逆セクション / partial の全経路で同一の解決規則（`.size()` → `const char*` / `char*` のバイト長（`nullptr` は `0`）→ iterator distance → `optional` は `1`/`0`）を使います
 - **参照解決の canonical 順**（全エンジン共通）: 既知 loop メタ → 現在値フィールド → 外側ループ束縛 → 親 loop メタ → root フィールド → absent。同一セクション名の `.size`（`{{#fl}}[{{fl.size}}]`）は root 側コンテナのサイズを指します
 - **`const char*` / `char*` メンバおよび明示的 `glz::meta` / `glz::merge`**: C++23 の Glaze pure reflection は `const char*` メンバや非アグリゲート型を自動反映しないため、VM / NTTP でこれらのメンバを参照するには `glz::meta<T>` の特殊化が必要です。明示的な `glz::meta<T>` / `glz::merge` を定義した型は VM / NTTP / AOT の全経路で `glz::get_member()` 経由で解決され、メンバ順変更・部分公開・非アグリゲート・`const char*` メンバに対応します（`glz::meta<T>` が無く `glz::reflect<T>::size == 0` となる型でもコンパイルエラーにはなりませんが、当該メンバは参照不可となります）

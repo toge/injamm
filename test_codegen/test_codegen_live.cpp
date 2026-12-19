@@ -81,6 +81,8 @@
 #include "case_cmp_enum_u64_string.hpp"
 #include "case_cmp_exponent.hpp"
 #include "case_cmp_huge_string.hpp"
+#include "case_cmp_float_str_precision.hpp"
+#include "case_cmp_exponent_308.hpp"
 #include "case_size_if.hpp"
 #include "case_size_cmp.hpp"
 #include "case_size_section.hpp"
@@ -596,7 +598,7 @@ int main() {
       "{{#if umax == smax2}}Y{{else}}N{{/if}}{{#if umax > smax2}}Y{{else}}N{{/if}}", "NY", u,
       [](auto const& data) { return generated::case_cmp_u64_dynamic_str(data); });
     live_expect_check("compare u64 string vs float",
-      "{{#if near_u64 == rounded_u64}}Y{{else}}N{{/if}}{{#if near_u64 == 12724082419301259838.0}}Y{{else}}N{{/if}}", "YN", u,
+      "{{#if near_u64 == rounded_u64}}Y{{else}}N{{/if}}{{#if near_u64 == 12724082419301259838.0}}Y{{else}}N{{/if}}", "YY", u,
       [](auto const& data) { return generated::case_cmp_u64_float_string(data); });
     live_expect_check("compare enum vs u64 string",
       "{{#if level_n < smax2}}Y{{else}}N{{/if}}", "Y", u,
@@ -627,6 +629,22 @@ int main() {
     huge.invalid_numeric = std::string(400, '9');
     live_expect_check("compare huge numeric string", "{{#if invalid_numeric > 0}}Y{{else}}N{{/if}}", "N", huge,
       [](auto const& data) { return generated::case_cmp_huge_string(data); });
+  }
+  {
+    CaseData prec = d;
+    prec.ratio = 1e308;
+    prec.numeric = "1e308";
+    live_expect_check("compare string float 1e308", "{{#if numeric == ratio}}Y{{else}}N{{/if}}", "Y", prec,
+      [](auto const& data) { return generated::case_cmp_float_str_precision(data); });
+    CaseData under = d;
+    under.ratio = 0.0;
+    under.numeric = "1e-400";
+    live_expect_check("compare string float underflow 1e-400", "{{#if numeric == ratio}}Y{{else}}N{{/if}}", "N", under,
+      [](auto const& data) { return generated::case_cmp_float_str_precision(data); });
+    CaseData lit = d;
+    lit.ratio = 1e308;
+    live_expect_check("compare exponent literal 1e308", "{{#if ratio == 1e308}}Y{{else}}N{{/if}}", "Y", lit,
+      [](auto const& data) { return generated::case_cmp_exponent_308(data); });
   }
   live_expect_check("compare size rhs/false", "{{#if qty == tags.size}}Y{{else}}N{{/if}}", "N", d2, d2,
     [](auto const& data) { return generated::case_cmp_size_rhs(data); });

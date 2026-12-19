@@ -947,6 +947,39 @@ TEST_CASE("ct_cmp_float_literal_rhs", "[injamm][ct][compare][v7]") {
   CHECK(*r2 == "N");
 }
 
+TEST_CASE("ct_cmp_float_precision 1e308 and underflow 1e-400", "[injamm][ct][compare][v7]") {
+  {
+    auto constexpr tmpl = injamm::fixed_string("{{#if text == price}}Y{{else}}N{{/if}}");
+    auto r              = injamm::render<tmpl>(CtCmpFloatPrecisionData{1e308, "1e308"});
+    REQUIRE(r.has_value());
+    CHECK(*r == "Y");
+    auto ru = injamm::render<tmpl>(CtCmpFloatPrecisionData{0.0, "1e-400"});
+    REQUIRE(ru.has_value());
+    CHECK(*ru == "N");
+  }
+  {
+    auto constexpr tmpl = injamm::fixed_string("{{#if price == 1e308}}Y{{else}}N{{/if}}");
+    auto r              = injamm::render<tmpl>(CtCmpFloatData{1e308});
+    REQUIRE(r.has_value());
+    CHECK(*r == "Y");
+  }
+  {
+    auto constexpr tmpl = injamm::fixed_string("{{#if price == 1e-400}}Y{{else}}N{{/if}}");
+    auto r              = injamm::render<tmpl>(CtCmpFloatData{0.0});
+    REQUIRE(r.has_value());
+    CHECK(*r == "N");
+  }
+  {
+    auto constexpr tmpl = injamm::fixed_string("{{#if price == e1}}Y{{else}}N{{/if}}");
+    auto r              = injamm::render<tmpl>(CtCmpFloatVarRhsData{0.0, 5.0});
+    REQUIRE(r.has_value());
+    CHECK(*r == "N");
+    auto r2 = injamm::render<tmpl>(CtCmpFloatVarRhsData{5.0, 5.0});
+    REQUIRE(r2.has_value());
+    CHECK(*r2 == "Y");
+  }
+}
+
 
 TEST_CASE("ct_cmp_empty_string_literal_rhs", "[injamm][ct][compare][v7]") {
   auto constexpr tmpl = injamm::fixed_string("{{#if name == \"\"}}Y{{else}}N{{/if}}");

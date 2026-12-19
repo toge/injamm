@@ -448,6 +448,26 @@ template <> struct glz::meta<CtCmpFloatData> {
   static constexpr auto value = glz::object("price", &CtCmpFloatData::price);
 };
 
+/** @brief 1e308 精度・1e-400 アンダーフロー比較の回帰用 */
+struct CtCmpFloatPrecisionData {
+  double      price{1.0};
+  std::string text{"1.0"};
+};
+
+/** @brief 数値リテラルでない RHS（e1 等）が 0.0 リテラル扱いされないことの回帰用 */
+struct CtCmpFloatVarRhsData {
+  double price{};
+  double e1{};
+};
+
+template <> struct glz::meta<CtCmpFloatVarRhsData> {
+  static constexpr auto value = glz::object("price", &CtCmpFloatVarRhsData::price, "e1", &CtCmpFloatVarRhsData::e1);
+};
+
+template <> struct glz::meta<CtCmpFloatPrecisionData> {
+  static constexpr auto value = glz::object("price", &CtCmpFloatPrecisionData::price, "text", &CtCmpFloatPrecisionData::text);
+};
+
 /** @brief 空文字リテラル RHS（RHS なしと混同しない） */
 struct CtEmptyStrData {
   std::string name{"x"};

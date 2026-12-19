@@ -428,6 +428,27 @@ TEST_CASE("compare huge numeric string is not infinity", "[injamm][compare][v7]"
   CHECK(*r == "N");  // 数値として解釈不能（inf 飽和）→ 比較は偽
 }
 
+TEST_CASE("compare string float precision 1e308 and underflow 1e-400", "[injamm][compare][v7]") {
+  {
+    CmpFloatPrecisionData d{1e308, "1e308"};
+    auto r = injamm::engine<CmpFloatPrecisionData>("{{#if text == price}}Y{{else}}N{{/if}}").render(d);
+    REQUIRE(r.has_value());
+    CHECK(*r == "Y");
+  }
+  {
+    CmpFloatPrecisionData d{0.0, "1e-400"};
+    auto r = injamm::engine<CmpFloatPrecisionData>("{{#if text == price}}Y{{else}}N{{/if}}").render(d);
+    REQUIRE(r.has_value());
+    CHECK(*r == "N");  // アンダーフローは数値として扱わない
+  }
+  {
+    CmpFloatPrecisionData d{0.1, "0.1"};
+    auto r = injamm::engine<CmpFloatPrecisionData>("{{#if text == price}}Y{{else}}N{{/if}}").render(d);
+    REQUIRE(r.has_value());
+    CHECK(*r == "Y");
+  }
+}
+
 
 TEST_CASE("compare exponent optional and unsigned64 precision", "[injamm][compare][v7]") {
   CmpWideData d;
@@ -452,7 +473,7 @@ TEST_CASE("compare exponent optional and unsigned64 precision", "[injamm][compar
   check("{{#if umax > smax2}}Y{{else}}N{{/if}}", "Y");
   check("{{#if smax2 < umax}}Y{{else}}N{{/if}}", "Y");
   check("{{#if near_u64 == rounded_u64}}Y{{else}}N{{/if}}", "Y");
-  check("{{#if near_u64 == 12724082419301259838.0}}Y{{else}}N{{/if}}", "N");
+  check("{{#if near_u64 == 12724082419301259838.0}}Y{{else}}N{{/if}}", "Y");
   check("{{#if color < smax2}}Y{{else}}N{{/if}}", "Y");
 
   /** UINT64_MAX 近傍の整数リテラルを double に丸めない */
