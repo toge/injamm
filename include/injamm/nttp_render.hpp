@@ -166,7 +166,7 @@ template <fixed_string Tmpl, fixed_string... Entries, typename T>
   using D = detail::nttp_atvar_data<Tmpl, T, Entries...>;
   if constexpr (D::ct_bc.error.ec != error_code::none)
     return std::unexpected(D::ct_bc.error);
-  return detail::bc_execute(detail::nttp_bytecode_holder<D>(), value);
+  return detail::bc_execute(detail::nttp_partial_bytecode_holder<D, T>(), value);
 }
 
 /**
@@ -191,7 +191,7 @@ template <fixed_string Tmpl, fixed_string... Entries, typename T>
   using D = detail::nttp_atvar_data<Tmpl, T, Entries...>;
   if constexpr (D::ct_bc.error.ec != error_code::none)
     return std::unexpected(D::ct_bc.error);
-  return detail::bc_execute_into(detail::nttp_bytecode_holder<D>(), value, out);
+  return detail::bc_execute_into(detail::nttp_partial_bytecode_holder<D, T>(), value, out);
 }
 
 /**
@@ -216,7 +216,7 @@ template <fixed_string Tmpl, fixed_string... Entries, typename T, typename Sink>
   using D = detail::nttp_atvar_data<Tmpl, T, Entries...>;
   if constexpr (D::ct_bc.error.ec != error_code::none)
     return std::unexpected(D::ct_bc.error);
-  return detail::bc_execute_into_sink(detail::nttp_bytecode_holder<D>(), value, sink);
+  return detail::bc_execute_into_sink(detail::nttp_partial_bytecode_holder<D, T>(), value, sink);
 }
 
 #if INJAMM_HAS_FROZENCHARS
@@ -299,14 +299,14 @@ template <auto Tmpl, auto... Entries, typename T>
   if constexpr (detail::ct_is_unrollable(D::ct_bc))
     return detail::ct_executor<D, T>::run(value);
   else if constexpr (detail::ct_is_hybrid_eligible(D::ct_bc)) {
-    auto const&            rbc = detail::nttp_bytecode_holder<D>();
+    auto const&            rbc = detail::nttp_partial_bytecode_holder<D, T>();
     std::string            out;
     detail::bc_executor<T> exec(rbc, value, value, nullptr, out);
     auto r = detail::ct_hybrid_executor<D, T>::run_into(value, out, exec);
     if (!r) return std::unexpected(r.error());
     return out;
   } else
-    return detail::bc_execute(detail::nttp_bytecode_holder<D>(), value);
+    return detail::bc_execute(detail::nttp_partial_bytecode_holder<D, T>(), value);
 }
 
 template <auto Tmpl, auto... Entries, typename T>
@@ -322,11 +322,11 @@ template <auto Tmpl, auto... Entries, typename T>
     detail::ct_executor<D, T>::run_into(value, out);
     return {};
   } else if constexpr (detail::ct_is_hybrid_eligible(D::ct_bc)) {
-    auto const&            rbc = detail::nttp_bytecode_holder<D>();
+    auto const&            rbc = detail::nttp_partial_bytecode_holder<D, T>();
     detail::bc_executor<T> exec(rbc, value, value, nullptr, out);
     return detail::ct_hybrid_executor<D, T>::run_into(value, out, exec);
   } else
-    return detail::bc_execute_into(detail::nttp_bytecode_holder<D>(), value, out);
+    return detail::bc_execute_into(detail::nttp_partial_bytecode_holder<D, T>(), value, out);
 }
 
 template <auto Tmpl, auto... Entries, typename T, typename Sink>
@@ -339,7 +339,7 @@ template <auto Tmpl, auto... Entries, typename T, typename Sink>
   using D = detail::nttp_atvar_data<Tmpl, T, Entries...>;
   if constexpr (D::ct_bc.error.ec != error_code::none)
     return std::unexpected(D::ct_bc.error);
-  return detail::bc_execute_into_sink(detail::nttp_bytecode_holder<D>(), value, sink);
+  return detail::bc_execute_into_sink(detail::nttp_partial_bytecode_holder<D, T>(), value, sink);
 }
 
 #endif

@@ -142,6 +142,62 @@ namespace detail {
   }
 
   /**
+   * @brief {{#partialdef name}}...{{/partialdef}} の事前スキャン
+   *
+   * @details ct_parse_into が partialdef 本体を読み飛ばすため、事前に
+   *          定義一覧（名前・本文範囲・local 修飾子）を登録する。
+   */
+  template <std::size_t N>
+  constexpr void prescan_partialdefs(ct_parse_context<N>& ctx, std::string_view sv) {
+    std::size_t pos = 0;
+    while (pos < sv.size()) {
+      auto pdef_start = constexpr_find(sv, "{{#partialdef", pos);
+      if (pdef_start == std::string_view::npos)
+        break;
+      auto tag_end = constexpr_find(sv, "}}", pdef_start);
+      if (tag_end == std::string_view::npos)
+        break;
+      auto inner = trim_sv(sv.substr(pdef_start + 2, tag_end - pdef_start - 2));
+      if (!inner.starts_with("#partialdef ")) {
+        pos = tag_end + 2;
+        continue;
+      }
+      auto name      = trim_sv(inner.substr(12));
+      auto close_tag = constexpr_find_close_partialdef(sv, tag_end + 2);
+      if (close_tag == std::string_view::npos)
+        break;
+      // {{#partialdef name [now] [local]}} の修飾子を検出（順不同、併用可）
+      //   now   : 即時展開し、後で {{#partial name}} で再利用可能
+      //   local : 即時展開のみ。名前検索では参照不可（外部から使えない）
+      // （実際の即時展開は ct_parse_into 内で key から判定して合成する）
+      bool is_local = false;
+      {
+        auto sp = constexpr_find(name, ' ');
+        if (sp != std::string_view::npos) {
+          auto base = trim_sv(name.substr(0, sp));
+          auto rest = name.substr(sp + 1);
+          while (!rest.empty()) {
+            auto nsp = constexpr_find(rest, ' ');
+            auto tok = trim_sv(rest.substr(0, nsp));
+            if (tok == "local")
+              is_local = true;
+            rest = (nsp == std::string_view::npos) ? std::string_view{} : rest.substr(nsp + 1);
+          }
+          name = base;
+        }
+      }
+      auto& tmpl                                   = ctx.tmpl;
+      tmpl.partial_names[tmpl.partial_count]       = name;
+      tmpl.partial_local[tmpl.partial_count]       = is_local;
+      tmpl.partial_body_starts[tmpl.partial_count] = tag_end + 2;
+      tmpl.partial_body_ends[tmpl.partial_count]   = close_tag;
+      ++tmpl.partial_count;
+      tmpl.partial_total = tmpl.partial_count;
+      pos = close_tag + 15;
+    }
+  }
+
+  /**
    * @brief コンパイル時パース実装（SoA 形式）
    *
    * @details NTTP テンプレート引数から文字列を取り出し、
@@ -156,57 +212,7 @@ namespace detail {
   consteval auto parse_fixed_impl() -> ct_parsed_template<Tmpl.size() + 1> {
     auto                              sv = nttp_string_view(Tmpl);
     ct_parse_context<Tmpl.size() + 1> ctx;
-
-    // 事前スキャン: {{#partialdef name}}...{{/partialdef}} を抽出
-    {
-      std::size_t pos = 0;
-      while (pos < sv.size()) {
-        auto pdef_start = constexpr_find(sv, "{{#partialdef", pos);
-        if (pdef_start == std::string_view::npos)
-          break;
-        auto tag_end = constexpr_find(sv, "}}", pdef_start);
-        if (tag_end == std::string_view::npos)
-          break;
-        auto inner = trim_sv(sv.substr(pdef_start + 2, tag_end - pdef_start - 2));
-        if (!inner.starts_with("#partialdef ")) {
-          pos = tag_end + 2;
-          continue;
-        }
-        auto name      = trim_sv(inner.substr(12));
-        auto close_tag = constexpr_find_close_partialdef(sv, tag_end + 2);
-        if (close_tag == std::string_view::npos)
-          break;
-        // {{#partialdef name [now] [local]}} の修飾子を検出（順不同、併用可）
-        //   now   : 即時展開し、後で {{#partial name}} で再利用可能
-        //   local : 即時展開のみ。名前検索では参照不可（外部から使えない）
-        // （実際の即時展開は ct_parse_into 内で key から判定して合成する）
-        bool is_local = false;
-        {
-          auto sp = constexpr_find(name, ' ');
-          if (sp != std::string_view::npos) {
-            auto base = trim_sv(name.substr(0, sp));
-            auto rest = name.substr(sp + 1);
-            while (!rest.empty()) {
-              auto nsp = constexpr_find(rest, ' ');
-              auto tok = trim_sv(rest.substr(0, nsp));
-              if (tok == "local")
-                is_local = true;
-              rest = (nsp == std::string_view::npos) ? std::string_view{} : rest.substr(nsp + 1);
-            }
-            name = base;
-          }
-        }
-        auto& tmpl                                   = ctx.tmpl;
-        tmpl.partial_names[tmpl.partial_count]       = name;
-        tmpl.partial_local[tmpl.partial_count]       = is_local;
-        tmpl.partial_body_starts[tmpl.partial_count] = tag_end + 2;
-        tmpl.partial_body_ends[tmpl.partial_count]   = close_tag;
-        ++tmpl.partial_count;
-        tmpl.partial_total = tmpl.partial_count;
-        pos = close_tag + 15;
-      }
-    }
-
+    prescan_partialdefs(ctx, sv);
     ct_parse_into(ctx, sv, TrimBlocks, LstripBlocks);
     return ctx.tmpl;
   }
@@ -215,8 +221,8 @@ namespace detail {
    * @brief コンパイル時キー・バリュー参照テーブル
    *
    * @details NTTP 文字列のペアをキー・バリューとして格納し、文字列キーから
-   *          定数値を O(n) 検索する。偶数の entries が必要（キー・バリューのペア）。
-   *          見つからない場合は空の string_view を返す。
+   *          定数値のインデックスを O(n) 検索する。偶数の entries が必要。
+   *          見つからない場合は find() が false を返す。
    *          fixed_string / FrozenString の両方に対応。
    *
    * @tparam Entries NTTP 文字列のパラメータパック（キー1, 値1, キー2, 値2, ...）
@@ -229,14 +235,238 @@ namespace detail {
 
     static constexpr std::array<std::string_view, num> entries{nttp_string_view(Entries)...};
 
-    static constexpr std::string_view lookup(std::string_view key) noexcept {
+    static constexpr bool find(std::string_view key, std::size_t& key_index) noexcept {
       for (std::size_t i = 0; i < num; i += 2) {
-        if (entries[i] == key)
-          return entries[i + 1];
+        if (entries[i] == key) {
+          key_index = i / 2;
+          return true;
+        }
       }
-      return {};
+      return false;
+    }
+
+    static constexpr std::string_view value_at(std::size_t key_index) noexcept {
+      return entries[key_index * 2 + 1];
     }
   };
+
+  struct ct_atvar_count_sink {
+    std::size_t size{};
+    constexpr void emit(std::string_view sv) noexcept { size += sv.size(); }
+    constexpr void emit_char(char) noexcept { ++size; }
+  };
+
+  struct ct_atvar_probe_sink {
+    std::size_t size{};
+    std::size_t leading_ws{};
+    bool        seen_non_ws{};
+    char        first[2]{};
+    std::size_t first_len{};
+    std::size_t last_non_ws_end{};
+
+    constexpr void put(char c) noexcept {
+      if (!seen_non_ws) {
+        if (c == ' ' || c == '\t') {
+          ++leading_ws;
+          ++size;
+          return;
+        }
+        seen_non_ws = true;
+      }
+      if (first_len < 2) first[first_len++] = c;
+      if (c != ' ' && c != '\t') last_non_ws_end = size + 1;
+      ++size;
+    }
+    constexpr void emit(std::string_view sv) noexcept {
+      for (char c : sv)
+        put(c);
+    }
+    constexpr void emit_char(char c) noexcept { put(c); }
+  };
+
+  struct ct_atvar_fill_sink {
+    char*       out;
+    std::size_t size{};
+    constexpr void emit(std::string_view sv) noexcept {
+      for (char c : sv)
+        out[size++] = c;
+    }
+    constexpr void emit_char(char c) noexcept { out[size++] = c; }
+  };
+
+  template <typename Sink>
+  struct ct_atvar_range_sink {
+    Sink&       sink;
+    std::size_t begin;
+    std::size_t end;
+    std::size_t pos{};
+    constexpr void emit(std::string_view sv) noexcept {
+      for (char c : sv) {
+        if (pos >= begin && pos < end) sink.emit_char(c);
+        ++pos;
+      }
+    }
+    constexpr void emit_char(char c) noexcept {
+      if (pos >= begin && pos < end) sink.emit_char(c);
+      ++pos;
+    }
+  };
+
+  /**
+   * @brief コンパイル時 @var(name) 展開器
+   *
+   * @details VM の expand_vars_in_template / expand_var_refs_cycle_safe と同じ規則を
+   *          constexpr で実装する（タグ内のみ展開、値の再帰展開、visited による循環検出、
+   *          未定義キーのエラー、空文字値の有効扱い、深さ上限）。
+   */
+  template <auto... Entries>
+  struct ct_atvar_expander {
+    using table_t = ct_var_table<Entries...>;
+    static constexpr std::size_t key_count = sizeof...(Entries) / 2;
+
+    std::array<bool, key_count> visited{};
+    error_ctx                   error{};
+
+    template <typename Sink>
+    constexpr bool expand_refs(std::string_view content, int depth, Sink& sink) {
+      if (depth > max_var_depth) {
+        if (error.ec == error_code::none)
+          error = error_ctx{0, error_code::syntax_error, "circular @var reference"};
+        return false;
+      }
+      std::size_t pos = 0;
+      while (pos < content.size()) {
+        auto var_start = constexpr_find(content, std::string_view("@var("), pos);
+        if (var_start == std::string_view::npos) {
+          sink.emit(content.substr(pos));
+          break;
+        }
+        if (var_start > pos) sink.emit(content.substr(pos, var_start - pos));
+
+        auto paren_start = var_start + 5;
+        auto paren_end   = constexpr_find(content, ')', paren_start);
+        if (paren_end == std::string_view::npos) {
+          sink.emit(content.substr(var_start));
+          break;
+        }
+
+        auto        name    = content.substr(paren_start, paren_end - paren_start);
+        std::size_t key_idx = 0;
+        bool        found   = table_t::find(name, key_idx);
+        if (!found) {
+          error = error_ctx{var_start, error_code::unknown_key, "undefined @var constant"};
+          return false;
+        }
+        if (visited[key_idx]) {
+          error = error_ctx{var_start, error_code::syntax_error, "circular @var reference (detected)"};
+          return false;
+        }
+
+        visited[key_idx] = true;
+        bool ok          = expand_refs(table_t::value_at(key_idx), depth + 1, sink);
+        visited[key_idx] = false;
+        if (!ok) {
+          error.position = var_start;
+          return false;
+        }
+        pos = paren_end + 1;
+      }
+      return true;
+    }
+
+    template <typename Sink>
+    constexpr bool expand_tag(std::string_view inner, bool raw, std::size_t base, Sink& sink) {
+      /** 1度展開して trim 結果の先頭が "{{" かどうか判定する（VM の rebuild 規則と同じ） */
+      ct_atvar_probe_sink probe;
+      if (!expand_refs(inner, 0, probe)) {
+        error.position += base;
+        return false;
+      }
+      bool is_full_tag = probe.first_len >= 2 && probe.first[0] == '{' && probe.first[1] == '{';
+      if (is_full_tag) {
+        ct_atvar_range_sink<Sink> trimmed{sink, probe.leading_ws, probe.last_non_ws_end};
+        if (!expand_refs(inner, 0, trimmed)) {
+          error.position += base;
+          return false;
+        }
+      } else {
+        sink.emit(raw ? "{{{" : "{{");
+        if (!expand_refs(inner, 0, sink)) {
+          error.position += base;
+          return false;
+        }
+        sink.emit(raw ? "}}}" : "}}");
+      }
+      return true;
+    }
+
+    template <typename Sink>
+    constexpr bool expand_template(std::string_view tmpl, Sink& sink) {
+      std::size_t pos = 0;
+      while (pos < tmpl.size()) {
+        auto tag_start = constexpr_find(tmpl, std::string_view("{{"), pos);
+        if (tag_start == std::string_view::npos) {
+          sink.emit(tmpl.substr(pos));
+          break;
+        }
+        if (tag_start > pos) sink.emit(tmpl.substr(pos, tag_start - pos));
+
+        if (tag_start + 2 < tmpl.size() && tmpl[tag_start + 2] == '{') {
+          auto raw_end = constexpr_find(tmpl, std::string_view("}}}"), tag_start + 3);
+          if (raw_end == std::string_view::npos) {
+            sink.emit(tmpl.substr(tag_start));
+            break;
+          }
+          auto inner = tmpl.substr(tag_start + 3, raw_end - tag_start - 3);
+          if (constexpr_find(inner, std::string_view("@var(")) == std::string_view::npos) {
+            sink.emit(tmpl.substr(tag_start, raw_end + 3 - tag_start));
+          } else if (!expand_tag(inner, true, tag_start + 3, sink)) {
+            return false;
+          }
+          pos = raw_end + 3;
+          continue;
+        }
+
+        auto tag_end = constexpr_find(tmpl, std::string_view("}}"), tag_start + 2);
+        if (tag_end == std::string_view::npos) {
+          sink.emit(tmpl.substr(tag_start));
+          break;
+        }
+        auto inner = tmpl.substr(tag_start + 2, tag_end - tag_start - 2);
+        if (inner.starts_with('>')) {
+          auto        pname   = trim_sv(inner.substr(1));
+          std::size_t key_idx = 0;
+          if (table_t::find(pname, key_idx)) {
+            sink.emit(table_t::value_at(key_idx));
+            pos = tag_end + 2;
+            continue;
+          }
+        }
+        if (constexpr_find(inner, std::string_view("@var(")) == std::string_view::npos) {
+          sink.emit(tmpl.substr(tag_start, tag_end + 2 - tag_start));
+        } else if (!expand_tag(inner, false, tag_start + 2, sink)) {
+          return false;
+        }
+        pos = tag_end + 2;
+      }
+      return true;
+    }
+  };
+
+  struct ct_atvar_expand_info {
+    std::size_t size{};
+    error_ctx   error{};
+  };
+
+  template <auto Tmpl, auto... Entries>
+  consteval ct_atvar_expand_info ct_compute_expanded() {
+    auto                          sv = nttp_string_view(Tmpl);
+    ct_atvar_expander<Entries...> expander;
+    ct_atvar_count_sink           sink;
+    if (!expander.expand_template(sv, sink))
+      return {0, expander.error};
+    return {sink.size, {}};
+  }
 
   /**
    * @brief コンパイル時 @var(name) 展開テンプレート
@@ -249,111 +479,22 @@ namespace detail {
    * @tparam Entries キー・バリューペアのパラメータパック（NTTP）
    */
   template <auto Tmpl, auto... Entries>
-  consteval std::size_t ct_compute_expanded_size() {
-    auto        sv  = nttp_string_view(Tmpl);
-    std::size_t sz  = 0;
-    std::size_t pos = 0;
-    using table_t = ct_var_table<Entries...>;
-    while (pos < sv.size()) {
-      auto var_start     = constexpr_find(sv, "@var(", pos);
-      auto partial_start = constexpr_find(sv, "{{>", pos);
-      auto next          = (var_start == std::string_view::npos)        ? partial_start
-                         : (partial_start == std::string_view::npos) ? var_start
-                                                                   : std::min(var_start, partial_start);
-      if (next == std::string_view::npos) {
-        sz += sv.size() - pos;
-        break;
-      }
-      sz += next - pos;
+  consteval std::array<char, ct_compute_expanded<Tmpl, Entries...>().size + 1> ct_make_expanded() {
+    constexpr auto                 info = ct_compute_expanded<Tmpl, Entries...>();
+    std::array<char, info.size + 1> arr{};
+    if (info.error.ec != error_code::none) return arr;
 
-      if (next == var_start) {
-        auto close = constexpr_find(sv, ')', var_start + 5);
-        if (close == std::string_view::npos) {
-          sz += sv.size() - var_start;
-          break;
-        }
-        auto name = sv.substr(var_start + 5, close - var_start - 5);
-        auto val  = table_t::lookup(name);
-        sz += val.empty() ? (close - var_start + 1) : val.size();
-        pos = close + 1;
-      } else {
-        auto close = constexpr_find(sv, "}}", partial_start + 3);
-        if (close == std::string_view::npos) {
-          sz += sv.size() - partial_start;
-          break;
-        }
-        auto name = trim_sv(sv.substr(partial_start + 3, close - partial_start - 3));
-        auto val  = table_t::lookup(name);
-        sz += val.empty() ? (close - partial_start + 2) : val.size();
-        pos = close + 2;
-      }
-    }
-    return sz;
-  }
-
-  template <auto Tmpl, auto... Entries>
-  consteval std::array<char, ct_compute_expanded_size<Tmpl, Entries...>() + 1> ct_make_expanded() {
-    std::array<char, ct_compute_expanded_size<Tmpl, Entries...>() + 1> arr{};
-    auto        sv  = nttp_string_view(Tmpl);
-    std::size_t out = 0;
-    std::size_t pos = 0;
-    using table_t = ct_var_table<Entries...>;
-    while (pos < sv.size()) {
-      auto var_start     = constexpr_find(sv, "@var(", pos);
-      auto partial_start = constexpr_find(sv, "{{>", pos);
-      auto next          = (var_start == std::string_view::npos)        ? partial_start
-                         : (partial_start == std::string_view::npos) ? var_start
-                                                                   : std::min(var_start, partial_start);
-      if (next == std::string_view::npos) {
-        while (pos < sv.size())
-          arr[out++] = sv[pos++];
-        break;
-      }
-      while (pos < next)
-        arr[out++] = sv[pos++];
-
-      if (next == var_start) {
-        auto close = constexpr_find(sv, ')', var_start + 5);
-        if (close == std::string_view::npos) {
-          while (pos < sv.size())
-            arr[out++] = sv[pos++];
-          break;
-        }
-        auto name = sv.substr(var_start + 5, close - var_start - 5);
-        auto val  = table_t::lookup(name);
-        if (!val.empty()) {
-          for (auto c : val)
-            arr[out++] = c;
-        } else {
-          for (auto i = var_start; i <= close; ++i)
-            arr[out++] = sv[i];
-        }
-        pos = close + 1;
-      } else {
-        auto close = constexpr_find(sv, "}}", partial_start + 3);
-        if (close == std::string_view::npos) {
-          while (pos < sv.size())
-            arr[out++] = sv[pos++];
-          break;
-        }
-        auto name = trim_sv(sv.substr(partial_start + 3, close - partial_start - 3));
-        auto val  = table_t::lookup(name);
-        if (!val.empty()) {
-          for (auto c : val)
-            arr[out++] = c;
-        } else {
-          for (auto i = partial_start; i < close + 2; ++i)
-            arr[out++] = sv[i];
-        }
-        pos = close + 2;
-      }
-    }
+    auto                          sv = nttp_string_view(Tmpl);
+    ct_atvar_expander<Entries...> expander;
+    ct_atvar_fill_sink            sink{arr.data()};
+    (void)expander.expand_template(sv, sink);
     return arr;
   }
 
   template <auto Tmpl, typename T, auto... Entries>
   consteval auto ct_parse_expanded(std::string_view sv) {
-    detail::ct_parse_context<ct_compute_expanded_size<Tmpl, Entries...>() + 1> ctx;
+    detail::ct_parse_context<ct_compute_expanded<Tmpl, Entries...>().size + 1> ctx;
+    detail::prescan_partialdefs(ctx, sv);
     detail::ct_parse_into(ctx, sv);
     return detail::resolve_field_indices<T>(ctx.tmpl);
   }
@@ -428,10 +569,20 @@ namespace detail {
 
   template <auto Tmpl, typename T, auto... Entries>
   struct nttp_atvar_data {
-    static constexpr std::size_t expanded_size = detail::ct_compute_expanded_size<Tmpl, Entries...>();
+    static constexpr auto             expand_info   = detail::ct_compute_expanded<Tmpl, Entries...>();
+    static constexpr std::size_t      expanded_size = expand_info.size;
     static constexpr auto             data          = detail::ct_make_expanded<Tmpl, Entries...>();
-    static constexpr auto             parsed        = detail::ct_parse_expanded<Tmpl, T, Entries...>(std::string_view{data.data(), expanded_size});
-    static constexpr auto             ct_bc         = detail::ct_chunks_to_bytecode<T>(parsed);
+    static constexpr std::string_view tmpl_sv{data.data(), expanded_size};
+    static constexpr auto             parsed = detail::ct_parse_expanded<Tmpl, T, Entries...>(std::string_view{data.data(), expanded_size});
+    static constexpr auto             ct_bc  = [] {
+      auto bc = detail::ct_chunks_to_bytecode<T>(parsed);
+      if (expand_info.error.ec != error_code::none) bc.error = expand_info.error;
+      if (bc.error.ec == error_code::none) bc.error = detail::detect_partial_cycle(parsed, tmpl_sv);
+      if (bc.error.ec == error_code::none && parsed.partial_count < parsed.partial_total)
+        bc.error = error_ctx{0, error_code::unknown_key, parsed.partial_names[parsed.partial_count]};
+      return bc;
+    }();
+    using partial_set = ct_partials<>;
   };
 
   /**
