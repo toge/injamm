@@ -2295,6 +2295,7 @@ TEST_CASE("@var circular reference error (NTTP, VM とのパリティ)", "[injam
   REQUIRE(!vm.has_value());
   CHECK(ct.error().ec == injamm::error_code::syntax_error);
   CHECK(ct.error().ec == vm.error().ec);
+  CHECK(ct.error().position == vm.error().position);
 }
 
 TEST_CASE("@var undefined constant error (NTTP, VM とのパリティ)", "[injamm][ct][atvar]") {
@@ -2306,6 +2307,7 @@ TEST_CASE("@var undefined constant error (NTTP, VM とのパリティ)", "[injam
   REQUIRE(!vm.has_value());
   CHECK(ct.error().ec == injamm::error_code::unknown_key);
   CHECK(ct.error().ec == vm.error().ec);
+  CHECK(ct.error().position == vm.error().position);
 }
 
 TEST_CASE("@var empty value is defined (NTTP, VM とのパリティ)", "[injamm][ct][atvar]") {
@@ -2342,13 +2344,24 @@ TEST_CASE("@var value as full tag (NTTP, VM とのパリティ)", "[injamm][ct][
 
 TEST_CASE("@var with partialdef (NTTP, VM とのパリティ)", "[injamm][ct][atvar]") {
   CtUser                                          ctx{"hello", 30};
-  std::map<std::string, std::string, std::less<>> consts{{"k", "v"}};
-  auto ct = injamm::render<injamm::fixed_string("{{#partialdef p}}Hi {{name}}{{/partialdef}}{{#partial p}}"), "k", "v">(ctx);
-  auto vm = injamm::engine<CtUser>("{{#partialdef p}}Hi {{name}}{{/partialdef}}{{#partial p}}", consts).render(ctx);
+  std::map<std::string, std::string, std::less<>> consts{{"k", "v"}, {"f", "age"}};
+  auto ct = injamm::render<injamm::fixed_string("{{#partialdef p}}Hi {{name}} {{@var(f)}}{{/partialdef}}{{#partial p}}"), "k", "v", "f", "age">(ctx);
+  auto vm = injamm::engine<CtUser>("{{#partialdef p}}Hi {{name}} {{@var(f)}}{{/partialdef}}{{#partial p}}", consts).render(ctx);
   REQUIRE(ct.has_value());
   REQUIRE(vm.has_value());
-  CHECK(*ct == "Hi hello");
+  CHECK(*ct == "Hi hello 30");
   CHECK(*ct == *vm);
+}
+
+TEST_CASE("@var with undefined partial error (NTTP, VM とのパリティ)", "[injamm][ct][atvar]") {
+  CtUser                                          ctx{"Alice", 30};
+  std::map<std::string, std::string, std::less<>> consts{{"f", "name"}};
+  auto ct = injamm::render<injamm::fixed_string("{{@var(f)}} {{> missing}}"), "f", "name">(ctx);
+  auto vm = injamm::engine<CtUser>("{{@var(f)}} {{> missing}}", consts).render(ctx);
+  REQUIRE(!ct.has_value());
+  REQUIRE(!vm.has_value());
+  CHECK(ct.error().ec == injamm::error_code::unknown_key);
+  CHECK(ct.error().ec == vm.error().ec);
 }
 
 TEST_CASE("@var entry pair partial injection (NTTP)", "[injamm][ct][atvar]") {

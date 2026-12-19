@@ -221,8 +221,8 @@ namespace detail {
    * @brief コンパイル時キー・バリュー参照テーブル
    *
    * @details NTTP 文字列のペアをキー・バリューとして格納し、文字列キーから
-   *          定数値を O(n) 検索する。偶数の entries が必要（キー・バリューのペア）。
-   *          見つからない場合は空の string_view を返す。
+   *          定数値のインデックスを O(n) 検索する。偶数の entries が必要。
+   *          見つからない場合は find() が false を返す。
    *          fixed_string / FrozenString の両方に対応。
    *
    * @tparam Entries NTTP 文字列のパラメータパック（キー1, 値1, キー2, 値2, ...）
@@ -576,10 +576,10 @@ namespace detail {
     static constexpr auto             parsed = detail::ct_parse_expanded<Tmpl, T, Entries...>(std::string_view{data.data(), expanded_size});
     static constexpr auto             ct_bc  = [] {
       auto bc = detail::ct_chunks_to_bytecode<T>(parsed);
-      if (expand_info.error.ec != error_code::none)
-        bc.error = expand_info.error;
-      else if (bc.error.ec == error_code::none)
-        bc.error = detail::detect_partial_cycle(parsed, tmpl_sv);
+      if (expand_info.error.ec != error_code::none) bc.error = expand_info.error;
+      if (bc.error.ec == error_code::none) bc.error = detail::detect_partial_cycle(parsed, tmpl_sv);
+      if (bc.error.ec == error_code::none && parsed.partial_count < parsed.partial_total)
+        bc.error = error_ctx{0, error_code::unknown_key, parsed.partial_names[parsed.partial_count]};
       return bc;
     }();
     using partial_set = ct_partials<>;
