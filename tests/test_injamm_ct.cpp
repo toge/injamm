@@ -1145,6 +1145,23 @@ TEST_CASE("ct_constfold_mixed_filter_order", "[injamm][ct][constfold]") {
   REQUIRE(*r == "44");
 }
 
+TEST_CASE("ct_constfold_repeat_expands_beyond_template_pool", "[injamm][ct][constfold]") {
+  auto constexpr tmpl = injamm::fixed_string("{{ \"<\" | repeat(100) }}");
+  auto r              = injamm::render<tmpl>(CtUser{"", 0});
+  auto vm             = injamm::engine<CtUser>("{{ \"<\" | repeat(100) }}").render(CtUser{"", 0});
+  REQUIRE(r.has_value());
+  REQUIRE(vm.has_value());
+  std::string expected;
+  for (int i = 0; i < 100; ++i) expected += "&lt;";
+  CHECK(*r == expected);
+  CHECK(*r == *vm);
+
+  auto constexpr tmpl2 = injamm::fixed_string("{{ \"a\" | repeat(200) }}");
+  auto r2              = injamm::render<tmpl2>(CtUser{"", 0});
+  REQUIRE(r2.has_value());
+  CHECK(*r2 == std::string(200, 'a'));
+}
+
 TEST_CASE("ct_root_reference_paths", "[injamm][ct][root]") {
   CtSectionFilterData d{};  // items = {1,2,3,4}
   auto constexpr t1 = injamm::fixed_string("{{root.items.size}}");

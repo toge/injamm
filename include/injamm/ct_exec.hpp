@@ -89,8 +89,8 @@ constexpr bool ct_is_block_start_op(bc_opcode op) noexcept {
  * @param start ブロック開始命令のインデックス
  * @return ブロック末尾のインデックス（ terminator の次）。不正な構造の場合は bc.instr_count
  */
-template <std::size_t N>
-constexpr std::size_t ct_span_end(ct_bytecode<N> const& bc, std::size_t start) noexcept {
+template <std::size_t N, std::size_t PoolN, std::size_t LitN>
+constexpr std::size_t ct_span_end(ct_bytecode<N, PoolN, LitN> const& bc, std::size_t start) noexcept {
   std::size_t depth = 0;
   for (std::size_t i = start; i < bc.instr_count; ++i) {
     auto op = bc.instructions[i].op;
@@ -110,8 +110,8 @@ constexpr std::size_t ct_span_end(ct_bytecode<N> const& bc, std::size_t start) n
 // ============================================================================
 
 /** @brief コンパイル時アンロール実行が可能な単純テンプレートか判定する */
-template <std::size_t N>
-constexpr bool ct_is_unrollable(ct_bytecode<N> const& bc) {
+template <std::size_t N, std::size_t PoolN, std::size_t LitN>
+constexpr bool ct_is_unrollable(ct_bytecode<N, PoolN, LitN> const& bc) {
   for (std::size_t i = 0; i < bc.instr_count; ++i) {
     auto const& instr = bc.instructions[i];
     if (!ct_is_straight_op(instr.op))
@@ -193,8 +193,8 @@ struct ct_exec_one {
   static void run(T const& value, std::string& out) { (void)ct_emit_straight<Data, T, I>(value, out); }
 };
 
-template <std::size_t N>
-consteval std::size_t ct_estimate_for(ct_bytecode<N> const& bc) {
+template <std::size_t N, std::size_t PoolN, std::size_t LitN>
+consteval std::size_t ct_estimate_for(ct_bytecode<N, PoolN, LitN> const& bc) {
   std::size_t lit_total = 0;
   for (std::size_t i = 0; i < bc.literal_count; ++i)
     lit_total += bc.lit_entries[i].size;
@@ -240,8 +240,8 @@ private:
  *  委譲先ではない命令がどこにでも出現した場合は false → ランタイム VM にフォールバック）。
  *  ブロック末尾の well-formed 性も検証する。
  */
-template <std::size_t N>
-constexpr bool ct_is_hybrid_eligible(ct_bytecode<N> const& bc) {
+template <std::size_t N, std::size_t PoolN, std::size_t LitN>
+constexpr bool ct_is_hybrid_eligible(ct_bytecode<N, PoolN, LitN> const& bc) {
   for (std::size_t i = 0; i < bc.instr_count; ++i) {
     auto op = bc.instructions[i].op;
     if (ct_is_straight_op(op)) {

@@ -507,7 +507,7 @@ namespace detail {
     static constexpr auto             parsed   = detail::parse_fixed_impl<Tmpl, Trim, Lstrip>();
     static constexpr auto             resolved = detail::resolve_field_indices<T>(parsed);
     static constexpr auto             ct_bc    = [] {
-      auto bc = detail::ct_chunks_to_bytecode<T>(resolved);
+      auto bc = detail::ct_chunks_to_bytecode<T, detail::ct_measure_bytecode(resolved)>(resolved);
       if (bc.error.ec == error_code::none)
         bc.error = detail::detect_partial_cycle(parsed, tmpl_sv);
       // 外部レジストリ参照（{{> name}}）が未定義ならコンパイル時エラー
@@ -551,7 +551,7 @@ namespace detail {
       return ctx.tmpl;
     }();
     static constexpr auto resolved = detail::resolve_field_indices<T>(parsed);
-    static constexpr auto ct_bc    = detail::ct_chunks_to_bytecode<T>(resolved);
+    static constexpr auto ct_bc    = detail::ct_chunks_to_bytecode<T, detail::ct_measure_bytecode(resolved)>(resolved);
   };
 
   // ct_partials<Pairs...> から partial_entries を取り出すトレイト
@@ -575,7 +575,7 @@ namespace detail {
     static constexpr std::string_view tmpl_sv{data.data(), expanded_size};
     static constexpr auto             parsed = detail::ct_parse_expanded<Tmpl, T, Entries...>(std::string_view{data.data(), expanded_size});
     static constexpr auto             ct_bc  = [] {
-      auto bc = detail::ct_chunks_to_bytecode<T>(parsed);
+      auto bc = detail::ct_chunks_to_bytecode<T, detail::ct_measure_bytecode(parsed)>(parsed);
       if (expand_info.error.ec != error_code::none) bc.error = expand_info.error;
       if (bc.error.ec == error_code::none) bc.error = detail::detect_partial_cycle(parsed, tmpl_sv);
       if (bc.error.ec == error_code::none && parsed.partial_count < parsed.partial_total)
