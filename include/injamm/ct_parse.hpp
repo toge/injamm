@@ -195,17 +195,21 @@ struct ct_parse_context {
  * @param tag_start unexpected_end のエラー位置（自分の開始タグの位置）
  * @param err       エラー設定先（既にエラーがあれば上書きしない）
  * @param close_end 発見時の閉じタグ終端位置（チルダ等でタグ長が可変のため）
+ * @param close_is_exists 自分自身が {{#exists var}} / {{^exists var}} か
  * @return 閉じタグの開始位置。見つからなければ std::string_view::npos
  */
 [[nodiscard]] constexpr std::size_t find_section_close(std::string_view tmpl, std::size_t pos,
                                                        std::string_view close_key, std::size_t tag_start,
-                                                       error_ctx& err, std::size_t& close_end) noexcept {
+                                                       error_ctx& err, std::size_t& close_end,
+                                                       bool close_is_exists = false) noexcept {
   constexpr int max_depth = 256 + 1;  // VM max_nesting_depth と同等（+自分自身の 1）
   std::array<std::string_view, max_depth> keys{};
   std::array<std::size_t, max_depth>      starts{};
+  std::array<bool, max_depth>             is_exists{};
   int                                     depth = 1;  // 自分自身の分
-  keys[0]   = close_key;
-  starts[0] = tag_start;
+  keys[0]      = close_key;
+  starts[0]    = tag_start;
+  is_exists[0] = close_is_exists;
   std::size_t search = pos;
   while (search < tmpl.size()) {
     auto open_pos = constexpr_find(tmpl, "{{", search);
@@ -269,6 +273,11 @@ struct ct_parse_context {
         continue;
       }
       if (k.starts_with("partial ") || k.starts_with("partiallocal ")) continue;  // 構造に無関係
+      bool nested_exists = false;
+      if (k.starts_with("exists ") || k.starts_with("exists\t")) {
+        k             = trim_sv(k.substr(7));
+        nested_exists = true;
+      }
       // {{#if X}} の閉じキーは "if"（VM compile_if と同じ）。if 以外はベースキー（パイプ前）
       if (k == "if" || (k.size() > 2 && k[2] == ' ' && k.starts_with("if"))) {
         k = "if";
@@ -276,8 +285,9 @@ struct ct_parse_context {
         k = parts[0];
       }
       if (depth < max_depth) {
-        keys[depth]   = k;
-        starts[depth] = open_pos;
+        keys[depth]      = k;
+        starts[depth]    = open_pos;
+        is_exists[depth] = nested_exists;
       }
       ++depth;
       continue;
@@ -285,9 +295,15 @@ struct ct_parse_context {
     if (inner.starts_with("^")) {
       // {{^...}} はキーをそのまま使う（VM compile_inverted と同じ。{{^if x}} も if にならない）
       auto k = trim_sv(inner.substr(1));
+      bool nested_exists = false;
+      if (k.starts_with("exists ") || k.starts_with("exists\t")) {
+        k             = trim_sv(k.substr(7));
+        nested_exists = true;
+      }
       if (depth < max_depth) {
-        keys[depth]   = k;
-        starts[depth] = open_pos;
+        keys[depth]      = k;
+        starts[depth]    = open_pos;
+        is_exists[depth] = nested_exists;
       }
       ++depth;
       continue;
@@ -296,7 +312,8 @@ struct ct_parse_context {
       auto k = trim_sv(inner.substr(1));
       --depth;
       // 期待キーが空（{{#}}）の場合は VM と同じく任意の閉じタグを受け入れる
-      if (!keys[depth].empty() && keys[depth] != k) {
+      bool close_ok = keys[depth].empty() || keys[depth] == k || (is_exists[depth] && k == "exists");
+      if (!close_ok) {
         if (err.ec == error_code::none)
           err = error_ctx{open_pos, error_code::syntax_error, "mismatched closing tag"};
         return std::string_view::npos;
@@ -799,14 +816,13 @@ constexpr void ct_parse_into(ct_parse_context<MaxChunks>& ctx, std::string_view 
       }
 
       // -- {{#exists var}} → {{#var}} への変換 --
-      /** @brief close tag 探索用に exists 前置詞を保持したキー */
       auto close_key = key;
       bool exists_transformed = false;
       if (key.starts_with("exists ") || key.starts_with("exists\t")) {
         if (key.size() == 7) continue;
-        close_key = key; // keep "exists name" for close tag search
         key = trim_sv(key.substr(7));
         if (key.empty()) continue;
+        close_key          = key;
         exists_transformed = true;
       }
 
@@ -833,8 +849,7 @@ constexpr void ct_parse_into(ct_parse_context<MaxChunks>& ctx, std::string_view 
             if (sec_ops.size() < bc_var_ref::max_section_ops)
               sec_ops.push_back({sf->kind, sf->arg, sf->arg2, sf->str_arg1});
           }
-          if (!exists_transformed)
-            key = close_key;  // チャンクにはベースキーを格納（exists 変換時は変換済みキーを使用）
+          key = close_key;  // チャンクにはベースキーを格納
         }
       }
 
@@ -849,7 +864,7 @@ constexpr void ct_parse_into(ct_parse_context<MaxChunks>& ctx, std::string_view 
         /** @brief 閉じタグ探索は VM (expected_close 検証) と同じスタック走査に揃える */
         auto body_start_pos = pos;
         std::size_t close_end = 0;
-        auto close_pos = find_section_close(tmpl, pos, close_key, tag_start, ctx.tmpl.parse_error, close_end);
+        auto close_pos = find_section_close(tmpl, pos, close_key, tag_start, ctx.tmpl.parse_error, close_end, exists_transformed);
 
         /** @brief セクション本体の生文字列 */
         std::string_view body;
@@ -876,8 +891,7 @@ constexpr void ct_parse_into(ct_parse_context<MaxChunks>& ctx, std::string_view 
         }
 
         /** @brief セクションチャンクを追加し、本体を再帰パース */
-        if (!exists_transformed)
-          key = close_key;  // チャンクにはベースキーを格納（exists 変換時は変換済みキーを使用）
+        key = close_key;  // チャンクにはベースキーを格納
         auto chunk_idx = ctx.push_section(key, 0, 0, 0, 0, sec_ops);
         auto body_start_idx = ctx.tmpl.size;
         ct_parse_into(ctx, main_body, trim_blocks, lstrip_blocks, depth + 1);
@@ -944,11 +958,13 @@ constexpr void ct_parse_into(ct_parse_context<MaxChunks>& ctx, std::string_view 
 
       // -- {{^exists var}} → {{^var}} への変換 --
       auto close_key = key;
+      bool exists_transformed = false;
       if (key.starts_with("exists ") || key.starts_with("exists\t")) {
         if (key.size() == 7) continue;
-        close_key = key;
         key = trim_sv(key.substr(7));
         if (key.empty()) continue;
+        close_key          = key;
+        exists_transformed = true;
       }
 
       // -- {{^key}} 通常の逆セクションの処理 --
@@ -957,7 +973,7 @@ constexpr void ct_parse_into(ct_parse_context<MaxChunks>& ctx, std::string_view 
         std::size_t close_end = 0;
 
         /** @brief 閉じタグ探索は VM (expected_close 検証) と同じスタック走査に揃える */
-        auto close_pos = find_section_close(tmpl, pos, close_key, tag_start, ctx.tmpl.parse_error, close_end);
+        auto close_pos = find_section_close(tmpl, pos, close_key, tag_start, ctx.tmpl.parse_error, close_end, exists_transformed);
 
         std::string_view body;
         if (close_pos != std::string_view::npos) {

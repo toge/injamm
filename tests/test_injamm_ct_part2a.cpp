@@ -56,13 +56,7 @@ TEST_CASE("trim_blocks after else matches the VM", "[injamm][ct][whitespace]") {
   check.operator()<"{{#flag}}A{{else}}\r\nB{{/flag}}">("B");
   check.operator()<"{{#flag}}A{{else}}\rB{{/flag}}">("B");
 
-  // The VM and NTTP parser use different closing tags for exists.
-  auto vm = injamm::engine<CtTrimElseData>("{{#exists flag}}A{{else}}\nB{{/exists}}", true).render(data);
-  auto ct = injamm::render<"{{#exists flag}}A{{else}}\nB{{/exists flag}}", true>(data);
-  REQUIRE(vm.has_value());
-  REQUIRE(ct.has_value());
-  CHECK(*vm == "B");
-  CHECK(*ct == *vm);
+  check.operator()<"{{#exists flag}}A{{else}}\nB{{/exists}}">("B");
 
   check.operator()<"{{#items}}{{#loop.is_first}}A{{else}}\nB{{/loop.is_first}}{{/items}}">("AB");
   check.operator()<"{{#items}}{{^loop.is_first}}A{{else}}\nB{{/loop.is_first}}{{/items}}">("BA");

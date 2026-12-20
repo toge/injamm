@@ -327,30 +327,56 @@ TEST_CASE("ct_bang_comment_multiple", "[injamm][ct][bang_comment]") {
 
 TEST_CASE("ct_exists_section_truthy", "[injamm][ct][exists]") {
   CtIfData data{"hello", 42};
-  auto     r = injamm::render<"{{#exists name}}YES{{else}}NO{{/exists name}}">(data);
+  auto     r = injamm::render<"{{#exists name}}YES{{else}}NO{{/exists}}">(data);
   REQUIRE(r.has_value());
   CHECK(*r == "YES");
 }
 
 TEST_CASE("ct_exists_section_falsy", "[injamm][ct][exists]") {
   CtIfData data{"", 42};
-  auto     r = injamm::render<"{{#exists name}}YES{{else}}NO{{/exists name}}">(data);
+  auto     r = injamm::render<"{{#exists name}}YES{{else}}NO{{/exists}}">(data);
   REQUIRE(r.has_value());
   CHECK(*r == "NO");
 }
 
 TEST_CASE("ct_exists_inverted_falsy", "[injamm][ct][exists]") {
   CtIfData data{"", 42};
-  auto     r = injamm::render<"{{^exists name}}MISSING{{/exists name}}">(data);
+  auto     r = injamm::render<"{{^exists name}}MISSING{{/exists}}">(data);
   REQUIRE(r.has_value());
   CHECK(*r == "MISSING");
 }
 
 TEST_CASE("ct_exists_inverted_truthy", "[injamm][ct][exists]") {
   CtIfData data{"hello", 42};
-  auto     r = injamm::render<"{{^exists name}}MISSING{{/exists name}}">(data);
+  auto     r = injamm::render<"{{^exists name}}MISSING{{/exists}}">(data);
   REQUIRE(r.has_value());
   CHECK(*r == "");
+}
+
+TEST_CASE("ct_exists_closing_tag_matches_vm", "[injamm][ct][exists]") {
+  CtIfData data{"hello", 42};
+  auto check = [&]<injamm::fixed_string Tmpl>(CtIfData const& d) {
+    auto ct = injamm::render<Tmpl>(d);
+    auto vm = injamm::engine<CtIfData>(Tmpl.data).render(d);
+    REQUIRE(ct.has_value());
+    REQUIRE(vm.has_value());
+    CHECK(*ct == *vm);
+  };
+  check.operator()<"{{#exists name}}YES{{else}}NO{{/exists}}">(data);
+  check.operator()<"{{#exists name}}YES{{else}}NO{{/exists}}">(CtIfData{"", 42});
+  check.operator()<"{{^exists name}}MISSING{{/exists}}">(data);
+  check.operator()<"{{^exists name}}MISSING{{/exists}}">(CtIfData{"", 42});
+  check.operator()<"{{#exists name}}A{{#exists age}}B{{/exists}}C{{/exists}}">(data);
+
+  /** VM は {{/name}} も受け付けるため CT も揃える */
+  check.operator()<"{{#exists name}}YES{{/name}}">(data);
+
+  /** {{/exists name}} は VM と同様に mismatched closing tag */
+  auto ct_bad = injamm::render<"{{#exists name}}YES{{/exists name}}">(data);
+  auto vm_bad = injamm::engine<CtIfData>("{{#exists name}}YES{{/exists name}}").render(data);
+  REQUIRE(!ct_bad.has_value());
+  REQUIRE(!vm_bad.has_value());
+  CHECK(ct_bad.error().ec == vm_bad.error().ec);
 }
 
 // ---- {{root}} ----（ルートコンテキストへのアクセス）
