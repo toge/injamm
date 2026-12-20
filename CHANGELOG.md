@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `fix: シリアライズ済みバイトコードの未コンパイル partial を render(value, name) すると null 参照で abort する問題を修正する（#40）` — `engine.hpp` の名前指定 `render(value, partial_name)` / sink 版で `partial_entry::bc == nullptr` を検出し、null デリファレンスせず `syntax_error` を返すようにした。未参照の null partial を含む `.bc` を読み込んで名前指定 render する回帰テストを追加。
+
 - `fix: NTTP の {{#exists x}}...{{/exists}} が mismatched closing tag になる問題を修正する（#38）` — `ct_parse.hpp` の `find_section_close` に exists セクション判定を追加し、`{{#exists var}}` / `{{^exists var}}` の閉じタグを VM と同じく `{{/exists}}`（および基礎キー `{{/var}}`）で受け付けるようにした。`{{/exists var}}` は VM と同様にエラーとなる。VM/NTTP クロステストと既存テストを更新。
 
 - `fix: NTTP の固定長 string_pool が定数畳み込み結果を保持できず repeat などでコンパイル失敗する問題を修正する（#37）` — `bytecode_ct_compile.hpp` でコンパイルを動的領域により dry-run 計測（`ct_measure_bytecode`）し、実際の文字列プール長とリテラル数から `ct_bytecode<N, PoolN, LitN>` の容量を決定するようにした。テンプレート長の4倍を超える `repeat` や HTML エスケープ膨張でも NTTP が配列外書き込みせず、VM と一致する結果を返す。`ct_exec.hpp` のテンプレート型推論を新シグネチャへ追随させ、repeat によるプール拡張の VM/NTTP クロステストを追加。
