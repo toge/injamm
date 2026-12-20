@@ -66,31 +66,43 @@ struct ct_lit_entry {
   std::size_t size = 0;
 };
 
-template <std::size_t N>
+/** @brief コンパイル時に計測した文字列プール・リテラル容量 */
+struct ct_bytecode_capacity {
+  std::size_t pool_size{};
+  std::size_t literal_count{};
+};
+
+template <std::size_t N, std::size_t PoolN = N * 4, std::size_t LitN = N>
 struct ct_bytecode {
   std::array<bc_instruction, N> instructions{};
-  std::array<ct_lit_entry, N> lit_entries{};
+  std::array<ct_lit_entry, LitN> lit_entries{};
   std::array<ct_var_ref, N> var_refs{};
   std::size_t instr_count{};
   std::size_t literal_count{};
   std::size_t var_ref_count{};
-  std::array<char, N * 4> string_pool{};
+  std::array<char, PoolN> string_pool{};
   std::size_t string_pool_size{};
   error_ctx error{};
 };
 
-template <std::size_t N>
+template <typename Bytecode>
 struct ct_bytecode_builder {
-  ct_bytecode<N>& bc;
+  Bytecode& bc;
 
   constexpr std::uint32_t add_literal(string_ref lit) {
     auto idx = static_cast<std::uint32_t>(bc.literal_count);
     auto& entry = bc.lit_entries[bc.literal_count];
     entry.offset = bc.string_pool_size;
     entry.size = lit.size;
-    auto* dest = bc.string_pool.data() + bc.string_pool_size;
-    for (std::size_t i = 0; i < lit.size; ++i)
-      dest[i] = lit.data[i];
+    if constexpr (requires { bc.string_pool.resize(std::size_t{}); }) {
+      bc.string_pool.resize(bc.string_pool_size + lit.size);
+      for (std::size_t i = 0; i < lit.size; ++i)
+        bc.string_pool[bc.string_pool_size + i] = lit.data[i];
+    } else {
+      auto* dest = bc.string_pool.data() + bc.string_pool_size;
+      for (std::size_t i = 0; i < lit.size; ++i)
+        dest[i] = lit.data[i];
+    }
     bc.string_pool_size += lit.size;
     ++bc.literal_count;
     return idx;
@@ -159,9 +171,9 @@ struct ct_bytecode_builder {
   }
 };
 
-// to_bytecode: ct_bytecode<N> を実行時 bytecode へ変換する
-template <std::size_t N>
-bytecode to_bytecode(ct_bytecode<N> const& ct) {
+// to_bytecode: ct_bytecode<N, PoolN, LitN> を実行時 bytecode へ変換する
+template <std::size_t N, std::size_t PoolN, std::size_t LitN>
+bytecode to_bytecode(ct_bytecode<N, PoolN, LitN> const& ct) {
   bytecode bc;
   bc.instructions.assign(ct.instructions.begin(), ct.instructions.begin() + ct.instr_count);
   /** join 区切りは下のループで literals へ追加される。事前に上限まで reserve しないと
@@ -622,15 +634,14 @@ constexpr ct_parsed_template<N> resolve_field_indices(ct_parsed_template<N> tmpl
   return tmpl;
 }
 
-template <std::size_t N>
-consteval void compile_chunk_range(ct_bytecode_builder<N>& b,
-                                   ct_parsed_template<N> const& chunks,
+template <std::size_t N, typename Builder>
+consteval void compile_chunk_range(Builder& b, ct_parsed_template<N> const& chunks,
                                    std::size_t start, std::size_t end);
 
-template <class T, std::size_t N>
-consteval ct_bytecode<N> ct_chunks_to_bytecode(ct_parsed_template<N> const& chunks) {
-  ct_bytecode<N> bc;
-  ct_bytecode_builder<N> b{bc};
+template <class T, ct_bytecode_capacity Cap, std::size_t N>
+consteval ct_bytecode<N, Cap.pool_size, Cap.literal_count> ct_chunks_to_bytecode(ct_parsed_template<N> const& chunks) {
+  ct_bytecode<N, Cap.pool_size, Cap.literal_count> bc;
+  ct_bytecode_builder<ct_bytecode<N, Cap.pool_size, Cap.literal_count>> b{bc};
   compile_chunk_range(b, chunks, 0, chunks.size);
   b.emit(bc_opcode::halt);
   /** パース時のエラー（未知フィルタ等）をバイトコードのエラーとして伝播させる */
@@ -638,9 +649,8 @@ consteval ct_bytecode<N> ct_chunks_to_bytecode(ct_parsed_template<N> const& chun
   return bc;
 }
 
-template <std::size_t N>
-consteval void compile_chunk_range(ct_bytecode_builder<N>& b,
-                                   ct_parsed_template<N> const& chunks,
+template <std::size_t N, typename Builder>
+consteval void compile_chunk_range(Builder& b, ct_parsed_template<N> const& chunks,
                                    std::size_t start, std::size_t end) {
    /** 文字列フィルタ 1 件を発行する（種別 switch は従来どおり。文字列引数は literals へ登録） */
    auto emit_ct_string_filter = [&](string_filter_entry const& sf) {
@@ -1216,6 +1226,37 @@ consteval void compile_chunk_range(ct_bytecode_builder<N>& b,
      default: break;
     }
   }
+}
+
+template <typename T>
+struct ct_auto_array {
+  std::vector<T> values;
+  constexpr T& operator[](std::size_t i) {
+    if (i >= values.size()) values.resize(i + 1);
+    return values[i];
+  }
+};
+
+struct ct_dynamic_bytecode {
+  ct_auto_array<bc_instruction> instructions;
+  ct_auto_array<ct_lit_entry>   lit_entries;
+  ct_auto_array<ct_var_ref>     var_refs;
+  std::size_t                  instr_count{};
+  std::size_t                  literal_count{};
+  std::size_t                  var_ref_count{};
+  std::vector<char>            string_pool;
+  std::size_t                  string_pool_size{};
+  error_ctx                    error{};
+};
+
+/** @brief 実際のコンパイルを動的領域で dry-run し、必要なプール・リテラル容量を計測する */
+template <std::size_t N>
+consteval ct_bytecode_capacity ct_measure_bytecode(ct_parsed_template<N> const& chunks) {
+  ct_dynamic_bytecode                     bc;
+  ct_bytecode_builder<ct_dynamic_bytecode> b{bc};
+  compile_chunk_range(b, chunks, 0, chunks.size);
+  b.emit(bc_opcode::halt);
+  return {bc.string_pool_size, bc.literal_count};
 }
 
 } // namespace injamm::detail

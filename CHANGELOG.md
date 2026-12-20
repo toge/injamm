@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `fix: NTTP の固定長 string_pool が定数畳み込み結果を保持できず repeat などでコンパイル失敗する問題を修正する（#37）` — `bytecode_ct_compile.hpp` でコンパイルを動的領域により dry-run 計測（`ct_measure_bytecode`）し、実際の文字列プール長とリテラル数から `ct_bytecode<N, PoolN, LitN>` の容量を決定するようにした。テンプレート長の4倍を超える `repeat` や HTML エスケープ膨張でも NTTP が配列外書き込みせず、VM と一致する結果を返す。`ct_exec.hpp` のテンプレート型推論を新シグネチャへ追随させ、repeat によるプール拡張の VM/NTTP クロステストを追加。
+
 - `fix: NTTP の @var 展開が再帰展開・循環検出・未定義エラー・partialdef 連携を実装していない問題を修正する（#36）` — `detail/nttp_data.hpp` の constexpr 展開器を VM の `expand_vars_in_template` / `expand_var_refs_cycle_safe` と同じ規則に統一し、タグ内のみの展開・値の再帰展開・循環参照の `syntax_error`・未定義キーの `unknown_key`・空文字値の有効扱い・`partialdef` 事前スキャンに対応。NTTP の @var レンダリングでも `nttp_partial_bytecode_holder` を使い `{{#partialdef}}` と併用可能にした。VM / NTTP クロスチェック回帰テストと FrozenString 再帰展開テストを追加し、README / SYNTAX に NTTP の挙動を明記。
 
 - `fix: pluralize が数値の先頭だけを解釈して小数や末尾ゴミを 1 と誤判定する問題を修正する（#35）` — VM/NTTP (`filters.hpp`) と AOT (`codegen_helpers.hpp`) の `pluralize` で `parse_int_strict` / `parse_float_strict` を使い全体が整数・小数として解釈できる場合のみ置換するよう統一。小数は 1 以外なら複数形、`1abc` / `inf` / `nan` などの非数値はそのまま出力する。VM / NTTP / AOT の回帰テストと README / SYNTAX を更新。
