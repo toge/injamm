@@ -2509,10 +2509,12 @@ class code_generator {
         emit("}");
       }
       --indent_;
+      emit("#if INJAMM_CODEGEN_HAS_GLAZE");
       emit("} else if constexpr (codegen_reflectable_section_v<decltype(" + access + ")>) {");
       ++indent_;
       emit_reflectable_section(block, bc, access);
       --indent_;
+      emit("#endif");
       emit("} else {");
       ++indent_;
       if (block.filtered) {
@@ -2677,6 +2679,8 @@ class code_generator {
     emit("const codegen_loop_context _loop" + seq + "{true, _i" + seq + ", _count" + seq + "};");
     emit(body + "(_f, _loop" + seq + ", " + block.call_loop + ", " + local_slot + root_args + ");");
     emit("++_i" + seq + ";");
+    /** VM はエラー時に join 出力をフラッシュせず即エラーを返す */
+    emit("if (" + local_slot + ".failed) { _stop" + seq + " = true; return; }");
     if (has_join) {
       emit("if (!" + local_slot + ".continue_requested && !_jbuf" + seq + ".empty()) {");
       ++indent_;
@@ -2689,7 +2693,6 @@ class code_generator {
     }
     emit("if (" + local_slot + ".break_requested) { _stop" + seq + " = true; return; }");
     emit("if (" + local_slot + ".continue_requested) return;");
-    emit("if (" + local_slot + ".failed) { _stop" + seq + " = true; }");
     --indent_;
     emit("}(), ...);");
     --indent_;

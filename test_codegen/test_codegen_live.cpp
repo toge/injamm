@@ -67,6 +67,9 @@
 #include "case_substr_zero_len.hpp"
 #include "case_struct_section.hpp"
 #include "case_struct_section_loop.hpp"
+#include "case_struct_section_reverse.hpp"
+#include "case_struct_section_join.hpp"
+#include "case_struct_section_break.hpp"
 #include "case_filter_precision_huge.hpp"
 #include "case_filter_repeat_huge.hpp"
 #include "case_filter_pad_huge.hpp"
@@ -593,6 +596,12 @@ int main() {
       [](auto const& data) { return generated::case_struct_section(data); });
     live_expect_check("struct field section loop index", "{{#sub}}{{loop.index}}Y{{/sub}}", "0Y1Y", sd, sd,
       [](auto const& data) { return generated::case_struct_section_loop(data); });
+    live_expect_check("struct field section reverse", "{{#sub | reverse}}{{this}}{{/sub}}", "SF", sd, sd,
+      [](auto const& data) { return generated::case_struct_section_reverse(data); });
+    live_expect_check("struct field section join", "{{#sub | join(\",\")}}{{this}}{{/sub}}", "F,S", sd, sd,
+      [](auto const& data) { return generated::case_struct_section_join(data); });
+    live_expect_check("struct field section break", "{{#sub}}{{this}}{{#break}}{{/sub}}", "F", sd, sd,
+      [](auto const& data) { return generated::case_struct_section_break(data); });
   }
   live_check("filter precision huge", "{{ratio | precision(1000000000)}}", d, d2,
     [](auto const& data) { return generated::case_filter_precision_huge(data); });
