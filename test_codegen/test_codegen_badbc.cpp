@@ -362,6 +362,150 @@ std::string make_referenced_null_partial_fixture() {
   return data;
 }
 
+/** @brief 単一 var_ref + emit_var（または emit_var_size）+ halt の v7 .bc を組み立てる */
+std::string make_single_var_fixture(bool is_simple, std::string_view key, std::uint8_t is_size_ref,
+                                    std::uint8_t binding_first, std::uint8_t root_fb, bool use_var_size) {
+  std::string data = "IJBC";
+  put_u32(data, 7);  // version
+  data.push_back(is_simple ? 1 : 0);
+  put_u64(data, 0);  // literal_total_size
+  put_u64(data, 2);
+  data.push_back(use_var_size ? 38 : 1);  // emit_var_size / emit_var
+  put_u32(data, 0);
+  put_u32(data, 0);
+  put_u32(data, 0);
+  data.push_back(43);  // halt
+  put_u32(data, 0);
+  put_u32(data, 0);
+  put_u32(data, 0);
+  put_u64(data, 0);  // literals
+  put_u64(data, 1);  // var_refs
+  put_string(data, key);
+  data.push_back(key.find('.') != std::string_view::npos ? 1 : 0);  // has_dot
+  data.push_back(key.starts_with("loop.parent.") ? 1 : 0);            // is_loop_parent
+  data.push_back(0);  // compare_rhs_kind
+  put_string(data, "");
+  data.push_back(0);  // compare_rhs_has_dot
+  data.push_back(0);  // compare_rhs_root
+  for (int i = 0; i < 8; ++i) data.push_back(0);  // compare_rhs_float
+  data.push_back(0);                         // filter_flags
+  data.push_back(is_size_ref);               // is_size_ref
+  data.push_back(binding_first);             // binding_first
+  data.push_back(0);                         // is_explicit_root
+  data.push_back(0);                         // section_op_count
+  put_u64(data, 0);  // string filters
+  put_u64(data, 0);  // int filters
+  put_u64(data, 0);  // float filters
+  put_u64(data, 0);  // filter_order
+  data.push_back(root_fb);  // root_fallback
+  put_u64(data, 0);         // partials
+  return data;
+}
+
+/** @brief emit_at_section / emit_at_inverted に emit_else を付けた .bc */
+std::string make_at_section_else_fixture(bool inverted) {
+  std::string data = make_header(0);
+  put_u64(data, 4);
+  data.push_back(inverted ? 19 : 18);  // emit_at_section / emit_at_inverted
+  put_u32(data, 3);                    // body_end
+  put_u32(data, 1);                    // kind
+  put_u32(data, 2);                    // else target
+  data.push_back(16);                  // emit_else
+  put_u32(data, 3);
+  put_u32(data, 0);
+  put_u32(data, 0);
+  data.push_back(4);  // emit_end
+  put_u32(data, 0);
+  put_u32(data, 0);
+  put_u32(data, 0);
+  data.push_back(43);  // halt
+  put_u32(data, 0);
+  put_u32(data, 0);
+  put_u32(data, 0);
+  put_u64(data, 0);  // literals
+  put_u64(data, 0);  // var_refs
+  put_u64(data, 0);  // partials
+  return data;
+}
+
+/** @brief resolve_filtered を伴わない単独 emit_filtered / emit_if_filtered の .bc */
+std::string make_standalone_filtered_fixture(bool with_if_filtered, bool raw) {
+  std::string data = make_header(0);
+  if (with_if_filtered) {
+    put_u64(data, 3);
+    data.push_back(33);  // emit_if_filtered
+    put_u32(data, 2);    // jump to halt
+    put_u32(data, 0);    // var 0
+    put_u32(data, 0);
+    data.push_back(17);  // emit_endif
+    put_u32(data, 0);
+    put_u32(data, 0);
+    put_u32(data, 0);
+  } else {
+    put_u64(data, 2);
+    data.push_back(raw ? 32 : 31);  // emit_filtered_raw / emit_filtered
+    put_u32(data, 0);
+    put_u32(data, 0);
+    put_u32(data, 0);
+  }
+  data.push_back(43);  // halt
+  put_u32(data, 0);
+  put_u32(data, 0);
+  put_u32(data, 0);
+  put_u64(data, 0);  // literals
+  put_u64(data, 1);  // var_refs
+  put_string(data, "name");
+  data.push_back(0);  // has_dot
+  data.push_back(0);  // is_loop_parent
+  data.push_back(0);  // compare_rhs_kind
+  put_string(data, "");
+  data.push_back(0);
+  data.push_back(0);
+  for (int i = 0; i < 8; ++i) data.push_back(0);
+  data.push_back(0);  // filter_flags
+  data.push_back(0);  // is_size_ref
+  data.push_back(0);  // binding_first
+  data.push_back(0);  // is_explicit_root
+  data.push_back(0);  // section_op_count
+  put_u64(data, 0);
+  put_u64(data, 0);
+  put_u64(data, 0);
+  put_u64(data, 0);
+  data.push_back(0);  // root_fallback
+  put_u64(data, 0);   // partials
+  return data;
+}
+
+/** @brief 同名 partial "p" を2つ含む .bc */
+std::string make_duplicate_partial_fixture() {
+  std::string data = make_header(0);
+  put_u64(data, 1);
+  data.push_back(43);  // halt
+  put_u32(data, 0);
+  put_u32(data, 0);
+  put_u32(data, 0);
+  put_u64(data, 0);  // literals
+  put_u64(data, 0);  // var_refs
+  put_u64(data, 2);  // partials
+  for (int i = 0; i < 2; ++i) {
+    put_string(data, "p");
+    data.push_back(0);  // local
+    data.push_back(1);  // has_bc
+    // ネスト本体（ヘッダなし）
+    data.push_back(0);  // is_simple
+    put_u64(data, 0);   // literal_total_size
+    put_u64(data, 1);
+    data.push_back(43);  // halt
+    put_u32(data, 0);
+    put_u32(data, 0);
+    put_u32(data, 0);
+    put_u64(data, 0);  // literals
+    put_u64(data, 0);  // var_refs
+    put_u64(data, 0);  // nested partials
+  }
+  return data;
+}
+
 int run_case(std::string const& cli, std::string const& name, std::string const& data) {
   std::string const path     = "codegen_bad_fixture.bc";
   std::string const out_path = "codegen_bad_fixture.hpp";
@@ -1215,7 +1359,34 @@ int main(int argc, char** argv) {
                                     "append_value(out, _item1);",
                                     "cg_loop_get_");
 
-  // 19. CLI -n / -p の識別子・予約語検証（コード注入ペイロードを拒否し、正当なネスト名前空間を受理）
+  // 19. issue #44: メタデータ・命令構造の検証漏れ
+  failures += run_case(cli, "is_size_ref with key=this",
+                       make_single_var_fixture(false, "this", 1, 0, 0, true));
+  failures += run_case(cli, "is_size_ref with binding_first",
+                       make_single_var_fixture(false, "name", 1, 1, 0, true));
+  failures += run_case(cli, "emit_at_section with emit_else",
+                       make_at_section_else_fixture(false));
+  failures += run_case(cli, "emit_at_inverted with emit_else",
+                       make_at_section_else_fixture(true));
+  failures += run_case(cli, "standalone emit_filtered",
+                       make_standalone_filtered_fixture(false, false));
+  failures += run_case(cli, "standalone emit_filtered_raw",
+                       make_standalone_filtered_fixture(false, true));
+  failures += run_case(cli, "standalone emit_if_filtered",
+                       make_standalone_filtered_fixture(true, false));
+  failures += run_case(cli, "is_simple emit_var key=this",
+                       make_single_var_fixture(true, "this", 0, 0, 0, false));
+  failures += run_case(cli, "is_simple emit_var with root fallback",
+                       make_single_var_fixture(true, "name", 0, 0, 1, false));
+  failures += run_case(cli, "duplicate partial names", make_duplicate_partial_fixture());
+  failures += run_case(cli, "int64 literal leading zero",
+                       make_compare_fixture(9, "0123", 0));
+  failures += run_case(cli, "int64 literal invalid octal",
+                       make_compare_fixture(9, "08", 0));
+  failures += run_case(cli, "uint64 literal leading zero",
+                       make_compare_fixture(10, "0123", 0));
+
+  // 20. CLI -n / -p の識別子・予約語検証（コード注入ペイロードを拒否し、正当なネスト名前空間を受理）
   {
     auto check_bad_cli_opt = [&](std::string const& opt, std::string const& val, std::string const& label) {
       std::string const out_path = "codegen_opt_reject.hpp";

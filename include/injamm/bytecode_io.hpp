@@ -355,21 +355,24 @@ inline constexpr bool is_valid_vm_ref_path(std::string_view s, bool allow_at = t
   return true;
 }
 
-/** @brief 10進符号付き64bit整数リテラル文字列か検証する（先頭任意 '-' + 数字列のみ） */
+/** @brief 10進符号付き64bit整数リテラル文字列か検証する（先頭任意 '-' + 数字列のみ、先頭ゼロ禁止） */
 inline constexpr bool is_valid_int64_literal_text(std::string_view s) noexcept {
   if (s.empty()) return false;
   std::size_t i = (s[0] == '-') ? 1u : 0u;
   if (i >= s.size()) return false;
-  for (; i < s.size(); ++i) {
-    if (s[i] < '0' || s[i] > '9') return false;
+  /** AOT がそのまま C++ 整数リテラルとして出力するため、先頭ゼロ（八進扱い）を拒否する */
+  if (s[i] == '0' && s.size() - i > 1) return false;
+  for (std::size_t j = i; j < s.size(); ++j) {
+    if (s[j] < '0' || s[j] > '9') return false;
   }
   long long v = 0;
   return parse_int_strict(s, v);
 }
 
-/** @brief 10進符号なし64bit整数リテラル文字列か検証する（数字列のみ） */
+/** @brief 10進符号なし64bit整数リテラル文字列か検証する（数字列のみ、先頭ゼロ禁止） */
 inline constexpr bool is_valid_u64_literal_text(std::string_view s) noexcept {
   if (s.empty()) return false;
+  if (s[0] == '0' && s.size() > 1) return false;
   for (char c : s) {
     if (c < '0' || c > '9') return false;
   }
@@ -989,6 +992,9 @@ inline bool is_valid_var_ref_metadata(bc_var_ref const& ref) noexcept {
   if (ref.is_loop_parent != actual_lp) return false;
 
   auto const sp = ref.is_explicit_root ? special_var_kind::none : classify_special_var(ref.key);
+  /** .size 参照は base キーのサイズ解決専用。this（special=this_）は AOT のサイズ解決経路が無く、
+   *  binding_first はコンパイラが .size に付与しないため拒否する */
+  if (ref.is_size_ref && (sp == special_var_kind::this_ || ref.binding_first)) return false;
   if (ref.is_explicit_root) {
     if (ref.root_fallback != root_fb_proven) return false;
     if (ref.binding_first) return false;
@@ -1034,6 +1040,20 @@ inline error_code validate_bc_one(bytecode const& b) {
 
     for (auto const& ref : b.var_refs) {
       if (!is_valid_var_ref_metadata(ref)) return error_code::syntax_error;
+      if (b.is_simple) {
+        /** 単純テンプレート高速パスは this_ と root フォールバックを通常パスと別規則で扱うため、
+         *  これらを含む bytecode を is_simple として受理しない。 */
+        if (ref.special == special_var_kind::this_ ||
+            (!ref.is_explicit_root && ref.root_fallback != root_fb_none)) {
+          return error_code::syntax_error;
+        }
+      }
+    }
+    /** partial 名の重複は VM（インデックス実行）と AOT（名前ディスパッチ）で解決先が分岐する */
+    for (std::size_t i = 0; i < b.partial_entries.size(); ++i) {
+      for (std::size_t j = 0; j < i; ++j) {
+        if (b.partial_entries[i].name == b.partial_entries[j].name) return error_code::syntax_error;
+      }
     }
 
     enum class block_kind : std::uint8_t { section_like, condition };
@@ -1126,6 +1146,10 @@ inline error_code validate_bc_one(bytecode const& b) {
           break;
         case bc_opcode::emit_else: {
           if (blocks.empty() || blocks.back().else_index != 0) return error_code::syntax_error;
+          /** VM の emit_at_section / emit_at_inverted は else を扱わない（AOT だけ else を生成するため拒否） */
+          auto const opener_op = b.instructions[blocks.back().opener].op;
+          if (opener_op == bc_opcode::emit_at_section || opener_op == bc_opcode::emit_at_inverted)
+            return error_code::syntax_error;
           // else は必ず endif へ前方ジャンプする（0 は pc=0 への無限ループになるため拒否）
           if (!jump_ok(inst.operand)) return error_code::syntax_error;
           /** 構造整合: emit_if / emit_section の else 開始指定（operand / operand3）は
@@ -1188,6 +1212,7 @@ inline error_code validate_bc_one(bytecode const& b) {
         case bc_opcode::emit_at_inverted:
           if (!jump_ok(inst.operand)) return error_code::syntax_error;
           if (inst.operand2 > 4) return error_code::syntax_error;  // @var 種別は 0..4（index/index1/size/first/last）
+          if (inst.operand3 != 0) return error_code::syntax_error; // else 非対応
           if (++nesting > 256) return error_code::syntax_error;
           blocks.push_back({block_kind::section_like, static_cast<std::uint32_t>(i), 0});
           break;
@@ -1243,6 +1268,7 @@ inline error_code validate_bc_one(bytecode const& b) {
      *  すべて照合し、孤立した filter_* 命令も拒否する。 */
     {
       std::vector<std::uint8_t> covered(n_ins, 0);
+      std::vector<std::uint8_t> terminal_covered(n_ins, 0);
       std::vector<std::uint8_t> literal_resolved(n_var, 0);
       for (std::size_t i = 0; i < n_ins; ++i) {
         auto const& inst = b.instructions[i];
@@ -1257,6 +1283,7 @@ inline error_code validate_bc_one(bytecode const& b) {
             term.op != bc_opcode::emit_if_filtered) {
           return error_code::syntax_error;
         }
+        terminal_covered[i + count + 1] = 1;
         if (term.op == bc_opcode::emit_if_filtered && term.operand2 != inst.operand2) {
           return error_code::syntax_error;
         }
@@ -1346,6 +1373,13 @@ inline error_code validate_bc_one(bytecode const& b) {
         auto const op = b.instructions[i].op;
         if ((op == bc_opcode::filter_string || op == bc_opcode::filter_int || op == bc_opcode::filter_float) &&
             !covered[i]) {
+          return error_code::syntax_error;
+        }
+        /** emit_filtered* / emit_if_filtered は resolve_filtered の終端のみ許容
+         *  （単独実行は AOT で _filtered 未宣言参照になり生成コードがコンパイル不能） */
+        if ((op == bc_opcode::emit_filtered || op == bc_opcode::emit_filtered_raw ||
+             op == bc_opcode::emit_if_filtered) &&
+            !terminal_covered[i]) {
           return error_code::syntax_error;
         }
         /** リテラルキーの emit_if_filtered は resolve_filtered の終端のみ許容 */
