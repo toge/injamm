@@ -2421,6 +2421,24 @@ TEST_CASE("ct_comment_basic", "[injamm][ct][comment]") {
   CHECK(*r == "Hello Alice!");
 }
 
+TEST_CASE("ct_bang_comment_with_tilde_matches_vm", "[injamm][ct][comment]") {
+  CtUser user{"Alice", 30};
+  auto check = [&]<injamm::fixed_string Tmpl>() {
+    auto ct = injamm::render<Tmpl>(user);
+    auto vm = injamm::engine<CtUser>(Tmpl.data).render(user);
+    REQUIRE(ct.has_value());
+    REQUIRE(vm.has_value());
+    CHECK(*ct == *vm);
+  };
+  check.operator()<"A{{~! c ~}}B">();
+  check.operator()<"A{{~! c}}B">();
+  check.operator()<"A{{! c ~}}B">();
+  check.operator()<"A{{ ! c }}B">();
+  auto r = injamm::render<"A{{~! c ~}}B">(user);
+  REQUIRE(r.has_value());
+  CHECK(*r == "AB");
+}
+
 TEST_CASE("ct_comment_multiline", "[injamm][ct][comment]") {
   CtUser user{"Alice", 30};
   auto   r = injamm::render<"Hello {# multi\nline\ncomment #}{{name}}!">(user);
