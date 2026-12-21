@@ -1569,7 +1569,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
           if (w.bwd) {
             // リバース: I=0→最後の要素、I=1→その前... のように評価
             [&]<std::size_t... I>(std::index_sequence<I...>) {
-              (step.template operator()<sz - 1u - I>(), ...);
+              (step.template operator()<static_cast<std::size_t>(glz::reflect<FT>::size) - 1u - I>(), ...);
             }(std::make_index_sequence<sz>{});
           } else {
             // フォワード

@@ -2667,7 +2667,7 @@ class code_generator {
     ++indent_;
     emit("if (_stop" + seq + ") return;");
     if (bwd)
-      emit("constexpr std::size_t _src = _sec_size" + seq + " - 1u - I;");
+      emit("constexpr std::size_t _src = ::glz::reflect<_sec_type" + seq + ">::size - 1u - I;");
     else
       emit("constexpr std::size_t _src = I;");
     if (op_count > 0)
