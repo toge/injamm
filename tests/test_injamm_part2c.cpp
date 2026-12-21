@@ -213,6 +213,31 @@ TEST_CASE("bytecode load: uncompiled partial placeholder round-trip", "[bytecode
   REQUIRE(result->partial_entries[0].bc == nullptr);
 }
 
+/** @brief 未コンパイル partial を名前指定 render しても null 参照せずエラーを返す */
+TEST_CASE("bytecode load: render by name on uncompiled partial returns error", "[bytecode_io][error][v7]") {
+  injamm::detail::bytecode bc;
+  bc.instructions.push_back(injamm::detail::bc_instruction{injamm::detail::bc_opcode::halt, 0, 0, 0});
+  bc.partial_entries.push_back(injamm::detail::partial_entry{"p", nullptr, false});
+
+  std::stringstream ss;
+  REQUIRE(injamm::save_bytecode(bc, ss) == injamm::error_code::none);
+
+  auto loaded = injamm::load_bytecode<BcRootData>(ss);
+  REQUIRE(loaded.has_value());
+
+  injamm::engine<BcRootData> eng(std::move(*loaded));
+  BcRootData                 data{};
+  auto                       r = eng.render(data, "p");
+  REQUIRE(!r.has_value());
+  CHECK(r.error().ec == injamm::error_code::syntax_error);
+
+  std::string out;
+  auto        rs = eng.render(data, "p", out);
+  REQUIRE(!rs.has_value());
+  CHECK(rs.error().ec == injamm::error_code::syntax_error);
+  CHECK(out.empty());
+}
+
 /** @brief filter 命令列と var_ref メタデータの不一致を拒否する */
 TEST_CASE("bytecode load: filter metadata mismatch rejected", "[bytecode_io][error]") {
   auto eng = injamm::engine<BcRootData>("{{app_name | upper}}");

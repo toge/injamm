@@ -185,6 +185,9 @@ class engine {
     if (it == bc_.partial_entries.end()) {
       return std::unexpected(error_ctx{0, error_code::unknown_key, "unknown partial"});
     }
+    if (!it->bc) {
+      return std::unexpected(error_ctx{0, error_code::syntax_error, "partial body not compiled"});
+    }
     return detail::bc_execute(*it->bc, value);
   }
 
@@ -240,6 +243,9 @@ class engine {
     auto it = std::find_if(bc_.partial_entries.begin(), bc_.partial_entries.end(), [&](auto const& e) { return !e.local && e.name == partial_name; });
     if (it == bc_.partial_entries.end()) {
       return std::unexpected(error_ctx{0, error_code::unknown_key, "unknown partial"});
+    }
+    if (!it->bc) {
+      return std::unexpected(error_ctx{0, error_code::syntax_error, "partial body not compiled"});
     }
     return detail::bc_execute_into_sink(*it->bc, value, sink);
   }
