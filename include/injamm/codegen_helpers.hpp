@@ -194,6 +194,8 @@ inline void filter_default(std::string& s, std::string_view def) {
 
 inline void filter_indent(std::string& s, int n) {
   if (n <= 0) return;
+  constexpr int max_indent = 1000;
+  if (n > max_indent) n = max_indent;
   std::string pad(static_cast<std::size_t>(n), ' ');
   std::string result;
   std::size_t pos = 0;
@@ -553,15 +555,23 @@ inline void filter_float_precision(std::string& s, int n) {
 // precision < 0 → std::round で整数丸め（小数部除去）
 // precision >= 0 → pow10 倍して std::round → pow10 で割って固定小数点表示
 inline void filter_float_round(std::string& s, int precision) {
+  if (precision < 0) precision = 0;
   if (precision > injamm::detail::max_float_precision) precision = injamm::detail::max_float_precision;
   double val = 0.0;
   auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), val);
   if (ec != std::errc{}) return;
-  if (precision < 0) {
+  if (precision == 0) {
     val = std::round(val);
-    char buf[128];
-    auto [p, e] = std::to_chars(buf, buf + sizeof(buf), val);
-    if (e == std::errc{}) s.assign(buf, p);
+    constexpr double k_ll_safe = 9.2e18;
+    if (val >= -k_ll_safe && val <= k_ll_safe) {
+      char buf[32];
+      auto [p, e] = std::to_chars(buf, buf + sizeof(buf), static_cast<long long>(val));
+      if (e == std::errc{}) s.assign(buf, p);
+    } else {
+      char buf[512];
+      auto [p, e] = std::to_chars(buf, buf + sizeof(buf), val, std::chars_format::fixed, 0);
+      if (e == std::errc{}) s.assign(buf, p);
+    }
     return;
   }
   double pow10 = 1.0;
@@ -1659,6 +1669,8 @@ inline void filter_repeat(std::string& s, int n) {
   if (n < 1) {
     s.clear();
   } else if (n > 1 && !s.empty()) {
+    constexpr int max_repeat = 10000;
+    if (n > max_repeat) n = max_repeat;
     auto saved = s;
     s.reserve(saved.size() * static_cast<std::size_t>(n));
     for (int i = 1; i < n; ++i)

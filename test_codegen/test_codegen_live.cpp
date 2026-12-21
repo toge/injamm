@@ -65,6 +65,10 @@
 #include "case_substr_huge_len.hpp"
 #include "case_substr_neg_len.hpp"
 #include "case_substr_zero_len.hpp"
+#include "case_filter_precision_huge.hpp"
+#include "case_filter_repeat_huge.hpp"
+#include "case_filter_pad_huge.hpp"
+#include "case_filter_indent_huge.hpp"
 #include "case_cmp_unsigned_mix.hpp"
 #include "case_cmp_optional_u64.hpp"
 #include "case_cmp_u64_literal_near.hpp"
@@ -581,6 +585,20 @@ int main() {
     [](auto const& data) { return generated::case_substr_neg_len(data); });
   live_expect_check("substr zero len", "{{profile.name | substr(0,0)}}", "", d, d,
     [](auto const& data) { return generated::case_substr_zero_len(data); });
+  live_check("filter precision huge", "{{ratio | precision(1000000000)}}", d, d2,
+    [](auto const& data) { return generated::case_filter_precision_huge(data); });
+  live_check("filter repeat huge", "{{name | repeat(2147483647)}}", d, d2,
+    [](auto const& data) { return generated::case_filter_repeat_huge(data); });
+  live_check("filter pad huge", "{{name | pad(100001)}}", d, d2,
+    [](auto const& data) { return generated::case_filter_pad_huge(data); });
+  {
+    CaseData di  = d;
+    di.name      = "A\nB";
+    CaseData di2 = d2;
+    di2.name     = "X\nY\nZ";
+    live_check("filter indent huge", "{{name | indent(2147483647)}}", di, di2,
+      [](auto const& data) { return generated::case_filter_indent_huge(data); });
+  }
   {
     CaseUnsignedData u;
     live_expect_check("compare unsigned mix",

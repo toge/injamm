@@ -150,6 +150,10 @@ int main() {
     filter_float_round(sbig, 30);
     check(sbig.size() > 300 && sbig.find("inf") == std::string::npos && sbig.ends_with(std::string(30, '0')),
           "round large finite value keeps finite");
+    std::string sneglarge = "1e290";
+    filter_float_round(sneglarge, -1);
+    check(sneglarge.size() == 291 && sneglarge[0] == '1' && sneglarge.find('e') == std::string::npos,
+          "round negative precision on large finite keeps fixed output");
   }
   {
     std::string s = "1.23";
@@ -194,6 +198,25 @@ int main() {
     std::string sc = "x";
     filter_center(sc, 100001);
     check(sc.size() == 100000, "center boundary clamps");
+  }
+  {
+    std::string sr = "x";
+    filter_repeat(sr, 2147483647);
+    check(sr.size() == 10000, "repeat huge count clamps");
+    std::string sb = "x";
+    filter_repeat(sb, 10001);
+    check(sb.size() == 10000, "repeat boundary clamps");
+    std::string sz = "abc";
+    filter_repeat(sz, 0);
+    check(sz.empty(), "repeat zero clears");
+  }
+  {
+    std::string si = "a\nb";
+    filter_indent(si, 2147483647);
+    check(si == "a\n" + std::string(1000, ' ') + "b", "indent huge width clamps");
+    std::string sib = "a\nb";
+    filter_indent(sib, 1001);
+    check(sib == "a\n" + std::string(1000, ' ') + "b", "indent boundary clamps");
   }
   {
     std::string s = "1e2";
