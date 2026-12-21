@@ -2509,6 +2509,10 @@ class code_generator {
         emit("}");
       }
       --indent_;
+      emit("} else if constexpr (codegen_reflectable_section_v<decltype(" + access + ")>) {");
+      ++indent_;
+      emit_reflectable_section(block, bc, access);
+      --indent_;
       emit("} else {");
       ++indent_;
       if (block.filtered) {
@@ -2605,6 +2609,96 @@ class code_generator {
       }
     }
     dispatch_of(block.access);
+  }
+
+  /** @brief リフレクタブル構造体セクション（VM run_section_on_field の ct_glz_reflectable 分岐と同一） */
+  void emit_reflectable_section(open_block const& block, bc::bytecode const& bc, std::string const& access) {
+    auto const control_type = cgns_name() + "::control_slot";
+    auto const seq = std::to_string(block.seq);
+    auto const local_slot = "_loop_control" + std::to_string(block.control_id);
+    auto const body = "_body" + seq;
+    auto const root_args = block.root_param ? (", " + block.call_root) : std::string{};
+    auto const& ref = bc.var_refs[block.inst->operand2];
+    auto const op_count = static_cast<std::size_t>(ref.section_op_count);
+    bool bwd = false;
+    bool has_join = false;
+    std::string join_separator;
+    std::string ops_list;
+    for (std::uint8_t si = 0; si < ref.section_op_count; ++si) {
+      auto const& sop = ref.section_ops[si];
+      if (si > 0) ops_list += ", ";
+      ops_list += "{" + std::to_string(static_cast<unsigned>(sop.kind)) + "u, " +
+                  std::to_string(sop.arg) + ", " + std::to_string(sop.arg2) + "}";
+      switch (sop.kind) {
+        case injamm::detail::section_filter_op_kind::reverse:
+          bwd = !bwd;
+          break;
+        case injamm::detail::section_filter_op_kind::join:
+          has_join = true;
+          join_separator.assign(sop.str_arg1.data(), sop.str_arg1.size());
+          break;
+        default:
+          break;
+      }
+    }
+    emit("{");
+    ++indent_;
+    emit("using _sec_type" + seq + " = std::remove_cvref_t<decltype(" + access + ")>;");
+    emit("constexpr std::size_t _sec_size" + seq + " = ::glz::reflect<_sec_type" + seq + ">::size;");
+    emit("if constexpr (_sec_size" + seq + " != 0) {");
+    ++indent_;
+    emit("auto const& _sec_val" + seq + " = " + access + ";");
+    emit("auto _fields" + seq + " = injamm::detail::glz_prepare_fields(_sec_val" + seq + ");");
+    if (op_count > 0) {
+      emit("constexpr cg_section_op _ops" + seq + "[] = {" + ops_list + "};");
+      emit("const auto _count" + seq + " = cg_kept_count(_ops" + seq + ", " + std::to_string(op_count) +
+           ", _sec_size" + seq + ");");
+    } else {
+      emit("constexpr std::size_t _count" + seq + " = _sec_size" + seq + ";");
+    }
+    emit("[[maybe_unused]] " + control_type + " " + local_slot + ";");
+    emit("std::size_t _i" + seq + " = 0;");
+    emit("bool _stop" + seq + " = false;");
+    emit("[&]<std::size_t... I>(std::index_sequence<I...>) {");
+    ++indent_;
+    emit("([&] {");
+    ++indent_;
+    emit("if (_stop" + seq + ") return;");
+    if (bwd)
+      emit("constexpr std::size_t _src = _sec_size" + seq + " - 1u - I;");
+    else
+      emit("constexpr std::size_t _src = I;");
+    if (op_count > 0)
+      emit("if (!cg_kept(_ops" + seq + ", " + std::to_string(op_count) + ", _src, _sec_size" + seq +
+           ")) return;");
+    emit("auto const& _f = injamm::detail::glz_field_at<_src>(_fields" + seq + ");");
+    emit(local_slot + " = {};");
+    if (has_join) emit("_jbuf" + seq + ".clear();");
+    emit("const codegen_loop_context _loop" + seq + "{true, _i" + seq + ", _count" + seq + "};");
+    emit(body + "(_f, _loop" + seq + ", " + block.call_loop + ", " + local_slot + root_args + ");");
+    emit("++_i" + seq + ";");
+    if (has_join) {
+      emit("if (!" + local_slot + ".continue_requested && !_jbuf" + seq + ".empty()) {");
+      ++indent_;
+      emit("if (_jr" + seq + ") out.append(" + cpp_string(join_separator) + ", " +
+           std::to_string(join_separator.size()) + "u);");
+      emit("out.append(_jbuf" + seq + ");");
+      emit("_jr" + seq + " = true;");
+      --indent_;
+      emit("}");
+    }
+    emit("if (" + local_slot + ".break_requested) { _stop" + seq + " = true; return; }");
+    emit("if (" + local_slot + ".continue_requested) return;");
+    emit("if (" + local_slot + ".failed) { _stop" + seq + " = true; }");
+    --indent_;
+    emit("}(), ...);");
+    --indent_;
+    emit("}(std::make_index_sequence<_sec_size" + seq + ">{});");
+    emit_error_propagate(local_slot);
+    --indent_;
+    emit("}");
+    --indent_;
+    emit("}");
   }
 
   void emit_filtered_section(open_block const& block, bc::bytecode const& bc) {

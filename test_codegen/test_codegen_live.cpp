@@ -65,6 +65,8 @@
 #include "case_substr_huge_len.hpp"
 #include "case_substr_neg_len.hpp"
 #include "case_substr_zero_len.hpp"
+#include "case_struct_section.hpp"
+#include "case_struct_section_loop.hpp"
 #include "case_filter_precision_huge.hpp"
 #include "case_filter_repeat_huge.hpp"
 #include "case_filter_pad_huge.hpp"
@@ -585,6 +587,13 @@ int main() {
     [](auto const& data) { return generated::case_substr_neg_len(data); });
   live_expect_check("substr zero len", "{{profile.name | substr(0,0)}}", "", d, d,
     [](auto const& data) { return generated::case_substr_zero_len(data); });
+  {
+    CaseStructSectionData sd;
+    live_expect_check("struct field section emit", "{{#sub}}Y{{/sub}}", "YY", sd, sd,
+      [](auto const& data) { return generated::case_struct_section(data); });
+    live_expect_check("struct field section loop index", "{{#sub}}{{loop.index}}Y{{/sub}}", "0Y1Y", sd, sd,
+      [](auto const& data) { return generated::case_struct_section_loop(data); });
+  }
   live_check("filter precision huge", "{{ratio | precision(1000000000)}}", d, d2,
     [](auto const& data) { return generated::case_filter_precision_huge(data); });
   live_check("filter repeat huge", "{{name | repeat(2147483647)}}", d, d2,

@@ -1192,6 +1192,23 @@ template <class V>
 inline constexpr bool codegen_optional_section_v =
     injamm::detail::is_std_optional_v<std::remove_cvref_t<V>>;
 
+#if INJAMM_CODEGEN_HAS_GLAZE
+template <class V>
+concept codegen_iterable_section = requires(V const& v) {
+  v.begin();
+  v.end();
+};
+
+/** @brief リフレクタブルな構造体（コンテナではない）をフィールド列挙セクションとして扱う */
+template <class V>
+inline constexpr bool codegen_reflectable_section_v =
+    injamm::detail::ct_glz_reflectable<std::remove_cvref_t<V>> &&
+    !codegen_iterable_section<std::remove_cvref_t<V>>;
+#else
+template <class V>
+inline constexpr bool codegen_reflectable_section_v = false;
+#endif
+
 /** @brief std::string/string_view/C-string セクションを文字範囲ではなく値として 1 回実行する。 */
 template <class V>
 inline constexpr bool codegen_c_string_pointer_v = codegen_compare_detail::c_string_pointer_v<V>;
