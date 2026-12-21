@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `fix: AOT フィルタヘルパの上限・VM との挙動差を解消する（#43）` — `codegen_helpers.hpp` の `filter_repeat` に VM と同じ上限 10000、`filter_indent` に上限 1000 を追加。`filter_float_round` の負精度を VM と同じく 0 にクランプし、巨大有限値でも固定小数出力にフォールバックするよう統一した（precision の `to_chars` 失敗検査、pad/zerofill/left/right/center の幅上限、substr の境界処理は既存の VM 準拠実装を維持）。AOT 直接ヘルパテストと巨大 precision / repeat / pad / indent の live テストを追加。
+
 - `fix: local partial が {{> name}} で参照できてしまう問題を修正する（#42）` — VM の `compile_body_impl` と CT の `ct_parse_into` の `{{> name}}` 検索に `!local` 条件を追加し、`{{#partialdef name local}}` / `now local` を `{{> name}}` から参照すると `unknown_key` を返すようにした（従来は参照できていたテンプレートがエラーになる挙動変更）。あわせて VM の partial 本体格納を名前検索から登録インデックス直接指定に修正し、同名の local / 非 local / 外部 partial が共存しても本体が上書きされないようにした。VM/NTTP 回帰テストと SYNTAX の local 説明を更新。
 
 - `fix: NTTP が {{~! comment ~}} 形式のコメントを除去できず unknown_key になる問題を修正する（#41）` — `ct_parse.hpp` に `find_comment_bang` を追加し、チルダ・空白を除いてから `!` コメント判定するよう修正（`{{~! c ~}}` / `{{~! c}}` / `{{! c ~}}` / `{{ ! c }}`）。`find_section_close` のコメントスキップも同様に更新し、VM/NTTP クロステストを追加。
