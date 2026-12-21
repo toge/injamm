@@ -1310,6 +1310,17 @@ TEST_CASE("bytecode load: metadata and instruction validation gaps rejected", "[
     bc.partial_entries.push_back({"p", make_body(), false});
     bc.partial_entries.push_back({"p", make_body(), false});
     check_rejected(bc);
+    // local / 非 local の同名共存も v7 .bc では名前一意制約により拒否
+    for (auto& pe : bc.partial_entries) pe.local = false;
+    bc.partial_entries[1].local = true;
+    check_rejected(bc);
+  }
+  // 正当な this テンプレートは is_simple=false として round-trip 可能
+  {
+    auto eng = injamm::engine<BcRootData>("{{this}}");
+    std::stringstream ss;
+    REQUIRE(injamm::save_bytecode(eng.get_bytecode(), ss) == injamm::error_code::none);
+    REQUIRE(injamm::load_bytecode<BcRootData>(ss).has_value());
   }
 
   // 6. 64bit 整数比較 RHS の先頭ゼロ（AOT が八進リテラルを生成する）
