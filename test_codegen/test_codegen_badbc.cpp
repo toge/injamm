@@ -720,7 +720,7 @@ int main(int argc, char** argv) {
   failures += run_atkey_rejection(cli);
 
   // 4. local partial が生成コードに含まれること（旧実装は無音で欠落していた）
-  failures += run_ok_case(cli, "A{{#partialdef greet local}}Hi {{name}}{{/partialdef}}B{{>greet}}C",
+  failures += run_ok_case(cli, "A{{#partialdef greet local}}Hi {{name}}{{/partialdef}}BC",
                           "local partial rendered", "Hi ");
 
   // 5. スカラー セクションが if 文として生成されること（旧実装は range-for で壊れていた）

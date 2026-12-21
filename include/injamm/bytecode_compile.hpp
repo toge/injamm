@@ -1600,7 +1600,7 @@ class bc_compiler {
       if (inner.starts_with(">")) {
         auto partial_name = trim_sv(inner.substr(1));
         auto it = std::find_if(bc_.partial_entries.begin(), bc_.partial_entries.end(),
-                                [&](auto const& e) { return e.name == partial_name; });
+                                [&](auto const& e) { return !e.local && e.name == partial_name; });
         if (it == bc_.partial_entries.end()) {
           bc_.error = error_ctx{tag_start, error_code::unknown_key, partial_name};
           return body_result::eof;
@@ -1843,10 +1843,8 @@ class bc_compiler {
         }
         return;
       }
-      // 同名のプレースホルダを探して bc を埋める（shared_ptr はコピー間で共有）
-      auto it = std::find_if(bc_.partial_entries.begin(), bc_.partial_entries.end(),
-                             [&](auto const& e) { return e.name == pp.name; });
-      it->bc = std::make_shared<bytecode>(std::move(partial_bc));
+      // 登録済みエントリ（外部 partial + pending 順）の該当インデックスを直接埋める
+      bc_.partial_entries[entry_base + idx].bc = std::make_shared<bytecode>(std::move(partial_bc));
     }
 
     for (std::size_t ei = 0; ei < bc_.partial_entries.size(); ++ei) {

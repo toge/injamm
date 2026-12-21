@@ -561,7 +561,7 @@ constexpr void ct_parse_into(ct_parse_context<MaxChunks>& ctx, std::string_view 
       std::size_t pidx = 0;
       bool found = false;
       for (; pidx < ctx.tmpl.partial_total; ++pidx) {
-        if (ctx.tmpl.partial_names[pidx] == partial_name) {
+        if (!ctx.tmpl.partial_local[pidx] && ctx.tmpl.partial_names[pidx] == partial_name) {
           found = true;
           break;
         }

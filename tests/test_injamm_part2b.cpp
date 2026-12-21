@@ -138,6 +138,18 @@ TEST_CASE("partialdef_local_not_reusable", "[injamm][partial]") {
   CHECK(r.error().ec == injamm::error_code::unknown_key);
 }
 
+TEST_CASE("partialdef_local_not_referenced_by_include", "[injamm][partial]") {
+  auto          eng = injamm::engine<BcPartialUser>{"{{#partialdef greeting local}}{{name}}{{/partialdef}}{{> greeting}}"};
+  auto          r   = eng.render(BcPartialUser{"Alice", 30});
+  REQUIRE(!r.has_value());
+  CHECK(r.error().ec == injamm::error_code::unknown_key);
+
+  auto eng_now = injamm::engine<BcPartialUser>{"{{#partialdef greeting now local}}{{name}}{{/partialdef}}{{> greeting}}"};
+  auto r_now   = eng_now.render(BcPartialUser{"Alice", 30});
+  REQUIRE(!r_now.has_value());
+  CHECK(r_now.error().ec == injamm::error_code::unknown_key);
+}
+
 TEST_CASE("partialdef_local_not_named_render", "[injamm][partial]") {
   BcPartialUser user{"Alice", 30};
   auto          eng = injamm::engine<BcPartialUser>{"{{#partialdef greeting local}}{{name}}{{/partialdef}}"};
@@ -145,6 +157,30 @@ TEST_CASE("partialdef_local_not_named_render", "[injamm][partial]") {
   auto r = eng.render(user, "greeting");
   REQUIRE_FALSE(r.has_value());
   CHECK(r.error().ec == injamm::error_code::unknown_key);
+}
+
+TEST_CASE("partialdef_local_does_not_shadow_nonlocal", "[injamm][partial]") {
+  BcPartialUser user{"Alice", 30};
+  auto          eng = injamm::engine<BcPartialUser>{
+    "{{#partialdef greeting local}}L{{name}}{{/partialdef}}|"
+    "{{#partialdef greeting}}G{{name}}{{/partialdef}}{{> greeting}}"};
+  auto r = eng.render(user);
+  REQUIRE(r.has_value());
+  CHECK(*r == "LAlice|GAlice");
+}
+
+TEST_CASE("partialdef_local_does_not_shadow_external_partial", "[injamm][partial]") {
+  BcPartialUser user{"Alice", 30};
+  auto          eng = injamm::engine<BcPartialUser>{
+    "{{#partialdef greeting local}}L{{name}}{{/partialdef}}|{{> greeting}}",
+    {injamm::make_partial<BcPartialUser>("greeting", "EXT")}};
+  auto r = eng.render(user);
+  REQUIRE(r.has_value());
+  CHECK(*r == "LAlice|EXT");
+
+  auto named = eng.render(user, "greeting");
+  REQUIRE(named.has_value());
+  CHECK(*named == "EXT");
 }
 
 TEST_CASE("partialdef_now_local_combined", "[injamm][partial]") {

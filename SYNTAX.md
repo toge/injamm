@@ -1244,7 +1244,7 @@ auto eng = injamm::engine<Data>{
 ### 19.8 修飾子 `now` / `local`
 
 `{{#partialdef name now}}` は定義と同時にその場で展開し、後で `{{#partial name}}` で再利用も可能です。
-`{{#partialdef name local}}` はその場でのみ展開し、名前検索では参照不可（外部から `{{#partial name}}` や `render(data,"name")` で呼べない）です。両者は併用可（`now local` 順不同）。
+`{{#partialdef name local}}` はその場でのみ展開し、名前検索では参照不可（外部から `{{#partial name}}`、`{{> name}}`、`render(data,"name")` で呼べない）です。両者は併用可（`now local` 順不同）。
 
 ```cpp
 auto eng = injamm::engine<User>("|{{#partialdef greeting now}}Hi {{name}}{{/partialdef}}|");
