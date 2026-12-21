@@ -1174,6 +1174,181 @@ TEST_CASE("bytecode load: contradictory var_ref metadata rejected", "[bytecode_i
   }
 }
 
+/** @brief issue #44: メタデータ・命令構造の検証漏れ（size/this, at_* else, 孤立 filtered, is_simple, 部分名重複, 先頭ゼロ） */
+TEST_CASE("bytecode load: metadata and instruction validation gaps rejected", "[bytecode_io][error][v7]") {
+  auto check_rejected = [](injamm::detail::bytecode const& bc) {
+    std::stringstream ss;
+    REQUIRE(injamm::save_bytecode(bc, ss) == injamm::error_code::none);
+    auto r1 = injamm::load_bytecode<BcRootData>(ss);
+    CHECK_FALSE(r1.has_value());
+    if (!r1) CHECK(r1.error().ec == injamm::error_code::syntax_error);
+
+    std::vector<std::uint8_t> bytes;
+    REQUIRE(injamm::save_bytecode(bc, bytes) == injamm::error_code::none);
+    auto r2 = injamm::load_bytecode<BcRootData>(std::span<std::uint8_t const>{bytes});
+    CHECK_FALSE(r2.has_value());
+    if (!r2) CHECK(r2.error().ec == injamm::error_code::syntax_error);
+  };
+  auto make_halt = [] {
+    return injamm::detail::bc_instruction{injamm::detail::bc_opcode::halt, 0, 0, 0};
+  };
+  auto make_cmp_bc = [&](injamm::detail::bc_var_ref ref) {
+    injamm::detail::bytecode bc;
+    bc.var_refs.push_back(std::move(ref));
+    bc.instructions.push_back({injamm::detail::bc_opcode::emit_if_eq, 2, 0, 0});
+    bc.instructions.push_back({injamm::detail::bc_opcode::emit_endif, 0, 0, 0});
+    bc.instructions.push_back(make_halt());
+    return bc;
+  };
+  using op = injamm::detail::bc_opcode;
+
+  // 1. is_size_ref + key="this"（AOT が size 解決 helper を生成できない）
+  {
+    injamm::detail::bytecode   bc;
+    injamm::detail::bc_var_ref ref;
+    ref.key         = "this";
+    ref.is_size_ref = true;
+    bc.var_refs.push_back(ref);
+    bc.instructions.push_back({op::emit_var_size, 0, 0, 0});
+    bc.instructions.push_back(make_halt());
+    check_rejected(bc);
+  }
+  // is_size_ref + binding_first（コンパイラは .size に付与しない）
+  {
+    injamm::detail::bytecode   bc;
+    injamm::detail::bc_var_ref ref;
+    ref.key           = "name";
+    ref.is_size_ref   = true;
+    ref.binding_first = true;
+    bc.var_refs.push_back(ref);
+    bc.instructions.push_back({op::emit_var_size, 0, 0, 0});
+    bc.instructions.push_back(make_halt());
+    check_rejected(bc);
+  }
+
+  // 2. emit_at_section / emit_at_inverted の emit_else（VM は else を実行しない）
+  for (bool inverted : {false, true}) {
+    injamm::detail::bytecode bc;
+    bc.instructions.push_back({inverted ? op::emit_at_inverted : op::emit_at_section, 3, 1, 2});
+    bc.instructions.push_back({op::emit_else, 3, 0, 0});
+    bc.instructions.push_back({op::emit_end, 0, 0, 0});
+    bc.instructions.push_back(make_halt());
+    check_rejected(bc);
+  }
+
+  // 3. resolve_filtered を伴わない単独 emit_filtered / emit_filtered_raw / emit_if_filtered
+  {
+    injamm::detail::bytecode   bc;
+    injamm::detail::bc_var_ref ref;
+    ref.key = "name";
+    bc.var_refs.push_back(ref);
+    bc.instructions.push_back({op::emit_filtered, 0, 0, 0});
+    bc.instructions.push_back(make_halt());
+    check_rejected(bc);
+    bc.instructions[0].op = op::emit_filtered_raw;
+    check_rejected(bc);
+  }
+  {
+    injamm::detail::bytecode   bc;
+    injamm::detail::bc_var_ref ref;
+    ref.key = "name";
+    bc.var_refs.push_back(ref);
+    bc.instructions.push_back({op::emit_if_filtered, 2, 0, 0});
+    bc.instructions.push_back({op::emit_endif, 0, 0, 0});
+    bc.instructions.push_back(make_halt());
+    check_rejected(bc);
+  }
+
+  // 4. is_simple=true で高速パスと通常パスの挙動が分岐する参照
+  {
+    injamm::detail::bytecode   bc;
+    bc.is_simple = true;
+    injamm::detail::bc_var_ref ref;
+    ref.key = "this";
+    bc.var_refs.push_back(ref);
+    bc.instructions.push_back({op::emit_var, 0, 0, 0});
+    bc.instructions.push_back(make_halt());
+    check_rejected(bc);
+  }
+  {
+    injamm::detail::bytecode   bc;
+    bc.is_simple = true;
+    injamm::detail::bc_var_ref ref;
+    ref.key           = "name";
+    ref.root_fallback = injamm::detail::root_fb_proven;
+    bc.var_refs.push_back(ref);
+    bc.instructions.push_back({op::emit_var, 0, 0, 0});
+    bc.instructions.push_back(make_halt());
+    check_rejected(bc);
+  }
+  // 正当な単純テンプレート（明示 root、this なし）は受理される
+  {
+    injamm::detail::bytecode   bc;
+    bc.is_simple = true;
+    injamm::detail::bc_var_ref ref;
+    ref.key              = "app_name";
+    ref.is_explicit_root = true;
+    ref.root_fallback    = injamm::detail::root_fb_proven;
+    bc.var_refs.push_back(ref);
+    bc.instructions.push_back({op::emit_var, 0, 0, 0});
+    bc.instructions.push_back(make_halt());
+    std::stringstream ss;
+    REQUIRE(injamm::save_bytecode(bc, ss) == injamm::error_code::none);
+    auto ok = injamm::load_bytecode<BcRootData>(ss);
+    REQUIRE(ok.has_value());
+  }
+
+  // 5. partial 名の重複（VM は index、AOT は名前 dispatch のため解決が分岐する）
+  {
+    injamm::detail::bytecode bc;
+    bc.instructions.push_back(make_halt());
+    auto make_body = [] {
+      auto p = std::make_shared<injamm::detail::bytecode>();
+      p->instructions.push_back({op::halt, 0, 0, 0});
+      return p;
+    };
+    bc.partial_entries.push_back({"p", make_body(), false});
+    bc.partial_entries.push_back({"p", make_body(), false});
+    check_rejected(bc);
+    // local / 非 local の同名共存も v7 .bc では名前一意制約により拒否
+    for (auto& pe : bc.partial_entries) pe.local = false;
+    bc.partial_entries[1].local = true;
+    check_rejected(bc);
+  }
+  // 正当な this テンプレートは is_simple=false として round-trip 可能
+  {
+    auto eng = injamm::engine<BcRootData>("{{this}}");
+    std::stringstream ss;
+    REQUIRE(injamm::save_bytecode(eng.get_bytecode(), ss) == injamm::error_code::none);
+    REQUIRE(injamm::load_bytecode<BcRootData>(ss).has_value());
+  }
+
+  // 6. 64bit 整数比較 RHS の先頭ゼロ（AOT が八進リテラルを生成する）
+  std::pair<injamm::detail::compare_operand_kind, std::string_view> const leading_zero_cases[] = {
+    {injamm::detail::compare_operand_kind::int64_literal, "0123"},
+    {injamm::detail::compare_operand_kind::int64_literal, "08"},
+    {injamm::detail::compare_operand_kind::int64_literal, "-0123"},
+    {injamm::detail::compare_operand_kind::uint64_literal, "0123"},
+    {injamm::detail::compare_operand_kind::uint64_literal, "00"},
+  };
+  for (auto const& [kind, text] : leading_zero_cases) {
+    injamm::detail::bc_var_ref ref;
+    ref.key              = "age";
+    ref.compare_rhs_kind = kind;
+    ref.compare_rhs_text = std::string{text};
+    check_rejected(make_cmp_bc(ref));
+  }
+  {
+    injamm::detail::bc_var_ref ref;
+    ref.key              = "age";
+    ref.compare_rhs_kind = injamm::detail::compare_operand_kind::int64_literal;
+    ref.compare_rhs_text = "0";
+    std::stringstream ss;
+    REQUIRE(injamm::save_bytecode(make_cmp_bc(ref), ss) == injamm::error_code::none);
+    REQUIRE(injamm::load_bytecode<BcRootData>(ss).has_value());
+  }
+}
+
 /** @brief v7 ローダーが無効な識別子・識別子注入ペイロードを拒否し、正当な配列添字パスは受理する */
 TEST_CASE("bytecode load: invalid identifier and injection payloads rejected", "[bytecode_io][error][security][v7]") {
   auto check_bad_key = [](std::string_view key) {

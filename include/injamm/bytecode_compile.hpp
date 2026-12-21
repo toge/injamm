@@ -1974,6 +1974,17 @@ class bc_compiler {
         break;
       }
     }
+    /** 高速パスと通常パスで扱いが異なる参照（this_ / 非明示 root fallback）を含む場合は
+     *  is_simple にしない（ローダーの is_simple メタデータ検証と整合させる） */
+    if (bc_.is_simple) {
+      for (auto const& ref : bc_.var_refs) {
+        if (ref.special == special_var_kind::this_ ||
+            (!ref.is_explicit_root && ref.root_fallback != root_fb_none)) {
+          bc_.is_simple = false;
+          break;
+        }
+      }
+    }
     return finish();
   }
 };
