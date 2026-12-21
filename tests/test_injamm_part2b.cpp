@@ -159,6 +159,30 @@ TEST_CASE("partialdef_local_not_named_render", "[injamm][partial]") {
   CHECK(r.error().ec == injamm::error_code::unknown_key);
 }
 
+TEST_CASE("partialdef_local_does_not_shadow_nonlocal", "[injamm][partial]") {
+  BcPartialUser user{"Alice", 30};
+  auto          eng = injamm::engine<BcPartialUser>{
+    "{{#partialdef greeting local}}L{{name}}{{/partialdef}}|"
+    "{{#partialdef greeting}}G{{name}}{{/partialdef}}{{> greeting}}"};
+  auto r = eng.render(user);
+  REQUIRE(r.has_value());
+  CHECK(*r == "LAlice|GAlice");
+}
+
+TEST_CASE("partialdef_local_does_not_shadow_external_partial", "[injamm][partial]") {
+  BcPartialUser user{"Alice", 30};
+  auto          eng = injamm::engine<BcPartialUser>{
+    "{{#partialdef greeting local}}L{{name}}{{/partialdef}}|{{> greeting}}",
+    {injamm::make_partial<BcPartialUser>("greeting", "EXT")}};
+  auto r = eng.render(user);
+  REQUIRE(r.has_value());
+  CHECK(*r == "LAlice|EXT");
+
+  auto named = eng.render(user, "greeting");
+  REQUIRE(named.has_value());
+  CHECK(*named == "EXT");
+}
+
 TEST_CASE("partialdef_now_local_combined", "[injamm][partial]") {
   BcPartialUser user{"Alice", 30};
   auto          eng = injamm::engine<BcPartialUser>{// now(local 順不同) + local: 即時描画し、外部からは参照不可

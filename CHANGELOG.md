@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `fix: local partial が {{> name}} で参照できてしまう問題を修正する（#42）` — VM の `compile_body_impl` と CT の `ct_parse_into` の `{{> name}}` 検索に `!local` 条件を追加し、`{{#partialdef name local}}` / `now local` を `{{> name}}` から参照すると `unknown_key` を返すようにした。VM/NTTP 回帰テストを追加。
+- `fix: local partial が {{> name}} で参照できてしまう問題を修正する（#42）` — VM の `compile_body_impl` と CT の `ct_parse_into` の `{{> name}}` 検索に `!local` 条件を追加し、`{{#partialdef name local}}` / `now local` を `{{> name}}` から参照すると `unknown_key` を返すようにした（従来は参照できていたテンプレートがエラーになる挙動変更）。あわせて VM の partial 本体格納を名前検索から登録インデックス直接指定に修正し、同名の local / 非 local / 外部 partial が共存しても本体が上書きされないようにした。VM/NTTP 回帰テストと SYNTAX の local 説明を更新。
 
 - `fix: NTTP が {{~! comment ~}} 形式のコメントを除去できず unknown_key になる問題を修正する（#41）` — `ct_parse.hpp` に `find_comment_bang` を追加し、チルダ・空白を除いてから `!` コメント判定するよう修正（`{{~! c ~}}` / `{{~! c}}` / `{{! c ~}}` / `{{ ! c }}`）。`find_section_close` のコメントスキップも同様に更新し、VM/NTTP クロステストを追加。
 

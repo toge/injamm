@@ -276,6 +276,29 @@ TEST_CASE("ct_partialdef_local_not_referenced_by_include", "[injamm][ct][partial
   CHECK(r_now.error().ec == injamm::error_code::unknown_key);
 }
 
+TEST_CASE("ct_partialdef_local_does_not_shadow_nonlocal", "[injamm][ct][partial]") {
+  auto constexpr tmpl = injamm::fixed_string(
+    "{{#partialdef greeting local}}L{{name}}{{/partialdef}}|"
+    "{{#partialdef greeting}}G{{name}}{{/partialdef}}{{> greeting}}");
+  auto r = injamm::render<tmpl>(CtUser{"Alice", 30});
+  REQUIRE(r.has_value());
+  CHECK(*r == "LAlice|GAlice");
+}
+
+TEST_CASE("ct_partialdef_local_does_not_shadow_external_partial", "[injamm][ct][partial]") {
+  using Reg = injamm::ct_partials<"greeting", "EXT">;
+  auto constexpr tmpl = injamm::fixed_string(
+    "{{#partialdef greeting local}}L{{name}}{{/partialdef}}|{{> greeting}}");
+  CtUser user{"Alice", 30};
+  auto   r = injamm::render<tmpl, Reg>(user);
+  REQUIRE(r.has_value());
+  CHECK(*r == "LAlice|EXT");
+
+  auto named = injamm::render_partial<tmpl, Reg>(user, "greeting");
+  REQUIRE(named.has_value());
+  CHECK(*named == "EXT");
+}
+
 TEST_CASE("ct_partialdef_now_local_combined", "[injamm][ct][partial]") {
   CtUser user{"Alice", 30};
   // now + local: 即時描画し、外部からは参照不可

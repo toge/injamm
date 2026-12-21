@@ -1729,10 +1729,11 @@ class code_generator {
   void emit_partial_dispatch(bc::bytecode const& bc) {
     /* レンダリング対象の partial でかつ空でないバイトコードを持つものの数を数える。
        local partial も対象に含める: 旧実装は call_partial の emit 時に local を
-       見落としていたため、{{#partialdef x local}}...{{>x}} の本文が生成コードから
-       無音で欠落していた（VM は描画するのに codegen は描画しない）。
-       local は外部の render_partial<"x"> 呼び出しから隠す意図の名前だが、
-       main 本体の call_partial は同名 dispatch を経由すれば良い。 */
+       見落としていたため、{{#partialdef x local}}...{{/partialdef}} の定義位置で
+       発行される call_partial の本文が生成コードから無音で欠落していた
+       （VM は描画するのに codegen は描画しない）。
+       local は {{> x}} や render_partial<"x"> の名前検索からは隠す意図の名前だが、
+       定義位置の call_partial は同名 dispatch を経由すれば良い。 */
     std::size_t partial_count = 0;
     for (auto const& pe : bc.partial_entries) {
       if (pe.bc && !pe.bc->instructions.empty())
