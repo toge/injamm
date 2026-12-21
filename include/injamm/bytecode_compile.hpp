@@ -1600,7 +1600,7 @@ class bc_compiler {
       if (inner.starts_with(">")) {
         auto partial_name = trim_sv(inner.substr(1));
         auto it = std::find_if(bc_.partial_entries.begin(), bc_.partial_entries.end(),
-                                [&](auto const& e) { return e.name == partial_name; });
+                                [&](auto const& e) { return !e.local && e.name == partial_name; });
         if (it == bc_.partial_entries.end()) {
           bc_.error = error_ctx{tag_start, error_code::unknown_key, partial_name};
           return body_result::eof;
