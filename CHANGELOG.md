@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `fix: AOT の truncate(-n) ヘルパが負値ガードなしで size_t に変換し erase 例外/abort を起こす問題を修正する（#46）` — `codegen_helpers.hpp` の `filter_truncate` 先頭で `max_len < 0` のとき `s.clear()` して返すよう VM（`filters.hpp`）と統一。AOT 直接ヘルパテストと `{{name | truncate(-1)}}` の live テストを追加。
+
 - `fix: AOT codegen が reflectable struct のセクション {{#sub}} で .begin()/.end() を生成しコンパイル不能になる問題を修正する（#45）` — `codegen_helpers.hpp` に `codegen_reflectable_section_v`、`util/injamm_codegen.cpp` に `emit_reflectable_section` を追加し、Glaze の `glz::reflect` / `glz_prepare_fields` / `glz_field_at` で公開フィールドを順に実行するよう VM の `run_section_on_field`（`ct_glz_reflectable` 分岐）と統一。VM 側の reflectable struct 分岐にも join バッファリングと break/continue 制御を追加して AOT と揃え、Glaze 非依存ビルドでは生成コードに reflectable 分岐を出力しないよう `#if INJAMM_CODEGEN_HAS_GLAZE` で保護。live テストに基本列挙・loop.index・reverse・join・break を追加。
 
 - `fix: bytecode_io の検証漏れで不正 .bc から AOT 生成コードのコンパイル失敗・VM との出力分岐が起きる問題を修正する（#44）` — `bytecode_io.hpp` の検証に以下を追加: `is_size_ref` と `this` / `binding_first` の矛盾を拒否、`emit_at_section` / `emit_at_inverted` の `emit_else` と operand3 を拒否、`resolve_filtered` を伴わない単独の `emit_filtered` / `emit_filtered_raw` / `emit_if_filtered` を拒否、`is_simple=true` で高速パスと通常パスが分岐する `this_` / 非明示 root fallback を拒否、partial 名の重複を拒否、int64/uint64 比較リテラルの先頭ゼロを拒否。コンパイラ側も `this_` / 非明示 root fallback を含む場合は `is_simple=false` を設定するよう整合させた。partial 名重複は v7 `.bc` の一意性契約として README に明記（#42 の同名 local/非 local 共存テンプレートは `.bc` 保存・読込対象外、#79 で解消予定）。各ケースの loader 回帰テスト（`test_injamm_part2c`）と CLI 不正 .bc テスト（`test_codegen_badbc`）を追加し、README の検証仕様を更新。
