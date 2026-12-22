@@ -35,8 +35,8 @@ int main() {
   // LLONG_MIN の mod / div / bin
   {
     std::string s = "-9223372036854775808";
-    filter_int_mod(s, -1);
-    check(s == "0", "mod LLONG_MIN");
+    auto        r = filter_int_mod(s, -1);
+    check(r.has_value() && s == "0", "mod LLONG_MIN");
   }
   {
     std::string s = "9223372036854775807";
@@ -75,8 +75,24 @@ int main() {
   }
   {
     std::string s = "-9223372036854775808";
-    filter_int_div(s, -1);
-    check(s == "9223372036854775808", "div LLONG_MIN");
+    auto        r = filter_int_div(s, -1);
+    check(r.has_value() && s == "9223372036854775808", "div LLONG_MIN");
+  }
+  {
+    std::string s = "42";
+    auto        r = filter_int_mod(s, 0);
+    check(!r && r.error().ec == injamm::error_code::division_by_zero && s == "42", "mod zero returns division_by_zero");
+    std::string ns = "not-a-number";
+    auto        rn = filter_int_mod(ns, 0);
+    check(rn.has_value() && ns == "not-a-number", "mod zero on non-number keeps value");
+  }
+  {
+    std::string s = "42";
+    auto        r = filter_int_div(s, 0);
+    check(!r && r.error().ec == injamm::error_code::division_by_zero && s == "42", "div zero returns division_by_zero");
+    std::string ns = "not-a-number";
+    auto        rn = filter_int_div(ns, 0);
+    check(!rn && rn.error().ec == injamm::error_code::division_by_zero, "div zero on non-number also errors");
   }
   {
     std::string s = "-9223372036854775808";

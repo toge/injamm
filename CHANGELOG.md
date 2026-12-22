@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `fix: AOT 生成コードが mod(0)/div(0)/不正 format のエラーを握り潰し VM と結果が分岐する問題を修正する（#47）` — `codegen_helpers.hpp` の `filter_int_mod` / `filter_int_div` / `codegen_load_filtered_formatted` を `std::expected<void, error_ctx>` 返却に変更し、VM と同じ `division_by_zero` / `invalid_format` を返すよう修正（no-glaze の `format` は例外有無に関らず事前書式検証で `invalid_format` を返し、`const char*` にも対応）。`util/injamm_codegen.cpp` はフィルタ呼び出しのエラーを制御チャネル経由で伝播し、不正 format のエラーを握り潰さない。`test_codegen_nosimd` / `test_codegen_noglaze` の直接テストと、mod(0)・div(0)・format(".2z")・セクション else 内・`const char*` format の live テストを追加。
+
 - `fix: AOT の truncate(-n) ヘルパが負値ガードなしで size_t に変換し erase 例外/abort を起こす問題を修正する（#46）` — `codegen_helpers.hpp` の `filter_truncate` 先頭で `max_len < 0` のとき `s.clear()` して返すよう VM（`filters.hpp`）と統一。AOT 直接ヘルパテストと `{{name | truncate(-1)}}` の live テストを追加。
 
 - `fix: AOT codegen が reflectable struct のセクション {{#sub}} で .begin()/.end() を生成しコンパイル不能になる問題を修正する（#45）` — `codegen_helpers.hpp` に `codegen_reflectable_section_v`、`util/injamm_codegen.cpp` に `emit_reflectable_section` を追加し、Glaze の `glz::reflect` / `glz_prepare_fields` / `glz_field_at` で公開フィールドを順に実行するよう VM の `run_section_on_field`（`ct_glz_reflectable` 分岐）と統一。VM 側の reflectable struct 分岐にも join バッファリングと break/continue 制御を追加して AOT と揃え、Glaze 非依存ビルドでは生成コードに reflectable 分岐を出力しないよう `#if INJAMM_CODEGEN_HAS_GLAZE` で保護。live テストに基本列挙・loop.index・reverse・join・break を追加。

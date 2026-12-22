@@ -295,6 +295,15 @@ class code_generator {
     return "return std::unexpected(" + stat + ".error());";
   }
 
+  /** @brief expected を返すフィルタ呼び出し結果をエラー時に伝播する */
+  void emit_expected_check(std::string const& result, bool inside_expected_lambda = false) {
+    if (inside_expected_lambda) {
+      emit("if (!" + result + ") return std::unexpected(" + result + ".error());");
+    } else {
+      emit("if (!" + result + ") " + error_return_statement(result));
+    }
+  }
+
   /** @brief チャネルに記録されたエラーを外側へ伝播する文を出力する */
   void emit_error_propagate(std::string const& ch) {
     if (in_loop_unknown_dispatch_) {
@@ -302,7 +311,13 @@ class code_generator {
       return;
     }
     if (in_else_body_lambda()) {
-      emit("if (" + ch + ".failed) return true;");
+      auto const outer = active_control_channel();
+      if (outer == ch) {
+        emit("if (" + ch + ".failed) return true;");
+      } else {
+        emit("if (" + ch + ".failed) { " + outer + ".failed = true; " + outer + ".error = " +
+             ch + ".error; return true; }");
+      }
       return;
     }
     if (in_control_lambda()) {
@@ -313,10 +328,6 @@ class code_generator {
         emit("if (" + ch + ".failed) { " + outer + ".failed = true; " + outer + ".error = " +
              ch + ".error; return; }");
       }
-      return;
-    }
-    if (in_else_body_lambda()) {
-      emit("if (" + ch + ".failed) return true;");
       return;
     }
     emit("if (" + ch + ".failed) return std::unexpected(" + ch + ".error);");
@@ -3309,11 +3320,13 @@ class code_generator {
         }
       }
       /** _filtered への値ロード本体（access 式を差し替えて再利用する。Glaze 有無両対応） */
-      auto emit_resolve_load = [&](std::string const& acc) {
+      auto emit_resolve_load = [&](std::string const& acc, bool inside_expected_lambda = false) {
         if (use_json) {
           emit("codegen_load_filtered_json(_filtered, " + acc + ");");
         } else if (use_format) {
-          emit("codegen_load_filtered_formatted(_filtered, " + acc + ", " + cpp_string(fmt_str) + ");");
+          auto const res = "_fmt_res" + std::to_string(++lambda_seq_);
+          emit("auto " + res + " = codegen_load_filtered_formatted(_filtered, " + acc + ", " + cpp_string(fmt_str) + ");");
+          emit_expected_check(res, inside_expected_lambda);
         } else {
           emit("codegen_load_filtered(_filtered, " + acc + ");");
         }
@@ -3334,14 +3347,14 @@ class code_generator {
           ++indent_;
           emit("if (" + meta->loop + ".active) {");
           ++indent_;
-          emit_resolve_load(meta->value);
+          emit_resolve_load(meta->value, true);
           emit("return {};");
           --indent_;
           emit("}");
           emit("return " + cgns_name() + "::cg_loop_get_" + hex_encode(ref.key) + "(" + value_expr() + ", " + value_expr() +
                ", [&](const auto& _lv) -> std::expected<void, injamm::error_ctx> {");
           ++indent_;
-          emit_resolve_load("_lv");
+          emit_resolve_load("_lv", true);
           emit("return {};");
           --indent_;
           emit("}, [&]() -> std::expected<void, injamm::error_ctx> {");
@@ -3370,7 +3383,7 @@ class code_generator {
         if (ref.is_size_ref) {
           emit("_filtered.clear(); append_number(_filtered, value_size(_lv));");
         } else {
-          emit_resolve_load("_lv");
+          emit_resolve_load("_lv", true);
         }
         emit("return {};");
         --indent_;
@@ -3438,7 +3451,12 @@ class code_generator {
       case injamm::detail::int_filter::oct:     emit("filter_int_oct(_filtered);"); break;
       case injamm::detail::int_filter::bin:     emit("filter_int_bin(_filtered);"); break;
       case injamm::detail::int_filter::neg:     emit("filter_int_neg(_filtered);"); break;
-      case injamm::detail::int_filter::mod:     emit("filter_int_mod(_filtered, " + arg + ");"); break;
+      case injamm::detail::int_filter::mod: {
+        auto const res = "_filt_res" + std::to_string(++lambda_seq_);
+        emit("auto " + res + " = filter_int_mod(_filtered, " + arg + ");");
+        emit_expected_check(res);
+        break;
+      }
       case injamm::detail::int_filter::numify:  emit("filter_int_numify(_filtered);"); break;
       case injamm::detail::int_filter::is_neg:  emit("filter_int_is_neg(_filtered);"); break;
       case injamm::detail::int_filter::eq:      emit("filter_int_eq(_filtered, " + arg + ");"); break;
@@ -3451,7 +3469,12 @@ class code_generator {
       case injamm::detail::int_filter::add:     emit("filter_int_add(_filtered, " + arg + ");"); break;
       case injamm::detail::int_filter::sub:     emit("filter_int_sub(_filtered, " + arg + ");"); break;
       case injamm::detail::int_filter::mul:     emit("filter_int_mul(_filtered, " + arg + ");"); break;
-      case injamm::detail::int_filter::div:     emit("filter_int_div(_filtered, " + arg + ");"); break;
+      case injamm::detail::int_filter::div: {
+        auto const res = "_filt_res" + std::to_string(++lambda_seq_);
+        emit("auto " + res + " = filter_int_div(_filtered, " + arg + ");");
+        emit_expected_check(res);
+        break;
+      }
       }
     }
     else if (op == bc::opcode::filter_float) {

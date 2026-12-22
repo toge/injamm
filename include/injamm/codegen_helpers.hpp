@@ -323,14 +323,15 @@ inline void filter_int_neg(std::string& s) {
   }
 }
 
-inline void filter_int_mod(std::string& s, int n) {
-  if (n == 0) return;
+inline std::expected<void, injamm::error_ctx> filter_int_mod(std::string& s, int n) {
   long long val = 0;
   if (auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), val); ec == std::errc{}) {
-    if (n == -1 && val == std::numeric_limits<long long>::min()) { s = "0"; return; }
+    if (n == 0) return std::unexpected(injamm::error_ctx{.ec = injamm::error_code::division_by_zero});
+    if (n == -1 && val == std::numeric_limits<long long>::min()) { s = "0"; return {}; }
     val %= n;
     s = std::to_string(val);
   }
+  return {};
 }
 
 inline void filter_int_is_neg(std::string& s) {
@@ -516,8 +517,8 @@ inline void filter_int_mul(std::string& s, int n) {
   }
 }
 
-inline void filter_int_div(std::string& s, int n) {
-  if (n == 0) return;
+inline std::expected<void, injamm::error_ctx> filter_int_div(std::string& s, int n) {
+  if (n == 0) return std::unexpected(injamm::error_ctx{.ec = injamm::error_code::division_by_zero});
   if (s.find('.') != std::string::npos || s.find('e') != std::string::npos || s.find('E') != std::string::npos) {
     double val = 0.0;
     if (auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), val); ec == std::errc{}) {
@@ -530,13 +531,14 @@ inline void filter_int_div(std::string& s, int n) {
   } else {
     long long val = 0;
     if (auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), val); ec == std::errc{}) {
-      if (n == -1 && val == std::numeric_limits<long long>::min()) { s = "9223372036854775808"; return; }
+      if (n == -1 && val == std::numeric_limits<long long>::min()) { s = "9223372036854775808"; return {}; }
       char buf[32];
       if (auto [tp, tec] = std::to_chars(buf, buf + sizeof(buf), val / n); tec == std::errc{}) {
         s.assign(buf, tp - buf);
       }
     }
   }
+  return {};
 }
 
 inline void filter_float_precision(std::string& s, int n) {
@@ -1384,48 +1386,142 @@ inline void codegen_load_filtered_json(std::string& out, V const& v) {
 #endif
 }
 
+#if !INJAMM_CODEGEN_HAS_GLAZE && defined(__cpp_lib_format) && __cpp_lib_format >= 201907L && !defined(INJAMM_NO_FMT)
+/** @brief no-glaze ビルド用の std::format 書式検証（VM / -fno-exceptions と同じ文法） */
+inline constexpr bool codegen_format_digits_overflow(std::string_view f, std::size_t from, std::size_t to) noexcept {
+  while (from < to && f[from] == '0') ++from;
+  if (to - from > 5) return true;
+  std::size_t v = 0;
+  for (std::size_t i = from; i < to; ++i) v = v * 10 + static_cast<std::size_t>(f[i] - '0');
+  return v > 65535;
+}
+
+inline constexpr bool codegen_is_valid_format_spec(std::string_view f, bool integral, bool string_value, bool char_value = false,
+                                                   bool char_in_range = true) noexcept {
+  if (f.find('{') != std::string_view::npos || f.find('}') != std::string_view::npos) return false;
+  std::size_t i = 0;
+  auto const is_digit = [](char c) { return c >= '0' && c <= '9'; };
+  auto const is_align = [](char c) { return c == '<' || c == '>' || c == '^'; };
+  auto parse_width = [&]() -> bool {
+    std::size_t const begin = i;
+    while (i < f.size() && is_digit(f[i])) ++i;
+    if (i > begin && f[begin] == '0') return false;
+    return !codegen_format_digits_overflow(f, begin, i);
+  };
+  auto parse_precision = [&]() -> bool {
+    ++i;
+    if (i >= f.size() || !is_digit(f[i])) return false;
+    std::size_t const begin = i;
+    while (i < f.size() && is_digit(f[i])) ++i;
+    return !codegen_format_digits_overflow(f, begin, i);
+  };
+  if (f.size() >= 2 && is_align(f[1])) i = 2;
+  else if (!f.empty() && is_align(f[0])) i = 1;
+  if (string_value) {
+    if (!parse_width()) return false;
+    if (i < f.size() && f[i] == '.' && !parse_precision()) return false;
+    if (i < f.size() && f[i] == 's') ++i;
+    return i == f.size();
+  }
+  bool const has_sign = i < f.size() && (f[i] == '+' || f[i] == '-' || f[i] == ' ');
+  if (has_sign) ++i;
+  bool const has_alt = i < f.size() && f[i] == '#';
+  if (has_alt) ++i;
+  bool const has_zero = i < f.size() && f[i] == '0';
+  if (has_zero) ++i;
+  if (!parse_width()) return false;
+  if (!integral && i < f.size() && f[i] == '.' && !parse_precision()) return false;
+  if (i < f.size() && f[i] == 'L') ++i;
+  bool has_type = false;
+  char type = '\0';
+  if (i < f.size()) {
+    has_type = true;
+    type = f[i++];
+    auto const allowed = integral ? std::string_view{"bBcdoxX"} : std::string_view{"aAeEfFgG"};
+    if (allowed.find(type) == std::string_view::npos) return false;
+  }
+  if (((char_value && !has_type) || (integral && type == 'c')) && (has_sign || has_alt || has_zero)) return false;
+  if (integral && !char_value && type == 'c' && !char_in_range) return false;
+  return i == f.size();
+}
+
+template <class T>
+  requires (std::is_arithmetic_v<std::remove_cvref_t<T>> && !std::same_as<std::remove_cvref_t<T>, bool>)
+constexpr bool codegen_is_valid_format_spec_for(T const& value, std::string_view f) noexcept {
+  using base_t = std::remove_cvref_t<T>;
+  bool constexpr is_char = std::same_as<base_t, char>;
+  bool char_in_range = true;
+  if constexpr (std::is_integral_v<base_t> && !is_char) {
+    if constexpr (std::is_unsigned_v<base_t>) {
+      char_in_range = static_cast<unsigned long long>(value) <=
+                      static_cast<unsigned long long>(std::numeric_limits<char>::max());
+    } else {
+      auto const v = static_cast<long long>(value);
+      char_in_range = v >= static_cast<long long>(std::numeric_limits<char>::min()) &&
+                      v <= static_cast<long long>(std::numeric_limits<char>::max());
+    }
+  }
+  return codegen_is_valid_format_spec(f, std::is_integral_v<base_t>, false, is_char, char_in_range);
+}
+constexpr bool codegen_is_valid_format_spec_for(std::string_view, std::string_view f) noexcept {
+  return codegen_is_valid_format_spec(f, false, true);
+}
+#endif
+
 /** @brief format フィルタ用に型付き値をフォーマットして _filtered へロードする */
 template <class V>
-inline void codegen_load_filtered_formatted(std::string& out, V const& v, std::string_view fmt_str) {
+inline std::expected<void, injamm::error_ctx> codegen_load_filtered_formatted(std::string& out, V const& v, std::string_view fmt_str) {
   using U = std::remove_cvref_t<V>;
   if constexpr (injamm::detail::is_std_optional_v<U>) {
     out.clear();
-    if (v.has_value()) {
-      codegen_load_filtered_formatted(out, *v, fmt_str);
-    }
+    if (v.has_value()) return codegen_load_filtered_formatted(out, *v, fmt_str);
+    return {};
   } else {
 #if INJAMM_CODEGEN_HAS_GLAZE
     if constexpr (::injamm::detail::is_chrono_time_point_v<U>) {
       out.clear();
       ::injamm::detail::serialize_chrono(out, v, fmt_str);
+      return {};
     } else if constexpr (std::is_arithmetic_v<U> && !std::is_same_v<U, bool>) {
       out.clear();
-      (void)::injamm::detail::serialize_formatted(out, v, fmt_str);
-    } else if constexpr (std::is_same_v<U, std::string> || std::is_same_v<U, std::string_view>) {
+      return ::injamm::detail::serialize_formatted(out, v, fmt_str);
+    } else if constexpr (std::is_same_v<U, std::string> || std::is_same_v<U, std::string_view> ||
+                         ::injamm::detail::char_pointer_v<U>) {
       out.clear();
-      (void)::injamm::detail::serialize_formatted(out, ::injamm::detail::to_sv(v), fmt_str);
+      return ::injamm::detail::serialize_formatted(out, ::injamm::detail::to_sv(v), fmt_str);
     } else {
+      out.clear();
       codegen_load_filtered(out, v);
+      return {};
     }
 #else
-#if defined(__cpp_lib_format) && __cpp_lib_format >= 201907L
-    if constexpr ((std::is_arithmetic_v<U> && !std::is_same_v<U, bool>) ||
-                  std::is_same_v<U, std::string> || std::is_same_v<U, std::string_view>) {
+#if defined(__cpp_lib_format) && __cpp_lib_format >= 201907L && !defined(INJAMM_NO_FMT)
+    if constexpr (std::is_arithmetic_v<U> && !std::is_same_v<U, bool>) {
+      if (fmt_str.size() > 1024 || !codegen_is_valid_format_spec_for(v, fmt_str))
+        return std::unexpected(injamm::error_ctx{.ec = injamm::error_code::invalid_format});
       out.clear();
       std::string spec = "{:";
       spec.append(fmt_str);
       spec.push_back('}');
-      if constexpr (std::is_same_v<U, std::string> || std::is_same_v<U, std::string_view>) {
-        auto sv = ::injamm::detail::to_sv(v);
-        out = std::vformat(spec, std::make_format_args(sv));
-      } else {
-        out = std::vformat(spec, std::make_format_args(v));
-      }
-      return;
+      out = std::vformat(spec, std::make_format_args(v));
+      return {};
+    } else if constexpr (std::is_same_v<U, std::string> || std::is_same_v<U, std::string_view> ||
+                         ::injamm::detail::char_pointer_v<U>) {
+      auto sv = ::injamm::detail::to_sv(v);
+      if (fmt_str.size() > 1024 || !codegen_is_valid_format_spec_for(sv, fmt_str))
+        return std::unexpected(injamm::error_ctx{.ec = injamm::error_code::invalid_format});
+      out.clear();
+      std::string spec = "{:";
+      spec.append(fmt_str);
+      spec.push_back('}');
+      out = std::vformat(spec, std::make_format_args(sv));
+      return {};
     }
 #endif
     (void)fmt_str;
+    out.clear();
     codegen_load_filtered(out, v);
+    return {};
 #endif
   }
 }
