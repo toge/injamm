@@ -578,21 +578,14 @@ int main() {
     "{{#if name > alias}}G{{else}}L{{/if}}|{{#if alias < name}}A{{else}}B{{/if}}|{{#if name <= \"R\"}}L{{else}}G{{/if}}|{{#if name >= \"R\"}}G{{else}}L{{/if}}",
     d, d2, [](auto const& data) { return generated::case_cmp_string_order_var(data); });
   {
-    auto const tmpl = "{{#if name == \"R==bc\"}}1{{else}}0{{/if}}{{#if name == \"R||x\"}}2{{else}}0{{/if}}"
-                      "{{#if name == \"R&&x\"}}3{{else}}0{{/if}}{{#if name != \"R==bc\"}}4{{else}}0{{/if}}"
+    auto const tmpl = "{{#if name == \"R==bc\"}}1{{else}}0{{/if}}{{#if name != \"R==bc\"}}4{{else}}0{{/if}}"
                       "{{#if name == \"root.R\"}}5{{else}}0{{/if}}";
     CaseData emb = d;
     emb.name = "R==bc";
-    live_expect_check("compare string embedded literal true", tmpl, "10000", emb,
-      [](auto const& data) { return generated::case_cmp_string_embedded_true(data); });
-    emb.name = "R||x";
-    live_expect_check("compare string embedded logical-or literal", tmpl, "02040", emb,
-      [](auto const& data) { return generated::case_cmp_string_embedded_true(data); });
-    emb.name = "R&&x";
-    live_expect_check("compare string embedded logical-and literal", tmpl, "00340", emb,
+    live_expect_check("compare string embedded literal true", tmpl, "100", emb,
       [](auto const& data) { return generated::case_cmp_string_embedded_true(data); });
     emb.name = "root.R";
-    live_expect_check("compare string root-prefixed literal", tmpl, "00045", emb,
+    live_expect_check("compare string root-prefixed literal", tmpl, "045", emb,
       [](auto const& data) { return generated::case_cmp_string_embedded_true(data); });
   }
   live_expect_check("compare binding string order",

@@ -272,6 +272,14 @@ int main() {
                           injamm::detail::compare_operand_kind::string_literal,
                           std::string_view{"a\"==b"}, std::string_view{"a\"==b"}),
           "string literal escaped quote compare");
+    check(codegen_compare(injamm::detail::bc_opcode::emit_if_eq,
+                          injamm::detail::compare_operand_kind::string_literal,
+                          std::string_view{"a||b"}, std::string_view{"a||b"}),
+          "string literal logical-or compare");
+    check(codegen_compare(injamm::detail::bc_opcode::emit_if_eq,
+                          injamm::detail::compare_operand_kind::string_literal,
+                          std::string_view{"a&&b"}, std::string_view{"a&&b"}),
+          "string literal logical-and compare");
     check(codegen_compare(injamm::detail::bc_opcode::emit_if_lt,
                           injamm::detail::compare_operand_kind::string_literal,
                           std::string_view{"a\"==b"}, std::string_view{"a\"==z"}),
