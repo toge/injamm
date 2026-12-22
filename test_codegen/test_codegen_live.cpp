@@ -70,6 +70,7 @@
 #include "case_struct_section_reverse.hpp"
 #include "case_struct_section_join.hpp"
 #include "case_struct_section_break.hpp"
+#include "case_filter_truncate_neg.hpp"
 #include "case_filter_precision_huge.hpp"
 #include "case_filter_repeat_huge.hpp"
 #include "case_filter_pad_huge.hpp"
@@ -603,6 +604,8 @@ int main() {
     live_expect_check("struct field section break", "{{#sub}}{{this}}{{#break}}{{/sub}}", "F", sd, sd,
       [](auto const& data) { return generated::case_struct_section_break(data); });
   }
+  live_check("filter truncate negative", "{{name | truncate(-1)}}", d, d2,
+    [](auto const& data) { return generated::case_filter_truncate_neg(data); });
   live_check("filter precision huge", "{{ratio | precision(1000000000)}}", d, d2,
     [](auto const& data) { return generated::case_filter_precision_huge(data); });
   live_check("filter repeat huge", "{{name | repeat(2147483647)}}", d, d2,

@@ -1587,6 +1587,10 @@ inline void filter_rtrim(std::string& s, std::string const& chars = "") {
 }
 
 inline void filter_truncate(std::string& s, int max_len) {
+  if (max_len < 0) {
+    s.clear();
+    return;
+  }
   if (static_cast<int>(s.size()) > max_len && max_len >= 3) {
     s.erase(static_cast<std::size_t>(max_len) - 3);
     s.append("...");

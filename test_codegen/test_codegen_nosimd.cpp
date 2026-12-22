@@ -131,6 +131,16 @@ int main() {
     check(s == "false", "eq exponent out of long long range");
   }
 
+  // truncate 負値は VM と同様に空文字列
+  {
+    std::string s = "abcdef";
+    filter_truncate(s, -1);
+    check(s.empty(), "truncate negative clears");
+    std::string s2 = "abc";
+    filter_truncate(s2, -2147483648);
+    check(s2.empty(), "truncate int-min clears");
+  }
+
   // round / precision / pad / zerofill / left / right / center の引数上限
   {
     std::string s = "1.23";
