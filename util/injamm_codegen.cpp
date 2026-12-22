@@ -311,7 +311,13 @@ class code_generator {
       return;
     }
     if (in_else_body_lambda()) {
-      emit("if (" + ch + ".failed) return true;");
+      auto const outer = active_control_channel();
+      if (outer == ch) {
+        emit("if (" + ch + ".failed) return true;");
+      } else {
+        emit("if (" + ch + ".failed) { " + outer + ".failed = true; " + outer + ".error = " +
+             ch + ".error; return true; }");
+      }
       return;
     }
     if (in_control_lambda()) {
@@ -322,10 +328,6 @@ class code_generator {
         emit("if (" + ch + ".failed) { " + outer + ".failed = true; " + outer + ".error = " +
              ch + ".error; return; }");
       }
-      return;
-    }
-    if (in_else_body_lambda()) {
-      emit("if (" + ch + ".failed) return true;");
       return;
     }
     emit("if (" + ch + ".failed) return std::unexpected(" + ch + ".error);");

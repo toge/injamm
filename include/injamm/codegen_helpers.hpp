@@ -1386,7 +1386,7 @@ inline void codegen_load_filtered_json(std::string& out, V const& v) {
 #endif
 }
 
-#if !INJAMM_CODEGEN_HAS_GLAZE && defined(__cpp_lib_format) && __cpp_lib_format >= 201907L
+#if !INJAMM_CODEGEN_HAS_GLAZE && defined(__cpp_lib_format) && __cpp_lib_format >= 201907L && !defined(INJAMM_NO_FMT)
 /** @brief no-glaze ビルド用の std::format 書式検証（VM / -fno-exceptions と同じ文法） */
 inline constexpr bool codegen_format_digits_overflow(std::string_view f, std::size_t from, std::size_t to) noexcept {
   while (from < to && f[from] == '0') ++from;
@@ -1446,11 +1446,12 @@ inline constexpr bool codegen_is_valid_format_spec(std::string_view f, bool inte
 }
 
 template <class T>
+  requires (std::is_arithmetic_v<std::remove_cvref_t<T>> && !std::same_as<std::remove_cvref_t<T>, bool>)
 constexpr bool codegen_is_valid_format_spec_for(T const& value, std::string_view f) noexcept {
   using base_t = std::remove_cvref_t<T>;
   bool constexpr is_char = std::same_as<base_t, char>;
   bool char_in_range = true;
-  if constexpr (std::is_integral_v<base_t> && !is_char && !std::same_as<base_t, bool>) {
+  if constexpr (std::is_integral_v<base_t> && !is_char) {
     if constexpr (std::is_unsigned_v<base_t>) {
       char_in_range = static_cast<unsigned long long>(value) <=
                       static_cast<unsigned long long>(std::numeric_limits<char>::max());
@@ -1484,7 +1485,8 @@ inline std::expected<void, injamm::error_ctx> codegen_load_filtered_formatted(st
     } else if constexpr (std::is_arithmetic_v<U> && !std::is_same_v<U, bool>) {
       out.clear();
       return ::injamm::detail::serialize_formatted(out, v, fmt_str);
-    } else if constexpr (std::is_same_v<U, std::string> || std::is_same_v<U, std::string_view>) {
+    } else if constexpr (std::is_same_v<U, std::string> || std::is_same_v<U, std::string_view> ||
+                         ::injamm::detail::char_pointer_v<U>) {
       out.clear();
       return ::injamm::detail::serialize_formatted(out, ::injamm::detail::to_sv(v), fmt_str);
     } else {
@@ -1493,23 +1495,20 @@ inline std::expected<void, injamm::error_ctx> codegen_load_filtered_formatted(st
       return {};
     }
 #else
-#if defined(__cpp_lib_format) && __cpp_lib_format >= 201907L
-    if constexpr ((std::is_arithmetic_v<U> && !std::is_same_v<U, bool>) ||
-                  std::is_same_v<U, std::string> || std::is_same_v<U, std::string_view>) {
-      out.clear();
-      std::string spec = "{:";
-      spec.append(fmt_str);
-      spec.push_back('}');
-      auto run_format = [&]() -> std::expected<void, injamm::error_ctx> {
+#if defined(__cpp_lib_format) && __cpp_lib_format >= 201907L && !defined(INJAMM_NO_FMT)
+    if constexpr (std::is_arithmetic_v<U> && !std::is_same_v<U, bool>) {
+      return [&]() -> std::expected<void, injamm::error_ctx> {
 #if INJAMM_HAS_EXCEPTIONS
         try {
+#else
+        if (fmt_str.size() > 1024 || !codegen_is_valid_format_spec_for(v, fmt_str))
+          return std::unexpected(injamm::error_ctx{.ec = injamm::error_code::invalid_format});
 #endif
-          if constexpr (std::is_same_v<U, std::string> || std::is_same_v<U, std::string_view>) {
-            auto sv = ::injamm::detail::to_sv(v);
-            out = std::vformat(spec, std::make_format_args(sv));
-          } else {
-            out = std::vformat(spec, std::make_format_args(v));
-          }
+          out.clear();
+          std::string spec = "{:";
+          spec.append(fmt_str);
+          spec.push_back('}');
+          out = std::vformat(spec, std::make_format_args(v));
           return {};
 #if INJAMM_HAS_EXCEPTIONS
         } catch (std::format_error const&) {
@@ -1517,16 +1516,32 @@ inline std::expected<void, injamm::error_ctx> codegen_load_filtered_formatted(st
         } catch (...) {
           return std::unexpected(injamm::error_ctx{.ec = injamm::error_code::out_of_memory});
         }
+#endif
+      }();
+    } else if constexpr (std::is_same_v<U, std::string> || std::is_same_v<U, std::string_view> ||
+                         ::injamm::detail::char_pointer_v<U>) {
+      auto sv = ::injamm::detail::to_sv(v);
+      return [&]() -> std::expected<void, injamm::error_ctx> {
+#if INJAMM_HAS_EXCEPTIONS
+        try {
 #else
-        return {};
+        if (fmt_str.size() > 1024 || !codegen_is_valid_format_spec_for(sv, fmt_str))
+          return std::unexpected(injamm::error_ctx{.ec = injamm::error_code::invalid_format});
 #endif
-      };
-#if !INJAMM_HAS_EXCEPTIONS
-      if (fmt_str.size() > 1024 || !codegen_is_valid_format_spec_for(v, fmt_str)) {
-        return std::unexpected(injamm::error_ctx{.ec = injamm::error_code::invalid_format});
-      }
+          out.clear();
+          std::string spec = "{:";
+          spec.append(fmt_str);
+          spec.push_back('}');
+          out = std::vformat(spec, std::make_format_args(sv));
+          return {};
+#if INJAMM_HAS_EXCEPTIONS
+        } catch (std::format_error const&) {
+          return std::unexpected(injamm::error_ctx{.ec = injamm::error_code::invalid_format});
+        } catch (...) {
+          return std::unexpected(injamm::error_ctx{.ec = injamm::error_code::out_of_memory});
+        }
 #endif
-      return run_format();
+      }();
     }
 #endif
     (void)fmt_str;

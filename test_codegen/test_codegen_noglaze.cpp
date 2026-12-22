@@ -52,7 +52,7 @@ int main() {
     std::cerr << "FAIL: noglaze output mismatch\n  expected: [" << expected << "]\n  actual:   [" << *res << "]\n";
     return 1;
   }
-#if defined(__cpp_lib_format) && __cpp_lib_format >= 201907L
+#if defined(__cpp_lib_format) && __cpp_lib_format >= 201907L && !defined(INJAMM_NO_FMT)
   {
     std::string out = "prev";
     auto        bad = codegen_load_filtered_formatted(out, 3, ".2z");
@@ -62,8 +62,44 @@ int main() {
     }
     auto ok = codegen_load_filtered_formatted(out, 1.5, ".2f");
     if (!ok || out != "1.50") {
-      std::cerr << "FAIL: noglaze valid format failed\n";
+      std::cerr << "FAIL: noglaze valid numeric format failed\n";
       return 1;
+    }
+    std::string const  sv_storage = "hi";
+    std::string_view   sv{sv_storage};
+    char const*        cp = "hi";
+    for (int kind = 0; kind < 3; ++kind) {
+      out = "prev";
+      bool bad_ok = false;
+      if (kind == 0) {
+        auto r = codegen_load_filtered_formatted(out, sv_storage, ".2f");
+        bad_ok = !r && r.error().ec == injamm::error_code::invalid_format;
+      } else if (kind == 1) {
+        auto r = codegen_load_filtered_formatted(out, sv, ".2f");
+        bad_ok = !r && r.error().ec == injamm::error_code::invalid_format;
+      } else {
+        auto r = codegen_load_filtered_formatted(out, cp, ".2f");
+        bad_ok = !r && r.error().ec == injamm::error_code::invalid_format;
+      }
+      if (!bad_ok) {
+        std::cerr << "FAIL: noglaze invalid string format kind=" << kind << "\n";
+        return 1;
+      }
+      bool good_ok = false;
+      if (kind == 0) {
+        auto r = codegen_load_filtered_formatted(out, sv_storage, ">5s");
+        good_ok = r && out == "   hi";
+      } else if (kind == 1) {
+        auto r = codegen_load_filtered_formatted(out, sv, ">5s");
+        good_ok = r && out == "   hi";
+      } else {
+        auto r = codegen_load_filtered_formatted(out, cp, ">5s");
+        good_ok = r && out == "   hi";
+      }
+      if (!good_ok) {
+        std::cerr << "FAIL: noglaze valid string format kind=" << kind << "\n";
+        return 1;
+      }
     }
   }
 #endif
