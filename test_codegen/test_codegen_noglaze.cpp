@@ -52,6 +52,21 @@ int main() {
     std::cerr << "FAIL: noglaze output mismatch\n  expected: [" << expected << "]\n  actual:   [" << *res << "]\n";
     return 1;
   }
+#if defined(__cpp_lib_format) && __cpp_lib_format >= 201907L
+  {
+    std::string out = "prev";
+    auto        bad = codegen_load_filtered_formatted(out, 3, ".2z");
+    if (bad || bad.error().ec != injamm::error_code::invalid_format) {
+      std::cerr << "FAIL: noglaze invalid format did not return invalid_format\n";
+      return 1;
+    }
+    auto ok = codegen_load_filtered_formatted(out, 1.5, ".2f");
+    if (!ok || out != "1.50") {
+      std::cerr << "FAIL: noglaze valid format failed\n";
+      return 1;
+    }
+  }
+#endif
   std::cout << "PASS [codegen_noglaze_test]\n";
   return 0;
 }

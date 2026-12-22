@@ -71,6 +71,9 @@
 #include "case_struct_section_join.hpp"
 #include "case_struct_section_break.hpp"
 #include "case_filter_truncate_neg.hpp"
+#include "case_filter_mod_zero.hpp"
+#include "case_filter_div_zero.hpp"
+#include "case_filter_format_invalid.hpp"
 #include "case_filter_precision_huge.hpp"
 #include "case_filter_repeat_huge.hpp"
 #include "case_filter_pad_huge.hpp"
@@ -606,6 +609,12 @@ int main() {
   }
   live_check("filter truncate negative", "{{name | truncate(-1)}}", d, d2,
     [](auto const& data) { return generated::case_filter_truncate_neg(data); });
+  live_error_check("filter mod zero", "{{qty | mod(0)}}", d, injamm::error_code::division_by_zero,
+    [](auto const& data) { return generated::case_filter_mod_zero(data); });
+  live_error_check("filter div zero", "{{qty | div(0)}}", d, injamm::error_code::division_by_zero,
+    [](auto const& data) { return generated::case_filter_div_zero(data); });
+  live_error_check("filter format invalid", "{{qty | format(\".2z\")}}", d, injamm::error_code::invalid_format,
+    [](auto const& data) { return generated::case_filter_format_invalid(data); });
   live_check("filter precision huge", "{{ratio | precision(1000000000)}}", d, d2,
     [](auto const& data) { return generated::case_filter_precision_huge(data); });
   live_check("filter repeat huge", "{{name | repeat(2147483647)}}", d, d2,
