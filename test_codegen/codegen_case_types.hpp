@@ -21,6 +21,16 @@ struct CaseProfile {
   std::string name = "ITEM";
 };
 
+/** @brief リフレクタブル構造体セクション（AOT がフィールドを順に実行する）用 */
+struct CaseStructSectionSub {
+  std::string first  = "F";
+  std::string second = "S";
+};
+
+struct CaseStructSectionData {
+  CaseStructSectionSub sub{};
+};
+
 enum CaseLevel : int { none, ready };
 
 struct CaseItem {

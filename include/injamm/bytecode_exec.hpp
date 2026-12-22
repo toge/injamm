@@ -1522,43 +1522,59 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
           auto w = fold_section_ops(ref);
           auto count = kept_count(ref, static_cast<std::uint32_t>(sz));
           std::expected<void, error_ctx> res{};
+          std::uint32_t emitted = 0;
+          bool stop = false;
+          std::string join_scratch;
+          bool rendered_any = false;
+          auto step = [&]<std::size_t Src>() {
+            if (!res || stop) return;
+            if (!kept(ref, static_cast<std::uint32_t>(Src), static_cast<std::uint32_t>(sz))) return;
+            auto const& elem_ref = glz_field_at<Src>(fields);
+            using elem_t = std::remove_cvref_t<decltype(elem_ref)>;
+            bc_loop_state ls;
+            ls.parent = ex.loop_;
+            ls.count = count;
+            ls.index = emitted;
+            ls.key  = glz::reflect<FT>::keys[Src];
+            bind_loop_elem(ls, ref.key, &elem_ref);
+            if (w.has_join) {
+              join_scratch.clear();
+              bc_executor<elem_t, RootT, std::string> child_exec(ex.bc_, elem_ref, ex.root_value_, &ls, join_scratch, ex.filtered_shared_ ? ex.filtered_shared_ : &ex.filtered_scratch_);
+              res = child_exec.execute_impl(pc + 1, body_end - 1);
+              if (!res) return;
+              /** continue した要素は出力も区切りも破棄する（vector_like 分岐と同一規則） */
+              if (!ls.continue_flag && !join_scratch.empty()) {
+                if (rendered_any && !hot_append(ex.out_, w.join_sep)) {
+                  res = std::unexpected(error_ctx{.position = pc, .ec = error_code::out_of_memory});
+                  return;
+                }
+                if (!hot_append(ex.out_, join_scratch)) {
+                  res = std::unexpected(error_ctx{.position = pc, .ec = error_code::out_of_memory});
+                  return;
+                }
+                rendered_any = true;
+              }
+            } else {
+              bc_executor<elem_t, RootT, Sink> child_exec(ex.bc_, elem_ref, ex.root_value_, &ls, ex.out_, ex.filtered_shared_ ? ex.filtered_shared_ : &ex.filtered_scratch_);
+              res = child_exec.execute_impl(pc + 1, body_end - 1);
+              if (!res) return;
+            }
+            ++emitted;
+            if (ls.continue_flag) {
+              ls.continue_flag = false;
+              return;
+            }
+            if (ls.break_flag) stop = true;
+          };
           if (w.bwd) {
             // リバース: I=0→最後の要素、I=1→その前... のように評価
-            std::uint32_t emitted = 0;
             [&]<std::size_t... I>(std::index_sequence<I...>) {
-              (([&] {
-                 if (!res) return;
-                 constexpr auto src_idx = sz - 1u - I;
-                 if (!kept(ref, static_cast<std::uint32_t>(src_idx), static_cast<std::uint32_t>(sz))) return;
-                 auto const& elem_ref = glz_field_at<src_idx>(fields);
-                 using elem_t = std::remove_cvref_t<decltype(elem_ref)>;
-                 bc_loop_state ls;
-                 ls.parent = ex.loop_;
-                 ls.count = count; ls.index = emitted; ls.key = glz::reflect<FT>::keys[src_idx];
-                 bind_loop_elem(ls, ref.key, &elem_ref);
-                 bc_executor<elem_t, RootT, Sink> child_exec(ex.bc_, elem_ref, ex.root_value_, &ls, ex.out_, ex.filtered_shared_ ? ex.filtered_shared_ : &ex.filtered_scratch_);
-                 res = child_exec.execute_impl(pc + 1, body_end - 1);
-                 ++emitted;
-              }()), ...);
+              (step.template operator()<static_cast<std::size_t>(glz::reflect<FT>::size) - 1u - I>(), ...);
             }(std::make_index_sequence<sz>{});
           } else {
             // フォワード
-            std::uint32_t emitted = 0;
             [&]<std::size_t... I>(std::index_sequence<I...>) {
-              (([&] {
-                 if (!res) return;
-                 constexpr auto src_idx = I;
-                 if (!kept(ref, static_cast<std::uint32_t>(src_idx), static_cast<std::uint32_t>(sz))) return;
-                 auto const& elem_ref = glz_field_at<src_idx>(fields);
-                 using elem_t = std::remove_cvref_t<decltype(elem_ref)>;
-                 bc_loop_state ls;
-                 ls.parent = ex.loop_;
-                 ls.count = count; ls.index = emitted; ls.key = glz::reflect<FT>::keys[src_idx];
-                 bind_loop_elem(ls, ref.key, &elem_ref);
-                 bc_executor<elem_t, RootT, Sink> child_exec(ex.bc_, elem_ref, ex.root_value_, &ls, ex.out_, ex.filtered_shared_ ? ex.filtered_shared_ : &ex.filtered_scratch_);
-                 res = child_exec.execute_impl(pc + 1, body_end - 1);
-                 ++emitted;
-              }()), ...);
+              (step.template operator()<I>(), ...);
             }(std::make_index_sequence<sz>{});
           }
           return res;
