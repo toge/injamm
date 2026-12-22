@@ -3929,6 +3929,78 @@ TEST_CASE("if_compare_rhs_string_literal_ignores_embedded_operators", "[injamm][
   CHECK(*r7 == "N");
 }
 
+TEST_CASE("if_compare_rhs_string_literal_true_and_escape_cases", "[injamm][compare]") {
+  BcUser eq_lit{"a==b", 0};
+  auto   r1 = injamm::engine<BcUser>("{{#if name == \"a==b\"}}Y{{else}}N{{/if}}").render(eq_lit);
+  REQUIRE(r1.has_value());
+  CHECK(*r1 == "Y");
+
+  BcUser other{"x", 0};
+  auto   r2 = injamm::engine<BcUser>("{{#if name != \"a==b\"}}Y{{else}}N{{/if}}").render(other);
+  REQUIRE(r2.has_value());
+  CHECK(*r2 == "Y");
+
+  BcUser or_lit{"a||b", 0};
+  auto   r3 = injamm::engine<BcUser>("{{#if name == \"a||b\"}}Y{{else}}N{{/if}}").render(or_lit);
+  REQUIRE(r3.has_value());
+  CHECK(*r3 == "Y");
+
+  BcUser and_lit{"a&&b", 0};
+  auto   r4 = injamm::engine<BcUser>("{{#if name == \"a&&b\"}}Y{{else}}N{{/if}}").render(and_lit);
+  REQUIRE(r4.has_value());
+  CHECK(*r4 == "Y");
+
+  BcUser escaped_quote{"a\"==b", 0};
+  auto   r5 = injamm::engine<BcUser>("{{#if name == \"a\\\"==b\"}}Y{{else}}N{{/if}}").render(escaped_quote);
+  REQUIRE(r5.has_value());
+  CHECK(*r5 == "Y");
+  auto r6 = injamm::engine<BcUser>("{{#if name < \"a\\\"==z\"}}Y{{else}}N{{/if}}").render(BcUser{"a", 0});
+  REQUIRE(r6.has_value());
+  CHECK(*r6 == "Y");
+
+  BcUser escaped_backslash{"a\\", 0};
+  auto   r7 = injamm::engine<BcUser>("{{#if name == \"a\\\\\"}}Y{{else}}N{{/if}}").render(escaped_backslash);
+  REQUIRE(r7.has_value());
+  CHECK(*r7 == "Y");
+}
+
+TEST_CASE("if_string_order_boundaries_and_root_prefix_literal", "[injamm][compare]") {
+  BcUser a{"a", 0};
+  auto   lt = injamm::engine<BcUser>("{{#if name < \"a\"}}Y{{else}}N{{/if}}").render(a);
+  REQUIRE(lt.has_value());
+  CHECK(*lt == "N");
+  auto le = injamm::engine<BcUser>("{{#if name <= \"a\"}}Y{{else}}N{{/if}}").render(a);
+  REQUIRE(le.has_value());
+  CHECK(*le == "Y");
+  auto gt = injamm::engine<BcUser>("{{#if name > \"a\"}}Y{{else}}N{{/if}}").render(a);
+  REQUIRE(gt.has_value());
+  CHECK(*gt == "N");
+  auto ge = injamm::engine<BcUser>("{{#if name >= \"a\"}}Y{{else}}N{{/if}}").render(a);
+  REQUIRE(ge.has_value());
+  CHECK(*ge == "Y");
+
+  BcVarRhsData numeric_strings{0, 0, "10", "2"};
+  auto         lex = injamm::engine<BcVarRhsData>("{{#if a < b}}Y{{else}}N{{/if}}").render(numeric_strings);
+  REQUIRE(lex.has_value());
+  CHECK(*lex == "Y");
+
+  BcUser root_literal{"root.b", 0};
+  auto   rl = injamm::engine<BcUser>("{{#if name == \"root.b\"}}Y{{else}}N{{/if}}").render(root_literal);
+  REQUIRE(rl.has_value());
+  CHECK(*rl == "Y");
+}
+
+TEST_CASE("if_compare_binding_string_order", "[injamm][compare]") {
+  BcParty party{{"a", "b"}, {{"m"}}, "P"};
+  auto    r = injamm::engine<BcParty>("{{#guests}}{{#if guests < \"b\"}}Y{{else}}N{{/if}}{{/guests}}").render(party);
+  REQUIRE(r.has_value());
+  CHECK(*r == "YN");
+  auto ra = injamm::engine<BcParty>(
+      "{{#guests}}{{#members}}{{#if guests < \"b\"}}Y{{else}}N{{/if}}{{/members}}{{/guests}}").render(party);
+  REQUIRE(ra.has_value());
+  CHECK(*ra == "YN");
+}
+
 TEST_CASE("if_eq_with_else", "[injamm][compare]") {
   BcUser data{"Alice", 30};
   auto   bc = injamm::engine<BcUser>("{{#if age == 30}}A{{else}}B{{/if}}");

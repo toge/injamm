@@ -268,6 +268,14 @@ int main() {
                            injamm::detail::compare_operand_kind::variable,
                            std::string_view{"b"}, std::string_view{"a"}),
           "string variable order compare false");
+    check(codegen_compare(injamm::detail::bc_opcode::emit_if_eq,
+                          injamm::detail::compare_operand_kind::string_literal,
+                          std::string_view{"a\"==b"}, std::string_view{"a\"==b"}),
+          "string literal escaped quote compare");
+    check(codegen_compare(injamm::detail::bc_opcode::emit_if_lt,
+                          injamm::detail::compare_operand_kind::string_literal,
+                          std::string_view{"a\"==b"}, std::string_view{"a\"==z"}),
+          "string literal escaped quote order");
   }
 
   {

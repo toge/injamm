@@ -470,6 +470,11 @@ auto r2 = injamm::render<injamm::fixed_string(
 auto r3 = injamm::render<injamm::fixed_string(
   "{{#if name == \"Alice\"}}match{{/if}}")>(User{"Alice", 25});
 // r3 == "match"
+
+// 文字列の辞書順比較（RHS 文字列リテラル内の演算子は比較演算子として扱わない）
+auto r4 = injamm::render<injamm::fixed_string(
+  "{{#if name < \"Alice==Bob\"}}lt{{/if}}")>(User{"Alice", 25});
+// r4 == "lt"
 ```
 
 別の変数との比較:

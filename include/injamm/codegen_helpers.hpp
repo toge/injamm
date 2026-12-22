@@ -619,7 +619,7 @@ constexpr std::string_view string_view_of(V const& value) noexcept {
   }
 }
 
-// 数値比較は injamm::detail::compare_values（compare_ops.hpp、VM と共用）を使用する。
+// 数値・文字列比較は injamm::detail::compare_values（compare_ops.hpp、VM と共用）を使用する。
 // bc_opcode 引数の ADL により unqualified 呼び出しでも解決される。
 using injamm::detail::compare_values;
 

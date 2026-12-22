@@ -2842,11 +2842,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
                 }
               } else if (rhs_str_ok) {
                 std::string_view bsv{scratch};
-                switch (instr.op) {
-                case bc_opcode::emit_if_eq: cond = (bsv == rhs_str); break;
-                case bc_opcode::emit_if_ne: cond = (bsv != rhs_str); break;
-                default: break;
-                }
+                cond = compare_values(instr.op, bsv, rhs_str);
               } else if (rhs_active && instr.op == bc_opcode::emit_if_ne) {
                 cond = true;
               }

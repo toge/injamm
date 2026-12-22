@@ -411,7 +411,7 @@ constexpr bool parse_float_strict(std::string_view s, double& out) noexcept {
   }
 }
 
-/** @brief 数値比較の共通ヘルパ（emit_if_eq/ne/gt/gte/lt/lte）。整数・実数共用。 */
+/** @brief 比較の共通ヘルパ（emit_if_eq/ne/gt/gte/lt/lte）。整数・実数・文字列ビュー共用。 */
 template <class U>
 constexpr bool compare_values(bc_opcode op, U lv, U rv) noexcept {
   switch (op) {

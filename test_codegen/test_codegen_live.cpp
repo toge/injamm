@@ -51,6 +51,8 @@
 #include "case_cmp_string_literal.hpp"
 #include "case_cmp_string_order_embedded.hpp"
 #include "case_cmp_string_order_var.hpp"
+#include "case_cmp_string_embedded_true.hpp"
+#include "case_cmp_string_binding_order.hpp"
 #include "case_cmp_empty_string.hpp"
 #include "case_cmp_float_rhs.hpp"
 #include "case_cmp_size_rhs.hpp"
@@ -575,6 +577,28 @@ int main() {
   live_check("compare string order variable and literal",
     "{{#if name > alias}}G{{else}}L{{/if}}|{{#if alias < name}}A{{else}}B{{/if}}|{{#if name <= \"R\"}}L{{else}}G{{/if}}|{{#if name >= \"R\"}}G{{else}}L{{/if}}",
     d, d2, [](auto const& data) { return generated::case_cmp_string_order_var(data); });
+  {
+    auto const tmpl = "{{#if name == \"R==bc\"}}1{{else}}0{{/if}}{{#if name == \"R||x\"}}2{{else}}0{{/if}}"
+                      "{{#if name == \"R&&x\"}}3{{else}}0{{/if}}{{#if name != \"R==bc\"}}4{{else}}0{{/if}}"
+                      "{{#if name == \"root.R\"}}5{{else}}0{{/if}}";
+    CaseData emb = d;
+    emb.name = "R==bc";
+    live_expect_check("compare string embedded literal true", tmpl, "10000", emb,
+      [](auto const& data) { return generated::case_cmp_string_embedded_true(data); });
+    emb.name = "R||x";
+    live_expect_check("compare string embedded logical-or literal", tmpl, "02040", emb,
+      [](auto const& data) { return generated::case_cmp_string_embedded_true(data); });
+    emb.name = "R&&x";
+    live_expect_check("compare string embedded logical-and literal", tmpl, "00340", emb,
+      [](auto const& data) { return generated::case_cmp_string_embedded_true(data); });
+    emb.name = "root.R";
+    live_expect_check("compare string root-prefixed literal", tmpl, "00045", emb,
+      [](auto const& data) { return generated::case_cmp_string_embedded_true(data); });
+  }
+  live_expect_check("compare binding string order",
+    "{{#tags}}{{#if tags < \"t2\"}}Y{{else}}N{{/if}}{{/tags}}|{{#tags}}{{#items}}{{#if tags < \"t2\"}}Y{{else}}N{{/if}}{{/items}}{{/tags}}",
+    "YNN|YYNNNN", d,
+    [](auto const& data) { return generated::case_cmp_string_binding_order(data); });
   live_check("compare empty string", "{{#if name == \"\"}}Y{{else}}N{{/if}}", d, d_empty,
     [](auto const& data) { return generated::case_cmp_empty_string(data); });
   live_expect_check("compare float literal rhs/true", "{{#if ratio == 1.5}}Y{{else}}N{{/if}}", "Y", d, d,

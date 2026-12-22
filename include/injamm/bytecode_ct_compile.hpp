@@ -1137,14 +1137,15 @@ consteval void compile_chunk_range(Builder& b, ct_parsed_template<N> const& chun
         /** 文字列比較 / 変数比較: emit_if_cmp（runtime で compare_rhs_kind により解決）。
          *  has_value フラグで空文字リテラル（{{#if s == ""}}）と「RHS なし」を区別する */
         auto cmp_op = static_cast<bc_opcode>(effective_flags);
-        auto rhs_str = strip_root(chunks.compare_rhs_strs[i]);
+        /** root. 除去は変数参照 RHS のみ（文字列リテラルの "root.X" は保持する） */
+        auto const raw_rhs = chunks.compare_rhs_strs[i];
+        auto const rhs_str = chunks.compare_rhs_is_vars[i] ? strip_root(raw_rhs) : raw_rhs;
         auto vridx = b.add_var_ref_cmp_str({lhs_key.data(), lhs_key.size()}, field_idx,
                                            {rhs_str.data(), rhs_str.size()},
                                            lhs_root_fb,
                                            chunks.compare_rhs_is_vars[i],
                                            chunks.compare_rhs_str_escapes[i]);
         if (chunks.compare_rhs_is_vars[i]) {
-          auto const raw_rhs = chunks.compare_rhs_strs[i];
           b.bc.var_refs[vridx].compare_rhs_root = raw_rhs.starts_with("root.") && raw_rhs.size() > 5;
         }
         b.bc.var_refs[vridx].compare_rhs_int_kind = chunks.compare_rhs_int_kinds[i];

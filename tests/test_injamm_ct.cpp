@@ -30,13 +30,14 @@ struct glz::meta<CtSectionFilterData5> {
 // ---- NTTP テスト用データ型 ----
 
 struct CtStringPair {
-  std::string a{"a"};
-  std::string b{"a==b"};
+  std::string              a{"a"};
+  std::string              b{"a==b"};
+  std::vector<std::string> items{"a", "b"};
 };
 
 template <>
 struct glz::meta<CtStringPair> {
-  static constexpr auto value = glz::object("a", &CtStringPair::a, "b", &CtStringPair::b);
+  static constexpr auto value = glz::object("a", &CtStringPair::a, "b", &CtStringPair::b, "items", &CtStringPair::items);
 };
 
 struct CtUser {
@@ -515,6 +516,62 @@ TEST_CASE("ct_if_string_cmp_ignores_embedded_operators", "[injamm][ct][string_cm
   auto r7 = injamm::render<"{{#if b <= a}}Y{{else}}N{{/if}}">(pair);
   REQUIRE(r7.has_value());
   CHECK(*r7 == "N");
+
+  CtUser eq_lit{"a==b", 0};
+  auto   r8 = injamm::render<"{{#if name == \"a==b\"}}Y{{else}}N{{/if}}">(eq_lit);
+  REQUIRE(r8.has_value());
+  CHECK(*r8 == "Y");
+  CtUser other{"x", 0};
+  auto   r9 = injamm::render<"{{#if name != \"a==b\"}}Y{{else}}N{{/if}}">(other);
+  REQUIRE(r9.has_value());
+  CHECK(*r9 == "Y");
+  CtUser or_lit{"a||b", 0};
+  auto   r10 = injamm::render<"{{#if name == \"a||b\"}}Y{{else}}N{{/if}}">(or_lit);
+  REQUIRE(r10.has_value());
+  CHECK(*r10 == "Y");
+  CtUser and_lit{"a&&b", 0};
+  auto   r11 = injamm::render<"{{#if name == \"a&&b\"}}Y{{else}}N{{/if}}">(and_lit);
+  REQUIRE(r11.has_value());
+  CHECK(*r11 == "Y");
+
+  CtUser escaped_quote{"a\"==b", 0};
+  auto   r12 = injamm::render<"{{#if name == \"a\\\"==b\"}}Y{{else}}N{{/if}}">(escaped_quote);
+  REQUIRE(r12.has_value());
+  CHECK(*r12 == "Y");
+  CtUser escaped_backslash{"a\\", 0};
+  auto   r13 = injamm::render<"{{#if name == \"a\\\\\"}}Y{{else}}N{{/if}}">(escaped_backslash);
+  REQUIRE(r13.has_value());
+  CHECK(*r13 == "Y");
+
+  CtUser a{"a", 0};
+  auto   lt = injamm::render<"{{#if name < \"a\"}}Y{{else}}N{{/if}}">(a);
+  REQUIRE(lt.has_value());
+  CHECK(*lt == "N");
+  auto le = injamm::render<"{{#if name <= \"a\"}}Y{{else}}N{{/if}}">(a);
+  REQUIRE(le.has_value());
+  CHECK(*le == "Y");
+  auto gt = injamm::render<"{{#if name > \"a\"}}Y{{else}}N{{/if}}">(a);
+  REQUIRE(gt.has_value());
+  CHECK(*gt == "N");
+  auto ge = injamm::render<"{{#if name >= \"a\"}}Y{{else}}N{{/if}}">(a);
+  REQUIRE(ge.has_value());
+  CHECK(*ge == "Y");
+
+  CtStringPair nums;
+  nums.a = "10";
+  nums.b = "2";
+  auto lex = injamm::render<"{{#if a < b}}Y{{else}}N{{/if}}">(nums);
+  REQUIRE(lex.has_value());
+  CHECK(*lex == "Y");
+
+  CtUser root_literal{"root.b", 0};
+  auto   rl = injamm::render<"{{#if name == \"root.b\"}}Y{{else}}N{{/if}}">(root_literal);
+  REQUIRE(rl.has_value());
+  CHECK(*rl == "Y");
+
+  auto bind = injamm::render<"{{#items}}{{#if items < \"b\"}}Y{{else}}N{{/if}}{{/items}}">(pair);
+  REQUIRE(bind.has_value());
+  CHECK(*bind == "YN");
 }
 
 // ---- {{~...~}} チルダによる空白制御 ----
