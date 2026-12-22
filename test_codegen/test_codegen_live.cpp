@@ -70,6 +70,10 @@
 #include "case_struct_section_reverse.hpp"
 #include "case_struct_section_join.hpp"
 #include "case_struct_section_break.hpp"
+#include "case_truthy_struct.hpp"
+#include "case_inverted_struct.hpp"
+#include "case_truthy_unique_ptr.hpp"
+#include "case_inverted_unique_ptr.hpp"
 #include "case_filter_truncate_neg.hpp"
 #include "case_filter_mod_zero.hpp"
 #include "case_filter_div_zero.hpp"
@@ -611,6 +615,17 @@ int main() {
       [](auto const& data) { return generated::case_struct_section_join(data); });
     live_expect_check("struct field section break", "{{#sub}}{{this}}{{#break}}{{/sub}}", "F", sd, sd,
       [](auto const& data) { return generated::case_struct_section_break(data); });
+    live_expect_check("if reflectable struct falsy", "{{#if sub}}Y{{else}}N{{/if}}", "N", sd, sd,
+      [](auto const& data) { return generated::case_truthy_struct(data); });
+    live_expect_check("inverted reflectable struct nonempty", "{{^sub}}E{{else}}N{{/sub}}", "N", sd, sd,
+      [](auto const& data) { return generated::case_inverted_struct(data); });
+    CaseTruthyPtrData np;
+    CaseTruthyPtrData vp;
+    vp.p = std::make_unique<int>(1);
+    live_expect_check("if unique_ptr falsy null or nonnull", "{{#if p}}T{{else}}F{{/if}}", "F", np, vp,
+      [](auto const& data) { return generated::case_truthy_unique_ptr(data); });
+    live_expect_check("inverted unique_ptr empty null or nonnull", "{{^p}}E{{else}}N{{/p}}", "E", np, vp,
+      [](auto const& data) { return generated::case_inverted_unique_ptr(data); });
   }
   live_check("filter truncate negative", "{{name | truncate(-1)}}", d, d2,
     [](auto const& data) { return generated::case_filter_truncate_neg(data); });
