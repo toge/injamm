@@ -3898,6 +3898,37 @@ TEST_CASE("if_ne_false", "[injamm][compare]") {
   CHECK(*r == "");
 }
 
+TEST_CASE("if_compare_rhs_string_literal_ignores_embedded_operators", "[injamm][compare]") {
+  BcUser data{"a", 0};
+  auto   r1 = injamm::engine<BcUser>("{{#if name < \"a==b\"}}Y{{else}}N{{/if}}").render(data);
+  REQUIRE(r1.has_value());
+  CHECK(*r1 == "Y");
+
+  auto r2 = injamm::engine<BcUser>("{{#if name < \"a>=b\"}}Y{{else}}N{{/if}}").render(data);
+  REQUIRE(r2.has_value());
+  CHECK(*r2 == "Y");
+
+  auto r3 = injamm::engine<BcUser>("{{#if name == \"a==b\"}}Y{{else}}N{{/if}}").render(data);
+  REQUIRE(r3.has_value());
+  CHECK(*r3 == "N");
+
+  auto r4 = injamm::engine<BcUser>("{{#if name == \"a||b\"}}Y{{else}}N{{/if}}").render(data);
+  REQUIRE(r4.has_value());
+  CHECK(*r4 == "N");
+
+  auto r5 = injamm::engine<BcUser>("{{#if name == \"a&&b\"}}Y{{else}}N{{/if}}").render(data);
+  REQUIRE(r5.has_value());
+  CHECK(*r5 == "N");
+
+  BcVarRhsData ord{0, 0, "x", "y"};
+  auto r6 = injamm::engine<BcVarRhsData>("{{#if a < b}}Y{{else}}N{{/if}}").render(ord);
+  REQUIRE(r6.has_value());
+  CHECK(*r6 == "Y");
+  auto r7 = injamm::engine<BcVarRhsData>("{{#if b <= a}}Y{{else}}N{{/if}}").render(ord);
+  REQUIRE(r7.has_value());
+  CHECK(*r7 == "N");
+}
+
 TEST_CASE("if_eq_with_else", "[injamm][compare]") {
   BcUser data{"Alice", 30};
   auto   bc = injamm::engine<BcUser>("{{#if age == 30}}A{{else}}B{{/if}}");

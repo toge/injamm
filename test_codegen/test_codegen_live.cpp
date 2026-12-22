@@ -49,6 +49,8 @@
 #include "case_size_filtered.hpp"
 #include "case_size_dotted_in_loop.hpp"
 #include "case_cmp_string_literal.hpp"
+#include "case_cmp_string_order_embedded.hpp"
+#include "case_cmp_string_order_var.hpp"
 #include "case_cmp_empty_string.hpp"
 #include "case_cmp_float_rhs.hpp"
 #include "case_cmp_size_rhs.hpp"
@@ -568,6 +570,11 @@ int main() {
     [](auto const& data) { return generated::case_cmp_string_var(data); });
   live_check("compare string literal", "{{#if name == \"R\"}}Y{{else}}N{{/if}}", d, d2,
     [](auto const& data) { return generated::case_cmp_string_literal(data); });
+  live_check("compare string order embedded operators", "{{#if name < \"R==bc\"}}Y{{else}}N{{/if}}", d, d2,
+    [](auto const& data) { return generated::case_cmp_string_order_embedded(data); });
+  live_check("compare string order variable and literal",
+    "{{#if name > alias}}G{{else}}L{{/if}}|{{#if alias < name}}A{{else}}B{{/if}}|{{#if name <= \"R\"}}L{{else}}G{{/if}}|{{#if name >= \"R\"}}G{{else}}L{{/if}}",
+    d, d2, [](auto const& data) { return generated::case_cmp_string_order_var(data); });
   live_check("compare empty string", "{{#if name == \"\"}}Y{{else}}N{{/if}}", d, d_empty,
     [](auto const& data) { return generated::case_cmp_empty_string(data); });
   live_expect_check("compare float literal rhs/true", "{{#if ratio == 1.5}}Y{{else}}N{{/if}}", "Y", d, d,

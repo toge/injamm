@@ -29,6 +29,16 @@ struct glz::meta<CtSectionFilterData5> {
 
 // ---- NTTP テスト用データ型 ----
 
+struct CtStringPair {
+  std::string a{"a"};
+  std::string b{"a==b"};
+};
+
+template <>
+struct glz::meta<CtStringPair> {
+  static constexpr auto value = glz::object("a", &CtStringPair::a, "b", &CtStringPair::b);
+};
+
 struct CtUser {
   std::string name;
   int         age{};
@@ -474,6 +484,37 @@ TEST_CASE("ct_if_string_eq_with_else", "[injamm][ct][string_cmp]") {
   auto   r = injamm::render<"{{#if name == \"hello\"}}{{age}}{{else}}no{{/if}}">(data);
   REQUIRE(r.has_value());
   CHECK(*r == "42");
+}
+
+TEST_CASE("ct_if_string_cmp_ignores_embedded_operators", "[injamm][ct][string_cmp]") {
+  CtUser data{"a", 0};
+  auto   r1 = injamm::render<"{{#if name < \"a==b\"}}Y{{else}}N{{/if}}">(data);
+  REQUIRE(r1.has_value());
+  CHECK(*r1 == "Y");
+
+  auto r2 = injamm::render<"{{#if name < \"a>=b\"}}Y{{else}}N{{/if}}">(data);
+  REQUIRE(r2.has_value());
+  CHECK(*r2 == "Y");
+
+  auto r3 = injamm::render<"{{#if name == \"a==b\"}}Y{{else}}N{{/if}}">(data);
+  REQUIRE(r3.has_value());
+  CHECK(*r3 == "N");
+
+  auto r4 = injamm::render<"{{#if name == \"a||b\"}}Y{{else}}N{{/if}}">(data);
+  REQUIRE(r4.has_value());
+  CHECK(*r4 == "N");
+
+  auto r5 = injamm::render<"{{#if name == \"a&&b\"}}Y{{else}}N{{/if}}">(data);
+  REQUIRE(r5.has_value());
+  CHECK(*r5 == "N");
+
+  CtStringPair pair;
+  auto r6 = injamm::render<"{{#if a < b}}Y{{else}}N{{/if}}">(pair);
+  REQUIRE(r6.has_value());
+  CHECK(*r6 == "Y");
+  auto r7 = injamm::render<"{{#if b <= a}}Y{{else}}N{{/if}}">(pair);
+  REQUIRE(r7.has_value());
+  CHECK(*r7 == "N");
 }
 
 // ---- {{~...~}} チルダによる空白制御 ----

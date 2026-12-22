@@ -637,17 +637,7 @@ constexpr bool compareStringVariable(bc_opcode op, std::string_view lhs, R const
       return compareStringVariable(op, lhs, *rhs);
     }
   } else if constexpr (string_value_v<rhs_type>) {
-    switch (op) {
-      case bc_opcode::emit_if_eq: {
-        return lhs == string_view_of(rhs);
-      }
-      case bc_opcode::emit_if_ne: {
-        return lhs != string_view_of(rhs);
-      }
-      default: {
-        return false;
-      }
-    }
+    return compare_values(op, lhs, string_view_of(rhs));
   } else if constexpr (std::is_enum_v<rhs_type>) {
     using rhs_u = std::underlying_type_t<rhs_type>;
     auto parsed = 0LL;
@@ -723,17 +713,7 @@ constexpr bool compareString(bc_opcode op, compare_operand_kind rhs_kind, L cons
   }
   if (rhs_kind == compare_operand_kind::string_literal) {
     if constexpr (string_value_v<std::remove_cvref_t<R>>) {
-      switch (op) {
-        case bc_opcode::emit_if_eq: {
-          return lhs_view == string_view_of(rhs);
-        }
-        case bc_opcode::emit_if_ne: {
-          return lhs_view != string_view_of(rhs);
-        }
-        default: {
-          return false;
-        }
-      }
+      return compare_values(op, lhs_view, string_view_of(rhs));
     } else {
       return false;
     }
