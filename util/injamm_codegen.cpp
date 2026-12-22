@@ -1371,12 +1371,15 @@ class code_generator {
     emit_raw("template <class T>");
     emit_raw("inline bool cg_truthy(T const& v) {");
     emit_raw("  using U = std::remove_cvref_t<T>;");
-    emit_raw("  if constexpr (std::same_as<U, bool>) {");
+    emit_raw("  if constexpr (codegen_unsupported_string_v<U>) {");
+    emit_raw("    static_assert(!codegen_unsupported_string_v<U>,");
+    emit_raw("                  \"raw char arrays and volatile C strings are not supported in codegen truthy\");");
+    emit_raw("  } else if constexpr (std::same_as<U, bool>) {");
     emit_raw("    return v;");
     emit_raw("  } else if constexpr (injamm::detail::is_std_optional_v<U>) {");
     emit_raw("    return v.has_value();");
     emit_raw("  } else if constexpr (std::same_as<U, std::string> || std::same_as<U, std::string_view> ||");
-    emit_raw("                         injamm::detail::char_pointer_v<U>) {");
+    emit_raw("                         codegen_c_string_pointer_v<U>) {");
     emit_raw("    return !injamm::detail::to_sv(v).empty();");
     emit_raw("  } else if constexpr (codegen_vector_like<U> || codegen_map_like<U> || codegen_set_like<U>) {");
     emit_raw("    return !v.empty();");

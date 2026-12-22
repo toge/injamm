@@ -44,10 +44,6 @@ struct is_std_optional<std::optional<T>> : std::true_type {};
 template <class T>
 inline constexpr bool is_std_optional_v = is_std_optional<std::remove_cvref_t<T>>::value;
 
-inline std::string_view to_sv(std::string const& s) noexcept { return s; }
-inline std::string_view to_sv(std::string_view sv) noexcept { return sv; }
-inline std::string_view to_sv(char const* p) noexcept { return p ? std::string_view{p} : std::string_view{}; }
-
 } // namespace injamm::detail
 #endif
 
@@ -1284,6 +1280,10 @@ constexpr bool value_empty(V const& v) {
 #if INJAMM_CODEGEN_HAS_GLAZE
   } else if constexpr (injamm::detail::ct_glz_reflectable<U>) {
     // VM と同一: 構造体は空とみなさない（本体は実行されない）
+    return false;
+#else
+  } else if constexpr (std::is_class_v<U> && std::is_aggregate_v<U>) {
+    // Glaze 非依存でも通常のアグリゲート構造体は VM と同じく非空とみなす
     return false;
 #endif
   } else {

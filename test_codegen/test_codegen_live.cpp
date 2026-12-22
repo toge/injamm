@@ -74,6 +74,8 @@
 #include "case_inverted_struct.hpp"
 #include "case_truthy_unique_ptr.hpp"
 #include "case_inverted_unique_ptr.hpp"
+#include "case_truthy_forward_list.hpp"
+#include "case_inverted_forward_list.hpp"
 #include "case_filter_truncate_neg.hpp"
 #include "case_filter_mod_zero.hpp"
 #include "case_filter_div_zero.hpp"
@@ -626,6 +628,15 @@ int main() {
       [](auto const& data) { return generated::case_truthy_unique_ptr(data); });
     live_expect_check("inverted unique_ptr empty null or nonnull", "{{^p}}E{{else}}N{{/p}}", "E", np, vp,
       [](auto const& data) { return generated::case_inverted_unique_ptr(data); });
+    CaseForwardListData fl_nonempty;
+    fl_nonempty.fl = {1, 2};
+    CaseForwardListData fl_empty;
+    live_expect_check("if forward_list falsy", "{{#if fl}}Y{{else}}N{{/if}}", "N", fl_nonempty, fl_empty,
+      [](auto const& data) { return generated::case_truthy_forward_list(data); });
+    live_expect_check("inverted forward_list nonempty", "{{^fl}}E{{else}}N{{/fl}}", "N", fl_nonempty, fl_nonempty,
+      [](auto const& data) { return generated::case_inverted_forward_list(data); });
+    live_expect_check("inverted forward_list empty", "{{^fl}}E{{else}}N{{/fl}}", "E", fl_empty, fl_empty,
+      [](auto const& data) { return generated::case_inverted_forward_list(data); });
   }
   live_check("filter truncate negative", "{{name | truncate(-1)}}", d, d2,
     [](auto const& data) { return generated::case_filter_truncate_neg(data); });

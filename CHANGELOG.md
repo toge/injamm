@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `fix: AOT の cg_truthy / value_empty が struct・unique_ptr の真偽を VM と逆に評価する問題を修正する（#48）` — `codegen_helpers.hpp` の `value_empty` と生成コードの `cg_truthy` を VM の `eval_var_truthy` / `do_inverted` と同じ型分類に統一。vector/map/set を `codegen_vector_like` / `codegen_map_like` / `codegen_set_like` で判定し、reflectable struct は `if` 偽・inverted 非空、unique_ptr など未対応型は `if` 偽・inverted 空とする。live テストに struct の `#if` / `^`、unique_ptr の null/非null での `#if` / `^` を追加。
+- `fix: AOT の cg_truthy / value_empty が struct・unique_ptr の真偽を VM と逆に評価する問題を修正する（#48）` — `codegen_helpers.hpp` の `value_empty` と生成コードの `cg_truthy` を VM の `eval_var_truthy` / `do_inverted` と同じ型分類に統一。vector/map/set を `codegen_vector_like` / `codegen_map_like` / `codegen_set_like` で判定し、reflectable struct は `if` 偽・inverted 非空、unique_ptr など未対応型は `if` 偽・inverted 空とする。Glaze 非依存ビルドでは通常のアグリゲート構造体を非空扱いにし、重複する非 constexpr `to_sv` を削除して `value_empty` の定数式評価を維持。`cg_truthy` に unsupported string ガードと `codegen_c_string_pointer_v` を適用。live テストに struct・unique_ptr・forward_list の `#if` / `^` と no-glaze の constexpr / 直接ヘルパ検証を追加。
 
 - `fix: AOT 生成コードが mod(0)/div(0)/不正 format のエラーを握り潰し VM と結果が分岐する問題を修正する（#47）` — `codegen_helpers.hpp` の `filter_int_mod` / `filter_int_div` / `codegen_load_filtered_formatted` を `std::expected<void, error_ctx>` 返却に変更し、VM と同じ `division_by_zero` / `invalid_format` を返すよう修正（no-glaze の `format` は例外有無に関らず事前書式検証で `invalid_format` を返し、`const char*` にも対応）。`util/injamm_codegen.cpp` はフィルタ呼び出しのエラーを制御チャネル経由で伝播し、不正 format のエラーを握り潰さない。`test_codegen_nosimd` / `test_codegen_noglaze` の直接テストと、mod(0)・div(0)・format(".2z")・セクション else 内・`const char*` format の live テストを追加。
 

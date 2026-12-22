@@ -36,6 +36,11 @@ struct CaseTruthyPtrData {
   std::unique_ptr<int> p;
 };
 
+/** @brief forward_list（forward_iterable だが vector/map/set_like でない）真偽評価用 */
+struct CaseForwardListData {
+  std::forward_list<int> fl;
+};
+
 enum CaseLevel : int { none, ready };
 
 struct CaseItem {
