@@ -633,7 +633,7 @@ int main() {
     live_error_check("filter charptr format invalid", "{{text_ptr | format(\".2z\")}}", cstr,
       injamm::error_code::invalid_format,
       [](auto const& data) { return generated::case_filter_charptr_format_invalid(data); });
-    live_expect_check("filter charptr format valid", "{{text_ptr | format(\">5\")}}", "  PTR", cstr, cstr,
+    live_expect_check("filter charptr format valid", "{{text_ptr | format(\".2\")}}", "PT", cstr, cstr,
       [](auto const& data) { return generated::case_filter_charptr_format_valid(data); });
   }
   live_check("filter precision huge", "{{ratio | precision(1000000000)}}", d, d2,

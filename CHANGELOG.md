@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `fix: AOT 生成コードが mod(0)/div(0)/不正 format のエラーを握り潰し VM と結果が分岐する問題を修正する（#47）` — `codegen_helpers.hpp` の `filter_int_mod` / `filter_int_div` / `codegen_load_filtered_formatted` を `std::expected<void, error_ctx>` 返却に変更し、VM と同じ `division_by_zero` / `invalid_format` を返すよう修正（no-glaze の `format` は例外送出自前の検証と例外捕捉を追加）。`util/injamm_codegen.cpp` はフィルタ呼び出しのエラーを制御チャネル経由で伝播し、不正 format のエラーを握り潰さない。`test_codegen_nosimd` / `test_codegen_noglaze` の直接テストと、mod(0)・div(0)・format(".2z") の live エラー比較テストを追加。
+- `fix: AOT 生成コードが mod(0)/div(0)/不正 format のエラーを握り潰し VM と結果が分岐する問題を修正する（#47）` — `codegen_helpers.hpp` の `filter_int_mod` / `filter_int_div` / `codegen_load_filtered_formatted` を `std::expected<void, error_ctx>` 返却に変更し、VM と同じ `division_by_zero` / `invalid_format` を返すよう修正（no-glaze の `format` は例外有無に関らず事前書式検証で `invalid_format` を返し、`const char*` にも対応）。`util/injamm_codegen.cpp` はフィルタ呼び出しのエラーを制御チャネル経由で伝播し、不正 format のエラーを握り潰さない。`test_codegen_nosimd` / `test_codegen_noglaze` の直接テストと、mod(0)・div(0)・format(".2z")・セクション else 内・`const char*` format の live テストを追加。
 
 - `fix: AOT の truncate(-n) ヘルパが負値ガードなしで size_t に変換し erase 例外/abort を起こす問題を修正する（#46）` — `codegen_helpers.hpp` の `filter_truncate` 先頭で `max_len < 0` のとき `s.clear()` して返すよう VM（`filters.hpp`）と統一。AOT 直接ヘルパテストと `{{name | truncate(-1)}}` の live テストを追加。
 
