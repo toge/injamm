@@ -7,6 +7,7 @@
  */
 
 #include <iostream>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -103,6 +104,29 @@ int main() {
     }
   }
 #endif
+  // Glaze 非依存ビルドでも value_empty / cg_truthy が VM と同じ型分類
+  {
+    constexpr std::string_view empty_sv{};
+    constexpr char const*    empty_cstr = "";
+    static_assert(value_empty(empty_sv), "constexpr value_empty string_view");
+    static_assert(value_empty(empty_cstr), "constexpr value_empty char const*");
+    static_assert(!value_empty(static_cast<char const*>("a")), "constexpr value_empty non-empty char const*");
+
+    NoGlazeSub          sub;
+    std::unique_ptr<int> p_null;
+    std::unique_ptr<int> p_full = std::make_unique<int>(1);
+    if (value_empty(sub) || generated_noglaze::cgns_render_noglaze::cg_truthy(sub)) {
+      std::cerr << "FAIL: noglaze aggregate struct must be non-empty / truthy false\n";
+      return 1;
+    }
+    auto check_ptr = [](std::unique_ptr<int> const& p) {
+      return value_empty(p) && !generated_noglaze::cgns_render_noglaze::cg_truthy(p);
+    };
+    if (!check_ptr(p_null) || !check_ptr(p_full)) {
+      std::cerr << "FAIL: noglaze unique_ptr must be empty / truthy false\n";
+      return 1;
+    }
+  }
   std::cout << "PASS [codegen_noglaze_test]\n";
   return 0;
 }

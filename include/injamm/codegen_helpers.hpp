@@ -44,10 +44,6 @@ struct is_std_optional<std::optional<T>> : std::true_type {};
 template <class T>
 inline constexpr bool is_std_optional_v = is_std_optional<std::remove_cvref_t<T>>::value;
 
-inline std::string_view to_sv(std::string const& s) noexcept { return s; }
-inline std::string_view to_sv(std::string_view sv) noexcept { return sv; }
-inline std::string_view to_sv(char const* p) noexcept { return p ? std::string_view{p} : std::string_view{}; }
-
 } // namespace injamm::detail
 #endif
 
@@ -1221,36 +1217,78 @@ inline constexpr bool codegen_string_section_v =
     std::same_as<std::remove_cvref_t<V>, std::string_view> ||
     codegen_c_string_pointer_v<V>;
 
+/** @brief VM ct_is_vector_like と同一のコンテナ判定（Glaze 非依存ビルドでも使用） */
+template <class T>
+concept codegen_vector_like =
+    !std::is_arithmetic_v<T> && !std::same_as<T, std::string> && !std::same_as<T, std::string_view> &&
+    requires(T const& v) {
+      typename T::value_type;
+      { v.size() } -> std::convertible_to<std::size_t>;
+      { v[0] };
+      { v.begin() };
+      { v.end() };
+    };
+
+/** @brief VM ct_is_map_like と同一のコンテナ判定 */
+template <class T>
+concept codegen_map_like = requires(T const& v) {
+  typename T::key_type;
+  typename T::mapped_type;
+  typename T::value_type;
+  { v.size() } -> std::convertible_to<std::size_t>;
+  { v.begin() };
+  { v.end() };
+};
+
+/** @brief VM ct_is_set_like と同一のコンテナ判定 */
+template <class T>
+concept codegen_set_like =
+    !std::is_arithmetic_v<T> && !std::same_as<T, std::string> && !std::same_as<T, std::string_view> &&
+    requires(T const& v) {
+      typename T::value_type;
+      { v.size() } -> std::convertible_to<std::size_t>;
+      { v.begin() };
+      { v.end() };
+    } &&
+    !requires(T const& v, std::size_t i) { { v[i] }; } &&
+    !requires {
+      typename T::key_type;
+      typename T::mapped_type;
+    };
+
 template <typename V>
 constexpr bool value_empty(V const& v) {
-  if constexpr (codegen_unsupported_string_v<V>) {
-    static_assert(!codegen_unsupported_string_v<V>,
+  using U = std::remove_cvref_t<V>;
+  if constexpr (codegen_unsupported_string_v<U>) {
+    static_assert(!codegen_unsupported_string_v<U>,
                   "raw char arrays and volatile C strings are not supported by codegen helpers");
-  } else if constexpr (codegen_c_string_pointer_v<V>) {
-    return !v || v[0] == '\0';
-  } else if constexpr (std::is_same_v<V, std::string> || std::is_same_v<V, std::string_view>) {
-    return v.empty();
-  } else if constexpr (std::is_same_v<V, bool>) {
+  } else if constexpr (std::same_as<U, bool>) {
     // VM (bytecode_exec.hpp do_inverted) と同一: bool は !v、数値は 0 との比較
     return !v;
-  } else if constexpr (std::is_enum_v<V>) {
-    return static_cast<std::underlying_type_t<V>>(v) == 0;
-  } else if constexpr (std::is_arithmetic_v<V>) {
-    return v == 0;
-  } else if constexpr (injamm::detail::is_std_optional_v<V>) {
+  } else if constexpr (codegen_vector_like<U> || codegen_map_like<U> || codegen_set_like<U>) {
+    return v.empty();
+  } else if constexpr (injamm::detail::is_std_optional_v<U>) {
     return !v.has_value();
+  } else if constexpr (std::same_as<U, std::string> || std::same_as<U, std::string_view> || codegen_c_string_pointer_v<U>) {
+    return injamm::detail::to_sv(v).empty();
+  } else if constexpr (std::is_arithmetic_v<U>) {
+    return v == 0;
+  } else if constexpr (std::is_enum_v<U>) {
+    return static_cast<std::underlying_type_t<U>>(v) == 0;
+  } else if constexpr (injamm::detail::forward_iterable<U>) {
+    return v.begin() == v.end();
 #if INJAMM_CODEGEN_HAS_GLAZE
-  } else if constexpr (injamm::detail::ct_glz_reflectable<V>) {
+  } else if constexpr (injamm::detail::ct_glz_reflectable<U>) {
     // VM と同一: 構造体は空とみなさない（本体は実行されない）
     return false;
-#endif
-  } else if constexpr (requires { v.empty(); }) {
-    return v.empty();
-  } else if constexpr (requires { v.begin(); v.end(); }) {
-    return v.begin() == v.end();
-  } else {
-    // 非反復の構造体（Glaze 非依存時含む）は VM と同じく空とみなさない
+#else
+  } else if constexpr (std::is_class_v<U> && std::is_aggregate_v<U>) {
+    // Glaze 非依存でも通常のアグリゲート構造体は VM と同じく非空とみなす
     return false;
+#endif
+  } else {
+    // VM の初期値どおり: 未対応型（unique_ptr 等）は空として扱う
+    return true;
   }
 }
 

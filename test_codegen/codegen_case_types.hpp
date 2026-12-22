@@ -31,6 +31,16 @@ struct CaseStructSectionData {
   CaseStructSectionSub sub{};
 };
 
+/** @brief AOT 真偽評価（unique_ptr 等の未対応型は VM と同じく偽/空）用 */
+struct CaseTruthyPtrData {
+  std::unique_ptr<int> p;
+};
+
+/** @brief forward_list（forward_iterable だが vector/map/set_like でない）真偽評価用 */
+struct CaseForwardListData {
+  std::forward_list<int> fl;
+};
+
 enum CaseLevel : int { none, ready };
 
 struct CaseItem {
