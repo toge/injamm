@@ -759,6 +759,11 @@ struct pipe_parts {
       continue;
     }
     if (c == '|') {
+      /** `||` は論理和演算子なのでフィルタ区切りとして扱わない */
+      if (pos + 1 < input.size() && input[pos + 1] == '|') {
+        ++pos;
+        continue;
+      }
       result.data[result.count++] = trim_sv(input.substr(start, pos - start));
       if (result.count == pipe_parts::max_parts) {
         result.overflow = true;

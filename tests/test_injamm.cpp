@@ -4387,7 +4387,10 @@ TEST_CASE("VM and NTTP enforce the four-filter limit", "[filter][parity]") {
     }
   };
   check.operator()<R"({{name | upper | lower | upper | replace("|", "-")}})">("A-B");
-  check.operator()<R"({{#if name | upper | lower | upper | replace("|", "-")}}yes{{/if}})">("yes");
+  check.operator()<"{{#if name | upper | lower | upper | replace(\"|\", \"-\")}}yes{{/if}}">("yes");
+  check.operator()<"{{#if name || name | upper | lower | upper}}yes{{/if}}">("yes");
+  check.operator()<"{{#if name || name | upper | lower | upper | trim}}yes{{/if}}">("yes");
+  check.operator()<"{{#if name && name | upper | lower | upper | trim}}yes{{/if}}">("yes");
   check.operator()<"{{#items | reverse | reverse | reverse | take(1)}}{{this}}{{/items}}">("2");
   check.operator()<"{{name | upper | lower | upper | lower | upper}}">(std::nullopt);
   check.operator()<"{{{name | upper | lower | upper | lower | upper}}}">(std::nullopt);

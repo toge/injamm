@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `fix: #if の論理和 || をフィルタ区切りと誤認しフィルタ上限を誤検出する問題を修正する（#62）` — `parse.hpp` の `split_by_pipe` で連続する `||` をフィルタ区切りとして扱わないようにし、VM の `compile_if` はフィルタ部を除いた条件式部分で論理演算子を検出するよう修正（フィルタ検証は論理式でも実施）。`{{#if name || name | upper | lower | upper}}` など `||` + 3〜4フィルタが正常動作し、5フィルタは引き続き `too many filters` になる VM/NTTP パリティ回帰テストを追加。
+
 - `test: codegen のフィルタチェーン5個超拒否・4個正常の回帰テストを追加（#61）` — `test_codegen_badbc` に変数・raw 変数・if・セクションの5フィルタ超過で `injamm_codegen` が非ゼロ終了すること、4フィルタで正常に生成できることを確認する CLI ケースを追加。
 
 - `fix: SYNTAX.md / README の bare コンテナ例と {{root}} 単体の出力仕様を実装に合わせる（#52）` — bare vector 例のセクションキーを `{{#this}}` / `{{#items}}` から実際に反復される `{{#.}}`（close は `{{/.}}`）へ修正し、`this` やフィールド名では bare コンテナが反復されないことを明記。`{{root}}` 単体は文字列・`serializable_v` のスカラーのみ出力し、構造体・コンテナでは空出力になる仕様へドキュメントを修正（README の構文表にも反映）。あわせて AOT の `{{root}}` 生成を VM/NTTP と同一規則の `codegen_emit_root_value` に統一し、構造体・コンテナでは空出力にした。修正後の例を VM / NTTP 回帰テストと AOT live テストで固定。

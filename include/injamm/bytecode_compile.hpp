@@ -1201,6 +1201,24 @@ class bc_compiler {
       bc_.error = error_ctx{tag_start, error_code::syntax_error, "too many filters"};
       return;
     }
+
+    /** フィルタチェーンの解析（parts は上で分割済み） */
+    auto expr = parts.empty() ? std::string_view{} : parts[0];
+    std::vector<string_filter_entry> filters;
+    std::vector<int_filter_entry> int_filters;
+    std::vector<float_filter_entry> float_filters;
+    std::vector<std::uint8_t> filter_order;
+    for (std::size_t fi = 1; fi < parts.size(); ++fi) {
+      auto sf = parse_string_filter(parts[fi]);
+      if (sf) { filters.push_back(*sf); filter_order.push_back(0); continue; }
+      auto ifl = parse_int_filter(parts[fi]);
+      if (ifl) { int_filters.push_back(*ifl); filter_order.push_back(1); continue; }
+      auto ffl = parse_float_filter(parts[fi]);
+      if (ffl) { float_filters.push_back(*ffl); filter_order.push_back(2); continue; }
+      bc_.error = error_ctx{pos_, error_code::unknown_filter, parts[fi]};
+      return;
+    }
+
     auto emit_simple_logic = [&](bc_opcode op, std::string_view lhs, std::string_view rhs = {}) -> bool {
       lhs = trim_sv(lhs);
       rhs = trim_sv(rhs);
@@ -1220,13 +1238,14 @@ class bc_compiler {
       return true;
     };
 
-    if (auto or_pos = find_unquoted(expr_trimmed, "||"); or_pos != std::string_view::npos) {
-      if (emit_simple_logic(bc_opcode::emit_if_or, expr_trimmed.substr(0, or_pos), expr_trimmed.substr(or_pos + 2))) {
+    /** 論理式はフィルタ区切りを除いた条件式部分で判定する（RHS のフィルタを演算子として誤認しない） */
+    if (auto or_pos = find_unquoted(expr, "||"); or_pos != std::string_view::npos) {
+      if (emit_simple_logic(bc_opcode::emit_if_or, expr.substr(0, or_pos), expr.substr(or_pos + 2))) {
         return;
       }
     }
-    if (auto and_pos = find_unquoted(expr_trimmed, "&&"); and_pos != std::string_view::npos) {
-      if (emit_simple_logic(bc_opcode::emit_if_and, expr_trimmed.substr(0, and_pos), expr_trimmed.substr(and_pos + 2))) {
+    if (auto and_pos = find_unquoted(expr, "&&"); and_pos != std::string_view::npos) {
+      if (emit_simple_logic(bc_opcode::emit_if_and, expr.substr(0, and_pos), expr.substr(and_pos + 2))) {
         return;
       }
     }
@@ -1234,23 +1253,6 @@ class bc_compiler {
       if (emit_simple_logic(bc_opcode::emit_if_not, expr_trimmed.substr(1))) {
         return;
       }
-    }
-
-    /** フィルタチェーンの解析（parts は上で分割済み） */
-    auto expr = parts.empty() ? std::string_view{} : parts[0];
-    std::vector<string_filter_entry> filters;
-    std::vector<int_filter_entry> int_filters;
-    std::vector<float_filter_entry> float_filters;
-    std::vector<std::uint8_t> filter_order;
-    for (std::size_t fi = 1; fi < parts.size(); ++fi) {
-      auto sf = parse_string_filter(parts[fi]);
-      if (sf) { filters.push_back(*sf); filter_order.push_back(0); continue; }
-      auto ifl = parse_int_filter(parts[fi]);
-      if (ifl) { int_filters.push_back(*ifl); filter_order.push_back(1); continue; }
-      auto ffl = parse_float_filter(parts[fi]);
-      if (ffl) { float_filters.push_back(*ffl); filter_order.push_back(2); continue; }
-      bc_.error = error_ctx{pos_, error_code::unknown_filter, parts[fi]};
-      return;
     }
 
     /** {{#if x == N}} / {{#if x != N}} の比較演算子検出 */
