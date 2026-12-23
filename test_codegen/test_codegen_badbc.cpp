@@ -690,7 +690,8 @@ int run_atkey_rejection(std::string const& cli) {
 }
 
 /** @brief テンプレートを -e で codegen し、生成ヘッダに期待パターンが含まれるか検証する */
-int run_ok_case(std::string const& cli, std::string const& expr, std::string const& name, std::string const& expect) {
+int run_ok_case(std::string const& cli, std::string const& expr, std::string const& name,
+                std::string const& expect, std::string const& expect2 = {}) {
   std::string const out_path = "codegen_ok_fixture.hpp";
   std::string const cmd      = "\"" + cli + "\" -e \"" + expr + "\" -t Ok -o " + out_path + " 2>codegen_err.txt";
   int const         rc       = run_shell(cmd);
@@ -702,7 +703,8 @@ int run_ok_case(std::string const& cli, std::string const& expr, std::string con
   std::ifstream f(out_path);
   std::string   content((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
   std::remove(out_path.c_str());
-  if (content.find(expect) == std::string::npos) {
+  if (content.find(expect) == std::string::npos ||
+      (!expect2.empty() && content.find(expect2) == std::string::npos)) {
     std::cerr << "FAIL: expected pattern missing in generated code for " << name << "\n";
     return 1;
   }
@@ -710,16 +712,31 @@ int run_ok_case(std::string const& cli, std::string const& expr, std::string con
 }
 
 /** @brief 生成コードに旧比較実装由来の壊れた式が残らないことを検証する */
-int run_reject_case(std::string const& cli, std::string const& expr, std::string const& name) {
+int run_reject_case(std::string const& cli, std::string const& expr, std::string const& name,
+                    std::string_view expected_error = {}) {
   std::string const out_path = "codegen_reject_fixture.hpp";
+  std::remove(out_path.c_str());
   std::string const cmd      = "\"" + cli + "\" -e \"" + expr + "\" -t Ok -o " + out_path + " 2>codegen_err.txt";
   int const         rc       = run_shell(cmd);
+  std::string       err_text;
+  {
+    std::ifstream ef("codegen_err.txt");
+    err_text.assign((std::istreambuf_iterator<char>(ef)), std::istreambuf_iterator<char>());
+  }
   std::remove("codegen_err.txt");
-  std::remove(out_path.c_str());
   if (rc == 0) {
+    std::remove(out_path.c_str());
     std::cerr << "FAIL: codegen accepted unsupported template (" << name << ")\n";
     return 1;
   }
+  if (!expected_error.empty() &&
+      (err_text.find(expected_error) == std::string::npos ||
+       std::ifstream(out_path).good())) {
+    std::remove(out_path.c_str());
+    std::cerr << "FAIL: codegen rejected with wrong error or left output (" << name << ")\n";
+    return 1;
+  }
+  std::remove(out_path.c_str());
   return 0;
 }
 
@@ -1436,22 +1453,29 @@ int main(int argc, char** argv) {
   }
 
   // 21. issue #61: codegen のフィルタチェーン上限（5個目以降はエラー、4個は正常）
+  constexpr std::string_view kTooManyFilters = "too many filters";
   failures += run_reject_case(cli, "{{name | upper | lower | upper | lower | trim}}",
-                              "five string filters variable");
+                              "five string filters variable", kTooManyFilters);
   failures += run_reject_case(cli, "{{{name | upper | lower | upper | lower | trim}}}",
-                              "five string filters raw variable");
+                              "five string filters raw variable", kTooManyFilters);
+  failures += run_reject_case(cli, "{{&name | upper | lower | upper | lower | trim}}",
+                              "five string filters ampersand variable", kTooManyFilters);
   failures += run_reject_case(cli, "{{#if name | upper | lower | upper | lower | trim}}yes{{/if}}",
-                              "five string filters if");
+                              "five string filters if", kTooManyFilters);
   failures += run_reject_case(cli, "{{#items | reverse | reverse | reverse | reverse | reverse}}{{this}}{{/items}}",
-                              "five section filters section");
-  failures += run_ok_case(cli, "{{name | upper | lower | upper | lower}}",
-                          "four string filters variable", "render(const T& data)");
-  failures += run_ok_case(cli, "{{{name | upper | lower | upper | lower}}}",
-                          "four string filters raw variable", "render(const T& data)");
-  failures += run_ok_case(cli, "{{#if name | upper | lower | upper | lower}}yes{{/if}}",
-                          "four string filters if", "render(const T& data)");
+                              "five section filters section", kTooManyFilters);
+  failures += run_ok_case(cli, "{{name | upper | lower | upper | trim}}",
+                          "four string filters variable", "filter_trim(_filtered, \"\");",
+                          "html_escape_append(out, _filtered);");
+  failures += run_ok_case(cli, "{{{name | upper | lower | upper | trim}}}",
+                          "four string filters raw variable", "filter_trim(_filtered, \"\");",
+                          "out.append(_filtered);");
+  failures += run_ok_case(cli, "{{#if name | upper | lower | upper | trim}}yes{{/if}}",
+                          "four string filters if", "filter_trim(_filtered, \"\");",
+                          "if (!_filtered.empty() && _filtered != \"false\" && _filtered != \"0\") {");
   failures += run_ok_case(cli, "{{#items | reverse | reverse | reverse | reverse}}{{this}}{{/items}}",
-                          "four section filters section", "render(const T& data)");
+                          "four section filters section", "cg_kept_count(_ops1, 4,",
+                          "{0u, 0, 0}, {0u, 0, 0}, {0u, 0, 0}, {0u, 0, 0}};");
 
   if (failures == 0) {
     std::cout << "codegen bad .bc rejected\n";
