@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `fix: CT パーサの深いネストで find_section_close が配列外参照を起こす問題を修正する（#51）` — `ct_parse.hpp` の `find_section_close` の深さ上限を VM と同じ 256（自分自身を含む）にし、上限超過時は `keys[depth]` を参照せず `syntax_error` "nesting too deep" をタグ終端位置で設定して探索を中止するようにした。`ct_parse_into` の深さ超過も例外ではなく `parse_error` へ変換し、パースエラー確定後は再帰展開を打ち切る。VM と同じエラーコード・メッセージ・位置を返す深さ 257/260 の NTTP 回帰テストと、`ct_parse_into` 直接の深さ超過エラーテストを追加し、README の `-fno-exceptions` 制約記述を更新。
+
 - `fix: if の比較演算子検出が RHS 文字列リテラル内の演算子を優先し誤判定する問題を修正する（#49）` — `parse.hpp` に引用符内とエスケープを無視して最左位置の比較演算子を検出する `find_compare_operator` と、論理演算子用の `find_unquoted` を追加。VM (`bytecode_compile.hpp`) と NTTP (`bytecode_ct_compile.hpp`) の比較・論理式解析をこれに統一し、`{{#if s < "a==b"}}` や `{{#if s == "a||b"}}` が正しく評価されるようにした。あわせて文字列同士の `<` / `<=` / `>` / `>=` を辞書順比較として VM / NTTP / AOT 共通で実装した。VM / NTTP 回帰テストと AOT live テストを追加。レビュー指摘により、束縛変数 LHS の文字列大小比較（`bytecode_exec.hpp` の `cmp_binding`）と、NTTP の文字列リテラル RHS に `root.` 接頭辞が含まれる場合に `strip_root` で削られる既存問題（#87）も修正した。
 
 - `fix: AOT の cg_truthy / value_empty が struct・unique_ptr の真偽を VM と逆に評価する問題を修正する（#48）` — `codegen_helpers.hpp` の `value_empty` と生成コードの `cg_truthy` を VM の `eval_var_truthy` / `do_inverted` と同じ型分類に統一。vector/map/set を `codegen_vector_like` / `codegen_map_like` / `codegen_set_like` で判定し、reflectable struct は `if` 偽・inverted 非空、unique_ptr など未対応型は `if` 偽・inverted 空とする。Glaze 非依存ビルドでは通常のアグリゲート構造体を非空扱いにし、重複する非 constexpr `to_sv` を削除して `value_empty` の定数式評価を維持。`cg_truthy` に unsupported string ガードと `codegen_c_string_pointer_v` を適用。live テストに struct・unique_ptr・forward_list の `#if` / `^` と no-glaze の constexpr / 直接ヘルパ検証を追加。
