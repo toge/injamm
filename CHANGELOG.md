@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `test: codegen のフィルタチェーン5個超拒否・4個正常の回帰テストを追加（#61）` — `test_codegen_badbc` に変数・raw 変数・if・セクションの5フィルタ超過で `injamm_codegen` が非ゼロ終了すること、4フィルタで正常に生成できることを確認する CLI ケースを追加。
+
 - `fix: SYNTAX.md / README の bare コンテナ例と {{root}} 単体の出力仕様を実装に合わせる（#52）` — bare vector 例のセクションキーを `{{#this}}` / `{{#items}}` から実際に反復される `{{#.}}`（close は `{{/.}}`）へ修正し、`this` やフィールド名では bare コンテナが反復されないことを明記。`{{root}}` 単体は文字列・`serializable_v` のスカラーのみ出力し、構造体・コンテナでは空出力になる仕様へドキュメントを修正（README の構文表にも反映）。あわせて AOT の `{{root}}` 生成を VM/NTTP と同一規則の `codegen_emit_root_value` に統一し、構造体・コンテナでは空出力にした。修正後の例を VM / NTTP 回帰テストと AOT live テストで固定。
 
 - `fix: CT パーサの深いネストで find_section_close が配列外参照を起こす問題を修正する（#51）` — `ct_parse.hpp` の `find_section_close` の深さ上限を VM と同じ 256（自分自身を含む）にし、上限超過時は `keys[depth]` を参照せず `syntax_error` "nesting too deep" をタグ終端位置で設定して探索を中止するようにした。`ct_parse_into` の深さ超過も例外ではなく `parse_error` へ変換し、パースエラー確定後は再帰展開を打ち切る。VM と同じエラーコード・メッセージ・位置を返す深さ 257/260 の NTTP 回帰テストと、`ct_parse_into` 直接の深さ超過エラーテストを追加し、README の `-fno-exceptions` 制約記述を更新。

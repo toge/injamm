@@ -1435,6 +1435,24 @@ int main(int argc, char** argv) {
     std::remove(out_path.c_str());
   }
 
+  // 21. issue #61: codegen のフィルタチェーン上限（5個目以降はエラー、4個は正常）
+  failures += run_reject_case(cli, "{{name | upper | lower | upper | lower | trim}}",
+                              "five string filters variable");
+  failures += run_reject_case(cli, "{{{name | upper | lower | upper | lower | trim}}}",
+                              "five string filters raw variable");
+  failures += run_reject_case(cli, "{{#if name | upper | lower | upper | lower | trim}}yes{{/if}}",
+                              "five string filters if");
+  failures += run_reject_case(cli, "{{#items | reverse | reverse | reverse | reverse | reverse}}{{this}}{{/items}}",
+                              "five section filters section");
+  failures += run_ok_case(cli, "{{name | upper | lower | upper | lower}}",
+                          "four string filters variable", "render(const T& data)");
+  failures += run_ok_case(cli, "{{{name | upper | lower | upper | lower}}}",
+                          "four string filters raw variable", "render(const T& data)");
+  failures += run_ok_case(cli, "{{#if name | upper | lower | upper | lower}}yes{{/if}}",
+                          "four string filters if", "render(const T& data)");
+  failures += run_ok_case(cli, "{{#items | reverse | reverse | reverse | reverse}}{{this}}{{/items}}",
+                          "four section filters section", "render(const T& data)");
+
   if (failures == 0) {
     std::cout << "codegen bad .bc rejected\n";
     return 0;
