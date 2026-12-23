@@ -210,7 +210,7 @@ struct ct_parse_context {
                                                        std::string_view close_key, std::size_t tag_start,
                                                        error_ctx& err, std::size_t& close_end,
                                                        bool close_is_exists = false) noexcept {
-  constexpr int max_depth = 256 + 1;  // VM max_nesting_depth と同等（+自分自身の 1）
+  constexpr int max_depth = 256;  // VM max_nesting_depth と同等（自分自身の分を含む）
   std::array<std::string_view, max_depth> keys{};
   std::array<std::size_t, max_depth>      starts{};
   std::array<bool, max_depth>             is_exists{};
@@ -292,11 +292,14 @@ struct ct_parse_context {
       } else if (auto parts = split_by_pipe(k); parts.size() > 1) {
         k = parts[0];
       }
-      if (depth < max_depth) {
-        keys[depth]      = k;
-        starts[depth]    = open_pos;
-        is_exists[depth] = nested_exists;
+      if (depth >= max_depth) {
+        if (err.ec == error_code::none)
+          err = error_ctx{tag_end + 2, error_code::syntax_error, "nesting too deep"};
+        return std::string_view::npos;
       }
+      keys[depth]      = k;
+      starts[depth]    = open_pos;
+      is_exists[depth] = nested_exists;
       ++depth;
       continue;
     }
@@ -308,11 +311,14 @@ struct ct_parse_context {
         k             = trim_sv(k.substr(7));
         nested_exists = true;
       }
-      if (depth < max_depth) {
-        keys[depth]      = k;
-        starts[depth]    = open_pos;
-        is_exists[depth] = nested_exists;
+      if (depth >= max_depth) {
+        if (err.ec == error_code::none)
+          err = error_ctx{tag_end + 2, error_code::syntax_error, "nesting too deep"};
+        return std::string_view::npos;
       }
+      keys[depth]      = k;
+      starts[depth]    = open_pos;
+      is_exists[depth] = nested_exists;
       ++depth;
       continue;
     }
@@ -363,7 +369,8 @@ template <std::size_t MaxChunks>
 constexpr void ct_parse_into(ct_parse_context<MaxChunks>& ctx, std::string_view tmpl,
                              bool trim_blocks = false, bool lstrip_blocks = false, int depth = 0) {
   if (depth > 256) {
-    if (std::is_constant_evaluated()) INJAMM_THROW(std::overflow_error("injamm: nesting too deep"));
+    if (ctx.tmpl.parse_error.ec == error_code::none)
+      ctx.tmpl.parse_error = error_ctx{0, error_code::syntax_error, "nesting too deep"};
     return;
   }
   auto getElseBody = [trim_blocks, lstrip_blocks](std::string_view body, std::size_t else_pos) {
@@ -382,6 +389,8 @@ constexpr void ct_parse_into(ct_parse_context<MaxChunks>& ctx, std::string_view 
 
   // -- メインループ: テンプレート全体を走査しながらタグを解析する --
   while (pos < tmpl.size()) {
+    /** ネスト超過など致命的なパースエラー後は再帰展開・走査を続けない（最初のエラーを保持） */
+    if (ctx.tmpl.parse_error.ec != error_code::none) return;
     /** @brief {# ... #} コメントをスキップ（{{# はセクション/if タグなので除外） */
     auto comment_start = constexpr_find(tmpl, "{#", pos);
     while (comment_start != std::string_view::npos && comment_start > 0 && tmpl[comment_start - 1] == '{') {

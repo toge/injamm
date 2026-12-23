@@ -599,7 +599,7 @@ Wasm など例外が利用できない環境でも使用できます（frozencha
 
 - **実装**: `config.hpp` で `__cpp_exceptions` 未定義（`-fno-exceptions`）時に `INJAMM_HAS_EXCEPTIONS=0`、`INJAMM_THROW` は `__builtin_trap()`（wasm では `unreachable`）/ `std::abort()` に展開。`bytecode_io.hpp` の `try_reserve`/`try_assign` は `INJAMM_HAS_EXCEPTIONS` で分岐（有効時は `try/catch`、無効時は `max_size` チェック）。`serialize_value.hpp` の `vformat` も `HAS_EXCEPTIONS` で `try/catch` を分岐。
 - **全ビルドで有効な機能**: `format`（`std::format`/`fmt`）と `enum`（`enchantum`）は `-fno-exceptions` でも有効（`ENCHANTUM_THROW=trap` にフォールバック）。`format` の不正な指定子は `vformat` 前に型ごとの文法（幅・精度・型文字の組み合わせ）を検証して `invalid_format` を返します。
-- **制約（`-fno-exceptions` 時）**: NTTP のチャンク溢れ（`ct_parsed_template` 容量超過）やネスト深度超過の診断は `trap/abort` に劣化（`MaxChunks = Tmpl.size()+1` で通常到達不能のため実害は軽微）。`vector::reserve` の OOM は `syntax_error` ではなく `trap/abort`（事前の `max_*` チェックで不正バイト列の多くは `syntax_error` で弾かれます）。
+- **制約（`-fno-exceptions` 時）**: NTTP のチャンク溢れ（`ct_parsed_template` 容量超過）の診断は `trap/abort` に劣化（`MaxChunks = Tmpl.size()+1` で通常到達不能のため実害は軽微）。ネスト深度超過は `-fno-exceptions` でも `syntax_error` として返します。`vector::reserve` の OOM は `syntax_error` ではなく `trap/abort`（事前の `max_*` チェックで不正バイト列の多くは `syntax_error` で弾かれます）。
 
 ```bash
 # 通常ビルド（例外有効）

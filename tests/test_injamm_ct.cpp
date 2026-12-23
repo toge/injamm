@@ -2578,3 +2578,56 @@ TEST_CASE("ct_comment_multiple", "[injamm][ct][comment]") {
   REQUIRE(r.has_value());
   CHECK(*r == "beforeAliceafter");
 }
+
+#define INJAMM_TEST_NEST_R4(x) x x x x
+#define INJAMM_TEST_NEST_R16(x) INJAMM_TEST_NEST_R4(INJAMM_TEST_NEST_R4(x))
+#define INJAMM_TEST_NEST_R64(x) INJAMM_TEST_NEST_R4(INJAMM_TEST_NEST_R16(x))
+#define INJAMM_TEST_NEST_R256(x) INJAMM_TEST_NEST_R64(INJAMM_TEST_NEST_R4(x))
+#define INJAMM_TEST_SEC_OPEN "{{#x}}"
+#define INJAMM_TEST_SEC_CLOSE "{{/x}}"
+#define INJAMM_TEST_INV_OPEN "{{^x}}"
+#define INJAMM_TEST_IF_OPEN "{{#if x}}"
+#define INJAMM_TEST_IF_CLOSE "{{/if}}"
+
+TEST_CASE("ct deep nesting rejected with syntax_error", "[injamm][ct][nesting]") {
+  CtUser data{"Alice", 30};
+  auto   check = [&]<injamm::fixed_string Tmpl>(std::size_t expected_pos) {
+    auto ct = injamm::render<Tmpl>(data);
+    REQUIRE_FALSE(ct.has_value());
+    CHECK(ct.error().ec == injamm::error_code::syntax_error);
+    /** VM の compile_section / compile_if が 257 段目のタグ終端で返す位置と一致 */
+    CHECK(ct.error().position == expected_pos);
+    CHECK(ct.error().custom_error_message == "nesting too deep");
+  };
+  check.operator()<injamm::fixed_string(INJAMM_TEST_NEST_R256(INJAMM_TEST_SEC_OPEN) INJAMM_TEST_SEC_OPEN
+                                        "Y" INJAMM_TEST_SEC_CLOSE INJAMM_TEST_NEST_R256(INJAMM_TEST_SEC_CLOSE))>(1542);
+  check.operator()<injamm::fixed_string(INJAMM_TEST_NEST_R256(INJAMM_TEST_SEC_OPEN)
+                                        INJAMM_TEST_NEST_R4(INJAMM_TEST_SEC_OPEN) "Y"
+                                        INJAMM_TEST_NEST_R4(INJAMM_TEST_SEC_CLOSE)
+                                        INJAMM_TEST_NEST_R256(INJAMM_TEST_SEC_CLOSE))>(1542);
+  check.operator()<injamm::fixed_string(INJAMM_TEST_NEST_R256(INJAMM_TEST_INV_OPEN)
+                                        INJAMM_TEST_NEST_R4(INJAMM_TEST_INV_OPEN) "Y"
+                                        INJAMM_TEST_NEST_R4(INJAMM_TEST_SEC_CLOSE)
+                                        INJAMM_TEST_NEST_R256(INJAMM_TEST_SEC_CLOSE))>(1542);
+  check.operator()<injamm::fixed_string(INJAMM_TEST_NEST_R256(INJAMM_TEST_IF_OPEN) INJAMM_TEST_IF_OPEN
+                                        "Y" INJAMM_TEST_IF_CLOSE INJAMM_TEST_NEST_R256(INJAMM_TEST_IF_CLOSE))>(2313);
+  check.operator()<injamm::fixed_string(INJAMM_TEST_NEST_R256(INJAMM_TEST_IF_OPEN)
+                                        INJAMM_TEST_NEST_R4(INJAMM_TEST_IF_OPEN) "Y"
+                                        INJAMM_TEST_NEST_R4(INJAMM_TEST_IF_CLOSE)
+                                        INJAMM_TEST_NEST_R256(INJAMM_TEST_IF_CLOSE))>(2313);
+
+  injamm::detail::ct_parse_context<8> ctx;
+  injamm::detail::ct_parse_into(ctx, "x", false, false, 257);
+  CHECK(ctx.tmpl.parse_error.ec == injamm::error_code::syntax_error);
+  CHECK(ctx.tmpl.parse_error.custom_error_message == "nesting too deep");
+}
+
+#undef INJAMM_TEST_NEST_R4
+#undef INJAMM_TEST_NEST_R16
+#undef INJAMM_TEST_NEST_R64
+#undef INJAMM_TEST_NEST_R256
+#undef INJAMM_TEST_SEC_OPEN
+#undef INJAMM_TEST_SEC_CLOSE
+#undef INJAMM_TEST_INV_OPEN
+#undef INJAMM_TEST_IF_OPEN
+#undef INJAMM_TEST_IF_CLOSE
