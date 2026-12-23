@@ -667,7 +667,7 @@ constexpr void ct_parse_into(ct_parse_context<MaxChunks>& ctx, std::string_view 
         auto expr_raw = key.size() > 2 ? trim_sv(key.substr(3)) : std::string_view{};
 
         /** フィルタチェーンの解析 */
-        auto parts = split_by_pipe(expr_raw);
+        auto parts = split_by_pipe(expr_raw, /*allow_logical_or=*/true);
         if (parts.overflow) {
           if (ctx.tmpl.parse_error.ec == error_code::none)
             ctx.tmpl.parse_error = error_ctx{tag_start, error_code::syntax_error, "too many filters"};

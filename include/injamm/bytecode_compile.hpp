@@ -1196,7 +1196,7 @@ class bc_compiler {
     };
 
     auto expr_trimmed = trim_sv(expr_full);
-    auto parts        = split_by_pipe(expr_trimmed);
+    auto parts        = split_by_pipe(expr_trimmed, /*allow_logical_or=*/true);
     if (parts.overflow) {
       bc_.error = error_ctx{tag_start, error_code::syntax_error, "too many filters"};
       return;
@@ -1238,7 +1238,8 @@ class bc_compiler {
       return true;
     };
 
-    /** 論理式はフィルタ区切りを除いた条件式部分で判定する（RHS のフィルタを演算子として誤認しない） */
+    /** 論理式はフィルタ区切りを除いた条件式部分で判定する（RHS にフィルタ部を混入させない。
+     *  論理式のフィルタは構文検証のみ行い、評価時は適用しない） */
     if (auto or_pos = find_unquoted(expr, "||"); or_pos != std::string_view::npos) {
       if (emit_simple_logic(bc_opcode::emit_if_or, expr.substr(0, or_pos), expr.substr(or_pos + 2))) {
         return;
