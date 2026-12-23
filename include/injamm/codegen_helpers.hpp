@@ -1344,6 +1344,19 @@ inline void html_escape_append_value(Buffer& out, V const& v) {
   }
 }
 
+/** @brief `{{root}}` 単体の出力を VM/NTTP の handle_emit_at_root と同一規則にする
+ *  @details 文字列系は HTML エスケープ、`serializable_v` のスカラーは raw シリアライズ、
+ *           構造体・コンテナ・optional などそれ以外の型は何も出力しない。 */
+template <class Buffer, class V>
+inline void codegen_emit_root_value(Buffer& out, V const& v) {
+  using U = std::remove_cvref_t<V>;
+  if constexpr (std::is_same_v<U, std::string> || std::is_same_v<U, std::string_view> || codegen_c_string_pointer_v<U>) {
+    html_escape_append_value(out, v);
+  } else if constexpr (std::is_integral_v<U> || std::is_floating_point_v<U> || std::is_enum_v<U>) {
+    append_value(out, v);
+  }
+}
+
 /** @brief フィルタ入力用に任意の値を _filtered へロードする（optional 展開・Glaze 有無の双方に対応） */
 template <class V>
 inline void codegen_load_filtered(std::string& out, V const& v) {

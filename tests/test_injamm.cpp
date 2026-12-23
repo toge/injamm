@@ -4419,3 +4419,60 @@ TEST_CASE("filter limit preserves first parse error", "[filter][parity][error]")
   check.operator()<"{{#items | reverse | reverse | reverse | reverse | take(1)}}{{name | nonexistent}}{{/items}}">(injamm::error_code::syntax_error);
   check.operator()<"{{#if name | upper | lower | upper | lower | upper}}{{name | nonexistent}}{{/if}}">(injamm::error_code::syntax_error);
 }
+
+TEST_CASE("doc bare vector section examples", "[injamm][section]") {
+  auto rs = injamm::engine<std::vector<int>>("{{#. | stride(1,1) | skip(1)}}{{this}}{{/.}}").render(
+      std::vector<int>{1, 2, 3, 4, 5, 6});
+  REQUIRE(rs.has_value());
+  CHECK(*rs == "35");
+
+  auto r = injamm::engine<std::vector<int>>("{{#. | reverse | take(2)}}[{{loop.index}}:{{this}}]{{/.}}").render(
+      std::vector<int>{1, 2, 3, 4, 5});
+  REQUIRE(r.has_value());
+  CHECK(*r == "[0:5][1:4]");
+
+  auto r2 = injamm::engine<std::vector<std::string>>("{{#. | join(\", \")}}{{this}}{{/.}}").render(
+      std::vector<std::string>{"a", "b", "c"});
+  REQUIRE(r2.has_value());
+  CHECK(*r2 == "a, b, c");
+
+  auto r2b = injamm::engine<std::vector<std::string>>(
+                 "{{#. | join(\", \")}}{{#if loop.is_last}}{{#continue}}{{/if}}{{this}}{{/.}}")
+                 .render(std::vector<std::string>{"a", "b", "c"});
+  REQUIRE(r2b.has_value());
+  CHECK(*r2b == "a, b");
+
+  auto r2c = injamm::engine<std::vector<int>>(
+                 "{{#. | join(\", \")}}<{{this}}>{{#if loop.index == 1}}{{#continue}}{{/if}}{{/.}}")
+                 .render(std::vector<int>{1, 2, 3});
+  REQUIRE(r2c.has_value());
+  CHECK(*r2c == "<1>, <3>");
+
+  auto r2d = injamm::engine<std::vector<int>>("{{#. | join(\"|\")}}{{this}}{{/.}}").render(std::vector<int>{1, 2, 3});
+  REQUIRE(r2d.has_value());
+  CHECK(*r2d == "1|2|3");
+
+  auto r3 = injamm::engine<std::vector<int>>("{{#. | stride(2,1)}}{{this}} {{/.}}").render(std::vector<int>{1, 2, 3, 4, 5});
+  REQUIRE(r3.has_value());
+  CHECK(*r3 == "1 2 4 5 ");
+
+  /** bare コンテナは this / フィールド名では反復されない */
+  auto unwrapped = injamm::engine<std::vector<int>>("{{#this}}{{this}}{{/this}}").render(std::vector<int>{1, 2, 3});
+  REQUIRE(unwrapped.has_value());
+  CHECK(unwrapped->empty());
+}
+
+TEST_CASE("doc root output spec", "[injamm][root]") {
+  auto str_root = injamm::engine<std::string>("{{root}}").render(std::string{"<a>"});
+  REQUIRE(str_root.has_value());
+  CHECK(*str_root == "&lt;a&gt;");
+
+  auto int_root = injamm::engine<int>("{{root}}").render(42);
+  REQUIRE(int_root.has_value());
+  CHECK(*int_root == "42");
+
+  BcRootData struct_root;
+  auto       empty = injamm::engine<BcRootData>("app: {{root}}").render(struct_root);
+  REQUIRE(empty.has_value());
+  CHECK(*empty == "app: ");
+}
