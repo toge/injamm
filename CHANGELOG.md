@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `fix: if の比較演算子検出が RHS 文字列リテラル内の演算子を優先し誤判定する問題を修正する（#49）` — `parse.hpp` に引用符内とエスケープを無視して最左位置の比較演算子を検出する `find_compare_operator` と、論理演算子用の `find_unquoted` を追加。VM (`bytecode_compile.hpp`) と NTTP (`bytecode_ct_compile.hpp`) の比較・論理式解析をこれに統一し、`{{#if s < "a==b"}}` や `{{#if s == "a||b"}}` が正しく評価されるようにした。あわせて文字列同士の `<` / `<=` / `>` / `>=` を辞書順比較として VM / NTTP / AOT 共通で実装した。VM / NTTP 回帰テストと AOT live テストを追加。レビュー指摘により、束縛変数 LHS の文字列大小比較（`bytecode_exec.hpp` の `cmp_binding`）と、NTTP の文字列リテラル RHS に `root.` 接頭辞が含まれる場合に `strip_root` で削られる既存問題（#87）も修正した。
+
 - `fix: AOT の cg_truthy / value_empty が struct・unique_ptr の真偽を VM と逆に評価する問題を修正する（#48）` — `codegen_helpers.hpp` の `value_empty` と生成コードの `cg_truthy` を VM の `eval_var_truthy` / `do_inverted` と同じ型分類に統一。vector/map/set を `codegen_vector_like` / `codegen_map_like` / `codegen_set_like` で判定し、reflectable struct は `if` 偽・inverted 非空、unique_ptr など未対応型は `if` 偽・inverted 空とする。Glaze 非依存ビルドでは通常のアグリゲート構造体を非空扱いにし、重複する非 constexpr `to_sv` を削除して `value_empty` の定数式評価を維持。`cg_truthy` に unsupported string ガードと `codegen_c_string_pointer_v` を適用。live テストに struct・unique_ptr・forward_list の `#if` / `^` と no-glaze の constexpr / 直接ヘルパ検証を追加。
 
 - `fix: AOT 生成コードが mod(0)/div(0)/不正 format のエラーを握り潰し VM と結果が分岐する問題を修正する（#47）` — `codegen_helpers.hpp` の `filter_int_mod` / `filter_int_div` / `codegen_load_filtered_formatted` を `std::expected<void, error_ctx>` 返却に変更し、VM と同じ `division_by_zero` / `invalid_format` を返すよう修正（no-glaze の `format` は例外有無に関らず事前書式検証で `invalid_format` を返し、`const char*` にも対応）。`util/injamm_codegen.cpp` はフィルタ呼び出しのエラーを制御チャネル経由で伝播し、不正 format のエラーを握り潰さない。`test_codegen_nosimd` / `test_codegen_noglaze` の直接テストと、mod(0)・div(0)・format(".2z")・セクション else 内・`const char*` format の live テストを追加。

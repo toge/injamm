@@ -1123,8 +1123,8 @@ class bc_compiler {
     struct depth_guard { int* p; ~depth_guard() { --*p; } } guard{&nesting_depth_};
     /** 定数条件の最適化: リテラル整数はコンパイル時に真偽判定し、到達不可能な分岐をスキップ */
     if (expr_full.find('|') == std::string_view::npos &&
-        expr_full.find("||") == std::string_view::npos &&
-        expr_full.find("&&") == std::string_view::npos) {
+        find_unquoted(expr_full, "||") == std::string_view::npos &&
+        find_unquoted(expr_full, "&&") == std::string_view::npos) {
       auto check_expr = trim_sv(expr_full);
       bool negate = false;
       if (check_expr.starts_with("!")) {
@@ -1220,12 +1220,12 @@ class bc_compiler {
       return true;
     };
 
-    if (auto or_pos = expr_trimmed.find("||"); or_pos != std::string_view::npos) {
+    if (auto or_pos = find_unquoted(expr_trimmed, "||"); or_pos != std::string_view::npos) {
       if (emit_simple_logic(bc_opcode::emit_if_or, expr_trimmed.substr(0, or_pos), expr_trimmed.substr(or_pos + 2))) {
         return;
       }
     }
-    if (auto and_pos = expr_trimmed.find("&&"); and_pos != std::string_view::npos) {
+    if (auto and_pos = find_unquoted(expr_trimmed, "&&"); and_pos != std::string_view::npos) {
       if (emit_simple_logic(bc_opcode::emit_if_and, expr_trimmed.substr(0, and_pos), expr_trimmed.substr(and_pos + 2))) {
         return;
       }
@@ -1259,33 +1259,10 @@ class bc_compiler {
     if (has_filters_local) {
       /* フィルタがある場合は比較演算子は使えない */
     } else {
-      struct compare_token {
-        std::string_view token;
-        bc_opcode op;
-      };
-      auto constexpr compare_tokens = std::array{
-        compare_token{"==", bc_opcode::emit_if_eq},
-        compare_token{"!=", bc_opcode::emit_if_ne},
-        compare_token{">=", bc_opcode::emit_if_gte},
-        compare_token{"<=", bc_opcode::emit_if_lte},
-        compare_token{">", bc_opcode::emit_if_gt},
-        compare_token{"<", bc_opcode::emit_if_lt},
-      };
-
-      auto compare_token_it = compare_tokens.end();
-      auto op_pos = std::string_view::npos;
-      for (auto it = compare_tokens.begin(); it != compare_tokens.end(); ++it) {
-        auto const pos = expr.find(it->token);
-        if (pos != std::string_view::npos) {
-          compare_token_it = it;
-          op_pos = pos;
-          break;
-        }
-      }
-
-      if (compare_token_it != compare_tokens.end()) {
-        auto lhs = trim_sv(expr.substr(0, op_pos));
-        auto rhs = trim_sv(expr.substr(op_pos + compare_token_it->token.size()));
+      auto const cmp = find_compare_operator(expr);
+      if (cmp.pos != std::string_view::npos) {
+        auto lhs = trim_sv(expr.substr(0, cmp.pos));
+        auto rhs = trim_sv(expr.substr(cmp.pos + cmp.token.size()));
         /** 右辺を整数リテラルとして解釈 */
         auto lit_val = parse_int_literal(rhs);
         if (!lhs.empty() && !rhs.empty()) {
@@ -1359,7 +1336,7 @@ class bc_compiler {
           }
 
           if (cmp_ref.compare_rhs_kind != compare_operand_kind::none) {
-            bc_.add_instruction(compare_token_it->op, 0, cmp_idx);
+            bc_.add_instruction(cmp.op, 0, cmp_idx);
             compare_op = bc_opcode::halt; /* dummy: 後続の emit_if 発行を抑止する */
           }
         }

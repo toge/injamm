@@ -358,17 +358,6 @@ constexpr ct_parsed_template<N> resolve_field_indices(ct_parsed_template<N> tmpl
   if constexpr (ct_glz_reflectable<T>) {
     constexpr auto count = glz::reflect<T>::size;
 
-    /** 比較演算子トークン（長さの多い順に並べて誤マッチを避ける） */
-    struct compare_entry { std::string_view token; bc_opcode op; };
-    constexpr auto compare_tokens = std::array{
-      compare_entry{"==", bc_opcode::emit_if_eq},
-      compare_entry{"!=", bc_opcode::emit_if_ne},
-      compare_entry{">=", bc_opcode::emit_if_gte},
-      compare_entry{"<=", bc_opcode::emit_if_lte},
-      compare_entry{">",  bc_opcode::emit_if_gt},
-      compare_entry{"<",  bc_opcode::emit_if_lt},
-    };
-
     for (std::size_t i = 0; i < tmpl.size; ++i) {
       auto& idx = tmpl.field_indices[i];
       auto kind = tmpl.kinds[i];
@@ -380,147 +369,144 @@ constexpr ct_parsed_template<N> resolve_field_indices(ct_parsed_template<N> tmpl
       /** if_else チャンクの比較演算子解析（enum 文字列→int 解決） */
       if (kind == ct_chunk_kind::if_else) {
         auto expr = tmpl.texts[i];
-        for (auto const& cmp : compare_tokens) {
-          auto op_pos = constexpr_find(expr, cmp.token);
-          if (op_pos == std::string_view::npos) continue;
-          auto lhs = trim_sv(expr.substr(0, op_pos));
-          auto rhs = trim_sv(expr.substr(op_pos + cmp.token.size()));
-          if (lhs.empty() || rhs.empty()) break;
+        auto const cmp = find_compare_operator(expr);
+        if (cmp.pos != std::string_view::npos) {
+          auto lhs = trim_sv(expr.substr(0, cmp.pos));
+          auto rhs = trim_sv(expr.substr(cmp.pos + cmp.token.size()));
+          do {
+            if (lhs.empty() || rhs.empty()) break;
 
-          /** LHS フィールドインデックスを検索 */
-          int lhs_idx = -1;
-          [&]<std::size_t... I>(std::index_sequence<I...>) {
-            (([&] {
-               if (std::string_view{glz::reflect<T>::keys[I]} == lhs) {
-                 lhs_idx = static_cast<int>(I);
-               }
-             }()),
-             ...);
-          }(std::make_index_sequence<count>{});
-
-          /** LHS がルート型に実在しなくても比較チャンクに落とす:
-           *  ループ要素 / special（loop.* 等）は実行時 VM が解決する（field_index = -1 は走査） */
-
-          /** RHS が文字列リテラルの場合: enum 解決を試みる（special 左辺は enum 解決スキップ） */
-          auto str_lit = parse_string_literal(rhs);
-          bool resolved = false;
-          bool lhs_is_enum = false;
-          if (str_lit && lhs_idx >= 0) {
+            /** LHS フィールドインデックスを検索 */
+            int lhs_idx = -1;
             [&]<std::size_t... I>(std::index_sequence<I...>) {
               (([&] {
-                 if (static_cast<std::size_t>(lhs_idx) != I) return;
-                 using FT = glz_field_t<T, I>;
-                 if constexpr (std::is_enum_v<FT>) {
-                   lhs_is_enum = true;
-#ifndef INJAMM_NO_ENUM_REGISTRY
-                   if (auto ev = enum_name_to_underlying<FT>(std::string_view{str_lit->data(), str_lit->size()})) {
-                     using U = std::underlying_type_t<FT>;
-                     bool fits_int = false;
-                     if constexpr (std::is_unsigned_v<U>) {
-                       fits_int = static_cast<unsigned long long>(*ev) <=
-                                  static_cast<unsigned long long>(std::numeric_limits<int>::max());
-                     } else {
-                       auto const sv_i = static_cast<long long>(*ev);
-                       fits_int = sv_i >= static_cast<long long>(std::numeric_limits<int>::min()) &&
-                                  sv_i <= static_cast<long long>(std::numeric_limits<int>::max());
-                     }
-                     if (fits_int) {
-                       tmpl.texts[i]            = lhs;
-                       tmpl.flags[i]            = static_cast<std::uint8_t>(cmp.op);
-                       tmpl.int_filters[i][0]   = int_filter_entry{int_filter::eq, static_cast<int>(*ev)};
-                       tmpl.int_filter_count[i] = 1;
-                       idx                      = lhs_idx;
-                       resolved                 = true;
-                     }
-                   }
-#endif
+                 if (std::string_view{glz::reflect<T>::keys[I]} == lhs) {
+                   lhs_idx = static_cast<int>(I);
                  }
                }()),
                ...);
             }(std::make_index_sequence<count>{});
-          }
-          if (resolved) break;
 
-          /** 文字列リテラル比較（int 範囲外 64bit enum の列挙子名比較も string_literal 経由で
-           *  実行時に enum_name_to_underlying で解決する。空文字リテラルも has_value で区別） */
-          if (!resolved &&
-              (lhs_is_enum || cmp.op == bc_opcode::emit_if_eq || cmp.op == bc_opcode::emit_if_ne) &&
-              str_lit) {
-            auto rhs_unescaped = rhs.substr(1, rhs.size() - 2);
-            tmpl.texts[i] = lhs;
-            tmpl.flags[i] = static_cast<std::uint8_t>(cmp.op);
-            tmpl.compare_rhs_strs[i] = rhs_unescaped;
-            tmpl.compare_rhs_has_value[i] = 1;
-            tmpl.compare_rhs_str_escapes[i] = (constexpr_find(rhs_unescaped, '\\') != std::string_view::npos) ? 1 : 0;
-            idx = lhs_idx;
+            /** LHS がルート型に実在しなくても比較チャンクに落とす:
+             *  ループ要素 / special（loop.* 等）は実行時 VM が解決する（field_index = -1 は走査） */
+
+            /** RHS が文字列リテラルの場合: enum 解決を試みる（special 左辺は enum 解決スキップ） */
+            auto str_lit = parse_string_literal(rhs);
+            bool resolved = false;
+            if (str_lit && lhs_idx >= 0) {
+              [&]<std::size_t... I>(std::index_sequence<I...>) {
+                (([&] {
+                   if (static_cast<std::size_t>(lhs_idx) != I) return;
+                   using FT = glz_field_t<T, I>;
+                   if constexpr (std::is_enum_v<FT>) {
+  #ifndef INJAMM_NO_ENUM_REGISTRY
+                     if (auto ev = enum_name_to_underlying<FT>(std::string_view{str_lit->data(), str_lit->size()})) {
+                       using U = std::underlying_type_t<FT>;
+                       bool fits_int = false;
+                       if constexpr (std::is_unsigned_v<U>) {
+                         fits_int = static_cast<unsigned long long>(*ev) <=
+                                    static_cast<unsigned long long>(std::numeric_limits<int>::max());
+                       } else {
+                         auto const sv_i = static_cast<long long>(*ev);
+                         fits_int = sv_i >= static_cast<long long>(std::numeric_limits<int>::min()) &&
+                                    sv_i <= static_cast<long long>(std::numeric_limits<int>::max());
+                       }
+                       if (fits_int) {
+                         tmpl.texts[i]            = lhs;
+                         tmpl.flags[i]            = static_cast<std::uint8_t>(cmp.op);
+                         tmpl.int_filters[i][0]   = int_filter_entry{int_filter::eq, static_cast<int>(*ev)};
+                         tmpl.int_filter_count[i] = 1;
+                         idx                      = lhs_idx;
+                         resolved                 = true;
+                       }
+                     }
+  #endif
+                   }
+                 }()),
+                 ...);
+              }(std::make_index_sequence<count>{});
+            }
+            if (resolved) break;
+
+            /** 文字列リテラル比較（int 範囲外 64bit enum の列挙子名比較も string_literal 経由で
+             *  実行時に enum_name_to_underlying で解決する。空文字リテラルも has_value で区別） */
+            if (!resolved && str_lit) {
+              auto rhs_unescaped = rhs.substr(1, rhs.size() - 2);
+              tmpl.texts[i] = lhs;
+              tmpl.flags[i] = static_cast<std::uint8_t>(cmp.op);
+              tmpl.compare_rhs_strs[i] = rhs_unescaped;
+              tmpl.compare_rhs_has_value[i] = 1;
+              tmpl.compare_rhs_str_escapes[i] = (constexpr_find(rhs_unescaped, '\\') != std::string_view::npos) ? 1 : 0;
+              idx = lhs_idx;
+              break;
+            }
+
+            /** 数値比較: RHS を整数リテラルとして解釈し int_filters に格納 */
+            if (!resolved && (cmp.op == bc_opcode::emit_if_gt || cmp.op == bc_opcode::emit_if_gte ||
+                              cmp.op == bc_opcode::emit_if_lt || cmp.op == bc_opcode::emit_if_lte ||
+                              cmp.op == bc_opcode::emit_if_eq || cmp.op == bc_opcode::emit_if_ne)) {
+              if (auto int_val = parse_int_literal(rhs)) {
+                tmpl.texts[i] = lhs;
+                tmpl.flags[i] = static_cast<std::uint8_t>(cmp.op);
+                tmpl.int_filters[i][0] = int_filter_entry{int_filter::eq, *int_val};
+                tmpl.int_filter_count[i] = 1;
+                tmpl.compare_rhs_has_value[i] = 1;
+                idx = lhs_idx;
+                break;
+              }
+            }
+
+            /** 64bit 整数リテラル（int 範囲外）。double へ丸めずテキストで保持する */
+            if (!resolved && (cmp.op == bc_opcode::emit_if_gt || cmp.op == bc_opcode::emit_if_gte ||
+                              cmp.op == bc_opcode::emit_if_lt || cmp.op == bc_opcode::emit_if_lte ||
+                              cmp.op == bc_opcode::emit_if_eq || cmp.op == bc_opcode::emit_if_ne)) {
+              std::uint8_t int_kind = 0;
+              if (long long i64 = 0; parse_int_strict(rhs, i64)) {
+                int_kind = 1;
+              } else if (unsigned long long u64 = 0; parse_u64_strict(rhs, u64)) {
+                int_kind = 2;
+              }
+              if (int_kind != 0) {
+                tmpl.texts[i] = lhs;
+                tmpl.flags[i] = static_cast<std::uint8_t>(cmp.op);
+                tmpl.compare_rhs_strs[i] = rhs;
+                tmpl.compare_rhs_has_value[i] = 1;
+                tmpl.compare_rhs_int_kinds[i] = int_kind;
+                idx = lhs_idx;
+                break;
+              }
+            }
+
+            /** 数値比較: RHS を浮動小数リテラルとして解釈（{{#if price == 19.99}}。整数は上で吸収済み） */
+            if (!resolved && (cmp.op == bc_opcode::emit_if_gt || cmp.op == bc_opcode::emit_if_gte ||
+                              cmp.op == bc_opcode::emit_if_lt || cmp.op == bc_opcode::emit_if_lte ||
+                              cmp.op == bc_opcode::emit_if_eq || cmp.op == bc_opcode::emit_if_ne)) {
+              if (double flt_val = 0.0; parse_float_strict(rhs, flt_val)) {
+                tmpl.texts[i] = lhs;
+                tmpl.flags[i] = static_cast<std::uint8_t>(cmp.op);
+                tmpl.compare_rhs_floats[i] = flt_val;
+                tmpl.compare_rhs_is_floats[i] = 1;
+                tmpl.compare_rhs_has_value[i] = 1;
+                idx = lhs_idx;
+                break;
+              }
+            }
+
+            /** 変数 RHS（数値/文字列リテラルでない）: 実行時解決に委ねる。
+             *  VM handle_emit_if_cmp の変数 RHS と同一規則（this / loop.* / loop.parent.* /
+             *  非ルート変数も実行時に解決される）。to_bytecode が classify_special_var で
+             *  this_ / loop_special / parent_loop_special 種別へ分類する。 */
+            if (!str_lit) {
+              tmpl.texts[i]             = lhs;
+              tmpl.flags[i]             = static_cast<std::uint8_t>(cmp.op);
+              tmpl.compare_rhs_strs[i]  = rhs;
+              tmpl.compare_rhs_is_vars[i] = true;
+              tmpl.compare_rhs_has_value[i] = 1;
+              idx = lhs_idx;
+              break;
+            }
             break;
-          }
-
-          /** 数値比較: RHS を整数リテラルとして解釈し int_filters に格納 */
-          if (!resolved && (cmp.op == bc_opcode::emit_if_gt || cmp.op == bc_opcode::emit_if_gte ||
-                            cmp.op == bc_opcode::emit_if_lt || cmp.op == bc_opcode::emit_if_lte ||
-                            cmp.op == bc_opcode::emit_if_eq || cmp.op == bc_opcode::emit_if_ne)) {
-            if (auto int_val = parse_int_literal(rhs)) {
-              tmpl.texts[i] = lhs;
-              tmpl.flags[i] = static_cast<std::uint8_t>(cmp.op);
-              tmpl.int_filters[i][0] = int_filter_entry{int_filter::eq, *int_val};
-              tmpl.int_filter_count[i] = 1;
-              tmpl.compare_rhs_has_value[i] = 1;
-              idx = lhs_idx;
-              break;
-            }
-          }
-
-          /** 64bit 整数リテラル（int 範囲外）。double へ丸めずテキストで保持する */
-          if (!resolved && (cmp.op == bc_opcode::emit_if_gt || cmp.op == bc_opcode::emit_if_gte ||
-                            cmp.op == bc_opcode::emit_if_lt || cmp.op == bc_opcode::emit_if_lte ||
-                            cmp.op == bc_opcode::emit_if_eq || cmp.op == bc_opcode::emit_if_ne)) {
-            std::uint8_t int_kind = 0;
-            if (long long i64 = 0; parse_int_strict(rhs, i64)) {
-              int_kind = 1;
-            } else if (unsigned long long u64 = 0; parse_u64_strict(rhs, u64)) {
-              int_kind = 2;
-            }
-            if (int_kind != 0) {
-              tmpl.texts[i] = lhs;
-              tmpl.flags[i] = static_cast<std::uint8_t>(cmp.op);
-              tmpl.compare_rhs_strs[i] = rhs;
-              tmpl.compare_rhs_has_value[i] = 1;
-              tmpl.compare_rhs_int_kinds[i] = int_kind;
-              idx = lhs_idx;
-              break;
-            }
-          }
-
-          /** 数値比較: RHS を浮動小数リテラルとして解釈（{{#if price == 19.99}}。整数は上で吸収済み） */
-          if (!resolved && (cmp.op == bc_opcode::emit_if_gt || cmp.op == bc_opcode::emit_if_gte ||
-                            cmp.op == bc_opcode::emit_if_lt || cmp.op == bc_opcode::emit_if_lte ||
-                            cmp.op == bc_opcode::emit_if_eq || cmp.op == bc_opcode::emit_if_ne)) {
-            if (double flt_val = 0.0; parse_float_strict(rhs, flt_val)) {
-              tmpl.texts[i] = lhs;
-              tmpl.flags[i] = static_cast<std::uint8_t>(cmp.op);
-              tmpl.compare_rhs_floats[i] = flt_val;
-              tmpl.compare_rhs_is_floats[i] = 1;
-              tmpl.compare_rhs_has_value[i] = 1;
-              idx = lhs_idx;
-              break;
-            }
-          }
-
-          /** 変数 RHS（数値/文字列リテラルでない）: 実行時解決に委ねる。
-           *  VM handle_emit_if_cmp の変数 RHS と同一規則（this / loop.* / loop.parent.* /
-           *  非ルート変数も実行時に解決される）。to_bytecode が classify_special_var で
-           *  this_ / loop_special / parent_loop_special 種別へ分類する。 */
-          if (!str_lit) {
-            tmpl.texts[i]             = lhs;
-            tmpl.flags[i]             = static_cast<std::uint8_t>(cmp.op);
-            tmpl.compare_rhs_strs[i]  = rhs;
-            tmpl.compare_rhs_is_vars[i] = true;
-            tmpl.compare_rhs_has_value[i] = 1;
-            idx = lhs_idx;
-            break;
-          }
-          break;
+          } while (false);
         }
       }
 
@@ -1050,7 +1036,7 @@ consteval void compile_chunk_range(Builder& b, ct_parsed_template<N> const& chun
       bool has_logic = false;
       bc_opcode logic_op = bc_opcode::emit_if_and;
       std::uint32_t logic_lhs = 0, logic_rhs = 0;
-      if (auto p = constexpr_find(expr_trimmed, "||"); p != std::string_view::npos) {
+      if (auto p = find_unquoted(expr_trimmed, "||"); p != std::string_view::npos) {
         auto l = trim_sv(expr_trimmed.substr(0, p));
         auto r = trim_sv(expr_trimmed.substr(p + 2));
         if (!l.empty() && !r.empty()) {
@@ -1059,7 +1045,7 @@ consteval void compile_chunk_range(Builder& b, ct_parsed_template<N> const& chun
           logic_op  = bc_opcode::emit_if_or;
           has_logic = true;
         }
-      } else if (auto p = constexpr_find(expr_trimmed, "&&"); p != std::string_view::npos) {
+      } else if (auto p = find_unquoted(expr_trimmed, "&&"); p != std::string_view::npos) {
         auto l = trim_sv(expr_trimmed.substr(0, p));
         auto r = trim_sv(expr_trimmed.substr(p + 2));
         if (!l.empty() && !r.empty()) {
@@ -1151,14 +1137,15 @@ consteval void compile_chunk_range(Builder& b, ct_parsed_template<N> const& chun
         /** 文字列比較 / 変数比較: emit_if_cmp（runtime で compare_rhs_kind により解決）。
          *  has_value フラグで空文字リテラル（{{#if s == ""}}）と「RHS なし」を区別する */
         auto cmp_op = static_cast<bc_opcode>(effective_flags);
-        auto rhs_str = strip_root(chunks.compare_rhs_strs[i]);
+        /** root. 除去は変数参照 RHS のみ（文字列リテラルの "root.X" は保持する） */
+        auto const raw_rhs = chunks.compare_rhs_strs[i];
+        auto const rhs_str = chunks.compare_rhs_is_vars[i] ? strip_root(raw_rhs) : raw_rhs;
         auto vridx = b.add_var_ref_cmp_str({lhs_key.data(), lhs_key.size()}, field_idx,
                                            {rhs_str.data(), rhs_str.size()},
                                            lhs_root_fb,
                                            chunks.compare_rhs_is_vars[i],
                                            chunks.compare_rhs_str_escapes[i]);
         if (chunks.compare_rhs_is_vars[i]) {
-          auto const raw_rhs = chunks.compare_rhs_strs[i];
           b.bc.var_refs[vridx].compare_rhs_root = raw_rhs.starts_with("root.") && raw_rhs.size() > 5;
         }
         b.bc.var_refs[vridx].compare_rhs_int_kind = chunks.compare_rhs_int_kinds[i];

@@ -2677,12 +2677,8 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
       } else if constexpr (std::same_as<FT, std::string> || std::same_as<FT, std::string_view> || char_pointer_v<FT>) {
         auto sv = to_sv(field);
         if (rhs_str_ok) {
-          /** RHS が文字列: 文字列として等値/不等値比較 */
-          switch (instr.op) {
-          case bc_opcode::emit_if_eq: cond = (sv == rhs_str); break;
-          case bc_opcode::emit_if_ne: cond = (sv != rhs_str); break;
-          default: break;
-          }
+          /** RHS が文字列: 文字列として辞書順比較 */
+          cond = compare_values(instr.op, sv, rhs_str);
         } else if (rhs_num_ok) {
           /** RHS が数値: LHS 文字列が数値として解釈できるなら数値比較（整数・浮動小数を分離）。
            *  unsigned 64bit RHS は符号/桁落ちしないよう専用経路で比較する（AOT と同一）。
@@ -2846,11 +2842,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
                 }
               } else if (rhs_str_ok) {
                 std::string_view bsv{scratch};
-                switch (instr.op) {
-                case bc_opcode::emit_if_eq: cond = (bsv == rhs_str); break;
-                case bc_opcode::emit_if_ne: cond = (bsv != rhs_str); break;
-                default: break;
-                }
+                cond = compare_values(instr.op, bsv, rhs_str);
               } else if (rhs_active && instr.op == bc_opcode::emit_if_ne) {
                 cond = true;
               }

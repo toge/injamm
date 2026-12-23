@@ -450,7 +450,7 @@ auto r = injamm::render<injamm::fixed_string(
 
 ### 6.3 直接比較 (`{{#if lhs op rhs}}...{{/if}}`)
 
-`==`, `!=`, `<`, `<=`, `>`, `>=` をサポートします。右辺には整数リテラル、文字列リテラル、または別の変数を指定できます。VM / NTTP / AOT で同じ規則です。
+`==`, `!=`, `<`, `<=`, `>`, `>=` をサポートします。右辺には整数リテラル、文字列リテラル、または別の変数を指定できます。文字列同士の比較は `==` / `!=` に加えて `<` / `<=` / `>` / `>=` も辞書順で評価し、引用符内の演算子やエスケープされた引用符は比較演算子として扱いません。VM / NTTP / AOT で同じ規則です。
 
 ```cpp
 auto bc = injamm::engine<User>("{{#if age == 18}}exactly 18{{/if}}");
@@ -470,6 +470,11 @@ auto r2 = injamm::render<injamm::fixed_string(
 auto r3 = injamm::render<injamm::fixed_string(
   "{{#if name == \"Alice\"}}match{{/if}}")>(User{"Alice", 25});
 // r3 == "match"
+
+// 文字列の辞書順比較（RHS 文字列リテラル内の演算子は比較演算子として扱わない）
+auto r4 = injamm::render<injamm::fixed_string(
+  "{{#if name < \"Alice==Bob\"}}lt{{/if}}")>(User{"Alice", 25});
+// r4 == "lt"
 ```
 
 別の変数との比較:

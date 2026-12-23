@@ -115,6 +115,113 @@ namespace injamm::detail {
   return unescape_string_literal(s.substr(1, s.size() - 2));
 }
 
+/**
+ * @brief 引用符内を無視してトークンを線形走査する（constexpr 用フォールバック）
+ */
+[[nodiscard]] constexpr std::size_t find_unquoted_scan(std::string_view s, std::string_view token) noexcept {
+  char quote = 0;
+  for (std::size_t i = 0; i < s.size(); ++i) {
+    char const c = s[i];
+    if (quote != 0) {
+      if (c == '\\' && i + 1 < s.size()) ++i;
+      else if (c == quote) quote = 0;
+      continue;
+    }
+    if (c == '"' || c == '\'') {
+      quote = c;
+      continue;
+    }
+    if (i + token.size() <= s.size() && s.substr(i, token.size()) == token) return i;
+  }
+  return std::string_view::npos;
+}
+
+/**
+ * @brief 引用符外で最初に現れるトークンを探す
+ * @details 二重/単一引用符内とバックスラッシュエスケープを無視する。
+ *          実行時は最左の出現が最初の引用符より前なら線形走査を省略する。
+ */
+[[nodiscard]] constexpr std::size_t find_unquoted(std::string_view s, std::string_view token) noexcept {
+  if (token.empty()) return 0;
+  if (std::is_constant_evaluated()) return find_unquoted_scan(s, token);
+  auto const pos = s.find(token);
+  if (pos == std::string_view::npos) return pos;
+  auto const first_quote = s.find_first_of("\"'");
+  if (first_quote == std::string_view::npos || pos < first_quote) return pos;
+  return find_unquoted_scan(s, token);
+}
+
+/** @brief 引用符外で見つかった比較演算子 */
+struct compare_operator_match {
+  std::size_t      pos = std::string_view::npos;
+  std::string_view token{};
+  bc_opcode        op = bc_opcode::emit_if;
+};
+
+/**
+ * @brief 引用符外で最左位置の比較演算子を検出する
+ * @details 文字列リテラル内の演算子を無視し、長い演算子（2文字）を1文字より優先する。
+ *          実行時は演算子・引用符候補までまとめて探索し、constexpr では線形走査する。
+ */
+[[nodiscard]] constexpr compare_operator_match find_compare_operator(std::string_view expr) noexcept {
+  if (!std::is_constant_evaluated()) {
+    std::size_t i = 0;
+    while (i < expr.size()) {
+      auto const q = expr.find_first_of("\"'=!<>", i);
+      if (q == std::string_view::npos) return {};
+      char const c = expr[q];
+      if (c == '"' || c == '\'') {
+        std::size_t j = q + 1;
+        while (j < expr.size()) {
+          if (expr[j] == '\\' && j + 1 < expr.size()) j += 2;
+          else if (expr[j] == c) {
+            ++j;
+            break;
+          } else {
+            ++j;
+          }
+        }
+        i = j;
+        continue;
+      }
+      if (q + 1 < expr.size()) {
+        char const n = expr[q + 1];
+        if (c == '=' && n == '=') return {q, expr.substr(q, 2), bc_opcode::emit_if_eq};
+        if (c == '!' && n == '=') return {q, expr.substr(q, 2), bc_opcode::emit_if_ne};
+        if (c == '>' && n == '=') return {q, expr.substr(q, 2), bc_opcode::emit_if_gte};
+        if (c == '<' && n == '=') return {q, expr.substr(q, 2), bc_opcode::emit_if_lte};
+      }
+      if (c == '>') return {q, expr.substr(q, 1), bc_opcode::emit_if_gt};
+      if (c == '<') return {q, expr.substr(q, 1), bc_opcode::emit_if_lt};
+      i = q + 1;
+    }
+    return {};
+  }
+  char quote = 0;
+  for (std::size_t i = 0; i < expr.size(); ++i) {
+    char const c = expr[i];
+    if (quote != 0) {
+      if (c == '\\' && i + 1 < expr.size()) ++i;
+      else if (c == quote) quote = 0;
+      continue;
+    }
+    if (c == '"' || c == '\'') {
+      quote = c;
+      continue;
+    }
+    if (i + 1 < expr.size()) {
+      char const n = expr[i + 1];
+      if (c == '=' && n == '=') return {i, expr.substr(i, 2), bc_opcode::emit_if_eq};
+      if (c == '!' && n == '=') return {i, expr.substr(i, 2), bc_opcode::emit_if_ne};
+      if (c == '>' && n == '=') return {i, expr.substr(i, 2), bc_opcode::emit_if_gte};
+      if (c == '<' && n == '=') return {i, expr.substr(i, 2), bc_opcode::emit_if_lte};
+    }
+    if (c == '>') return {i, expr.substr(i, 1), bc_opcode::emit_if_gt};
+    if (c == '<') return {i, expr.substr(i, 1), bc_opcode::emit_if_lt};
+  }
+  return {};
+}
+
 
 /**
  * @brief 文字列の前後から空白（スペース・タブ）を取り除いた view を返す

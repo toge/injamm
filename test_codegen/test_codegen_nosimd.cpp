@@ -256,6 +256,37 @@ int main() {
   }
 
   {
+    check(codegen_compare(injamm::detail::bc_opcode::emit_if_lt,
+                          injamm::detail::compare_operand_kind::string_literal,
+                          std::string_view{"a"}, std::string_view{"a==b"}),
+          "string literal order compare");
+    check(codegen_compare(injamm::detail::bc_opcode::emit_if_gte,
+                          injamm::detail::compare_operand_kind::variable,
+                          std::string_view{"b"}, std::string_view{"a"}),
+          "string variable order compare");
+    check(!codegen_compare(injamm::detail::bc_opcode::emit_if_lte,
+                           injamm::detail::compare_operand_kind::variable,
+                           std::string_view{"b"}, std::string_view{"a"}),
+          "string variable order compare false");
+    check(codegen_compare(injamm::detail::bc_opcode::emit_if_eq,
+                          injamm::detail::compare_operand_kind::string_literal,
+                          std::string_view{"a\"==b"}, std::string_view{"a\"==b"}),
+          "string literal escaped quote compare");
+    check(codegen_compare(injamm::detail::bc_opcode::emit_if_eq,
+                          injamm::detail::compare_operand_kind::string_literal,
+                          std::string_view{"a||b"}, std::string_view{"a||b"}),
+          "string literal logical-or compare");
+    check(codegen_compare(injamm::detail::bc_opcode::emit_if_eq,
+                          injamm::detail::compare_operand_kind::string_literal,
+                          std::string_view{"a&&b"}, std::string_view{"a&&b"}),
+          "string literal logical-and compare");
+    check(codegen_compare(injamm::detail::bc_opcode::emit_if_lt,
+                          injamm::detail::compare_operand_kind::string_literal,
+                          std::string_view{"a\"==b"}, std::string_view{"a\"==z"}),
+          "string literal escaped quote order");
+  }
+
+  {
     char text[] = "ok";
     char const* const_text = text;
     char const raw[] = "raw";
