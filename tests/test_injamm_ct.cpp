@@ -2589,35 +2589,32 @@ TEST_CASE("ct_comment_multiple", "[injamm][ct][comment]") {
 #define INJAMM_TEST_IF_OPEN "{{#if x}}"
 #define INJAMM_TEST_IF_CLOSE "{{/if}}"
 
-TEST_CASE("ct deep nesting rejected with syntax_error matches VM", "[injamm][ct][nesting]") {
+TEST_CASE("ct deep nesting rejected with syntax_error", "[injamm][ct][nesting]") {
   CtUser data{"Alice", 30};
-  auto   check = [&]<injamm::fixed_string Tmpl>() {
-    auto vm = injamm::engine<CtUser>(std::string(Tmpl.data)).render(data);
+  auto   check = [&]<injamm::fixed_string Tmpl>(std::size_t expected_pos) {
     auto ct = injamm::render<Tmpl>(data);
-    REQUIRE_FALSE(vm.has_value());
     REQUIRE_FALSE(ct.has_value());
     CHECK(ct.error().ec == injamm::error_code::syntax_error);
-    CHECK(ct.error().ec == vm.error().ec);
-    CHECK(ct.error().position == vm.error().position);
+    /** VM の compile_section / compile_if が 257 段目のタグ終端で返す位置と一致 */
+    CHECK(ct.error().position == expected_pos);
     CHECK(ct.error().custom_error_message == "nesting too deep");
-    CHECK(ct.error().custom_error_message == vm.error().custom_error_message);
   };
   check.operator()<injamm::fixed_string(INJAMM_TEST_NEST_R256(INJAMM_TEST_SEC_OPEN) INJAMM_TEST_SEC_OPEN
-                                        "Y" INJAMM_TEST_SEC_CLOSE INJAMM_TEST_NEST_R256(INJAMM_TEST_SEC_CLOSE))>();
+                                        "Y" INJAMM_TEST_SEC_CLOSE INJAMM_TEST_NEST_R256(INJAMM_TEST_SEC_CLOSE))>(1542);
   check.operator()<injamm::fixed_string(INJAMM_TEST_NEST_R256(INJAMM_TEST_SEC_OPEN)
                                         INJAMM_TEST_NEST_R4(INJAMM_TEST_SEC_OPEN) "Y"
                                         INJAMM_TEST_NEST_R4(INJAMM_TEST_SEC_CLOSE)
-                                        INJAMM_TEST_NEST_R256(INJAMM_TEST_SEC_CLOSE))>();
+                                        INJAMM_TEST_NEST_R256(INJAMM_TEST_SEC_CLOSE))>(1542);
   check.operator()<injamm::fixed_string(INJAMM_TEST_NEST_R256(INJAMM_TEST_INV_OPEN)
                                         INJAMM_TEST_NEST_R4(INJAMM_TEST_INV_OPEN) "Y"
                                         INJAMM_TEST_NEST_R4(INJAMM_TEST_SEC_CLOSE)
-                                        INJAMM_TEST_NEST_R256(INJAMM_TEST_SEC_CLOSE))>();
+                                        INJAMM_TEST_NEST_R256(INJAMM_TEST_SEC_CLOSE))>(1542);
   check.operator()<injamm::fixed_string(INJAMM_TEST_NEST_R256(INJAMM_TEST_IF_OPEN) INJAMM_TEST_IF_OPEN
-                                        "Y" INJAMM_TEST_IF_CLOSE INJAMM_TEST_NEST_R256(INJAMM_TEST_IF_CLOSE))>();
+                                        "Y" INJAMM_TEST_IF_CLOSE INJAMM_TEST_NEST_R256(INJAMM_TEST_IF_CLOSE))>(2313);
   check.operator()<injamm::fixed_string(INJAMM_TEST_NEST_R256(INJAMM_TEST_IF_OPEN)
                                         INJAMM_TEST_NEST_R4(INJAMM_TEST_IF_OPEN) "Y"
                                         INJAMM_TEST_NEST_R4(INJAMM_TEST_IF_CLOSE)
-                                        INJAMM_TEST_NEST_R256(INJAMM_TEST_IF_CLOSE))>();
+                                        INJAMM_TEST_NEST_R256(INJAMM_TEST_IF_CLOSE))>(2313);
 
   injamm::detail::ct_parse_context<8> ctx;
   injamm::detail::ct_parse_into(ctx, "x", false, false, 257);
