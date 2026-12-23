@@ -25,6 +25,10 @@
 #include "case_partial_local_dup_rev.hpp"
 #include "case_partial_local_only.hpp"
 #include "case_partial_local_external.hpp"
+#include "case_partial_nested_siblings.hpp"
+#include "case_partial_nested_local.hpp"
+#include "case_partial_external_nested.hpp"
+#include "case_partial_null_duplicate.hpp"
 
 int run_partial_loop_checks(CaseData const& d, CaseData const& d2) {
   live_check("global partial in loop",
@@ -117,6 +121,15 @@ int run_partial_local_dup_checks(CaseData const& d, CaseData const& d2) {
              "{{#partialdef greeting local}}L{{name}}{{/partialdef}}",
              d, d2,
     [](auto const& data) { return case_partial_local_only::case_partial_local_only(data); });
+  live_check("partial nested siblings",
+             "{{#partialdef a}}{{#partialdef x}}X{{/partialdef}}{{> x}}{{/partialdef}}"
+             "{{#partialdef b}}{{#partialdef y}}Y{{/partialdef}}{{> y}}{{/partialdef}}{{> a}}|{{> b}}",
+             d, d2,
+    [](auto const& data) { return case_partial_nested_siblings::case_partial_nested_siblings(data); });
+  live_check("partial nested local",
+             "{{#partialdef outer}}O[{{#partialdef inner local}}I{{name}}{{/partialdef}}]{{/partialdef}}{{> outer}}",
+             d, d2,
+    [](auto const& data) { return case_partial_nested_local::case_partial_nested_local(data); });
 
   /* 外部 partial と同名 local partial（entry 順: 外部 0 / local 1） */
   std::string const ext_tmpl = "{{#partialdef greeting local}}L{{name}}{{/partialdef}}|{{> greeting}}";
@@ -127,6 +140,29 @@ int run_partial_local_dup_checks(CaseData const& d, CaseData const& d2) {
     injamm::engine<CaseData> eng{ext_tmpl, {injamm::make_partial<CaseData>("greeting", "G{{name}}")}};
     auto expected = eng.render(data);
     auto result = case_partial_local_external::case_partial_local_external(data);
+    if (!expected) {
+      std::cerr << "FAIL [" << tag << "] VM render failed: " << expected.error().custom_error_message << "\n";
+    } else if (!result) {
+      std::cerr << "FAIL [" << tag << "] generated render failed: " << result.error().custom_error_message << "\n";
+    } else if (*expected == *result) {
+      std::cout << "PASS [" << tag << "]\n";
+      ++live_pass_count;
+    } else {
+      std::cerr << "FAIL [" << tag << "] expected: [" << *expected << "] got: [" << *result << "]\n";
+    }
+  }
+
+  /* 外部 partial がネスト partial を持つケース（子 bytecode のローカル index） */
+  std::string const ext_nested_tmpl = "{{#partialdef other}}O{{/partialdef}}{{> ext}}";
+  for (int variant = 0; variant < 2; ++variant) {
+    ++live_test_count;
+    auto const& data = (variant == 0) ? d : d2;
+    auto const tag = std::string{"partial external nested body"} + (variant == 0 ? "" : "/falsy");
+    injamm::engine<CaseData> eng{
+        ext_nested_tmpl,
+        {injamm::make_partial<CaseData>("ext", "{{#partialdef sub}}S{{/partialdef}}{{> sub}}")}};
+    auto expected = eng.render(data);
+    auto result = case_partial_external_nested::case_partial_external_nested(data);
     if (!expected) {
       std::cerr << "FAIL [" << tag << "] VM render failed: " << expected.error().custom_error_message << "\n";
     } else if (!result) {
@@ -178,9 +214,30 @@ int run_partial_local_dup_checks(CaseData const& d, CaseData const& d2) {
   check_named("prefixed partial resolves external over same-name local",
               [&](auto& out) { return case_partial_local_external::case_partial_local_external_partial<"greeting">(d, out); },
               expected_nonlocal);
+  check_named("nested sibling partial x", [&](auto& out) {
+    return case_partial_nested_siblings::render_partial<"x">(d, out);
+  }, "X");
+  check_named("nested sibling partial y", [&](auto& out) {
+    return case_partial_nested_siblings::render_partial<"y">(d, out);
+  }, "Y");
   check_unknown("public partial cannot access local only",
                 [&](auto& out) { return case_partial_local_only::render_partial<"greeting">(d, out); });
   check_unknown("prefixed partial cannot access local only",
                 [&](auto& out) { return case_partial_local_only::case_partial_local_only_partial<"greeting">(d, out); });
+  check_unknown("public partial cannot access nested local",
+                [&](auto& out) { return case_partial_nested_local::render_partial<"inner">(d, out); });
+  {
+    ++live_test_count;
+    std::string out;
+    auto r1 = case_partial_null_duplicate::render_partial<"p">(d, out);
+    auto r2 = case_partial_null_duplicate::case_partial_null_duplicate_partial<"p">(d, out);
+    if (!r1 && !r2 && r1.error().ec == injamm::error_code::syntax_error &&
+        r2.error().ec == injamm::error_code::syntax_error) {
+      std::cout << "PASS [public partial first null duplicate returns syntax_error]\n";
+      ++live_pass_count;
+    } else {
+      std::cerr << "FAIL [public partial first null duplicate returns syntax_error]\n";
+    }
+  }
   return 0;
 }

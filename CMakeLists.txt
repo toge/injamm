@@ -899,8 +899,12 @@ if(BUILD_UTIL)
       "{{#partialdef greeting}}G{{name}}{{/partialdef}}{{#partialdef greeting local}}L{{name}}{{/partialdef}}|{{> greeting}}")
     add_codegen_case_partial(partial_local_only
       "{{#partialdef greeting local}}L{{name}}{{/partialdef}}")
+    add_codegen_case_partial(partial_nested_siblings
+      "{{#partialdef a}}{{#partialdef x}}X{{/partialdef}}{{> x}}{{/partialdef}}{{#partialdef b}}{{#partialdef y}}Y{{/partialdef}}{{> y}}{{/partialdef}}{{> a}}|{{> b}}")
+    add_codegen_case_partial(partial_nested_local
+      "{{#partialdef outer}}O[{{#partialdef inner local}}I{{name}}{{/partialdef}}]{{/partialdef}}{{> outer}}")
 
-    # 外部 partial と同名 local partial の共存ケース（.bc 経由で生成）
+    # 外部 partial 等を含む .bc からの生成ケース（テスト用ヘルパで .bc を生成）
     add_executable(test_codegen_bcgen
       test_codegen/test_codegen_bcgen.cpp
     )
@@ -910,18 +914,23 @@ if(BUILD_UTIL)
     if(MSVC)
       target_compile_options(test_codegen_bcgen PRIVATE /utf-8)
     endif()
-    set(partial_local_ext_bc ${CG_LIVE_DIR}/case_partial_local_external.bc)
-    add_custom_command(OUTPUT ${partial_local_ext_bc}
-      COMMAND $<TARGET_FILE:test_codegen_bcgen> ${partial_local_ext_bc}
-      DEPENDS test_codegen_bcgen
-      VERBATIM)
-    set(partial_local_ext_hpp ${CG_LIVE_DIR}/case_partial_local_external.hpp)
-    add_custom_command(OUTPUT ${partial_local_ext_hpp}
-      COMMAND $<TARGET_FILE:injamm_codegen> -i ${partial_local_ext_bc} -t CaseData
-        -p case_partial_local_external -n case_partial_local_external -o ${partial_local_ext_hpp}
-      DEPENDS injamm_codegen ${partial_local_ext_bc}
-      VERBATIM)
-    set(CG_LIVE_HEADERS ${CG_LIVE_HEADERS} ${partial_local_ext_hpp})
+    function(add_codegen_bc_case name mode)
+      set(bc ${CG_LIVE_DIR}/case_${name}.bc)
+      add_custom_command(OUTPUT ${bc}
+        COMMAND $<TARGET_FILE:test_codegen_bcgen> ${mode} ${bc}
+        DEPENDS test_codegen_bcgen
+        VERBATIM)
+      set(out ${CG_LIVE_DIR}/case_${name}.hpp)
+      add_custom_command(OUTPUT ${out}
+        COMMAND $<TARGET_FILE:injamm_codegen> -i ${bc} -t CaseData
+          -p case_${name} -n case_${name} -o ${out}
+        DEPENDS injamm_codegen ${bc}
+        VERBATIM)
+      set(CG_LIVE_HEADERS ${CG_LIVE_HEADERS} ${out} PARENT_SCOPE)
+    endfunction()
+    add_codegen_bc_case(partial_local_external local_ext)
+    add_codegen_bc_case(partial_external_nested external_nested)
+    add_codegen_bc_case(partial_null_duplicate null_duplicate)
 
     function(add_codegen_namespaced_case name tmpl ns prefix)
       set(out ${CG_LIVE_DIR}/case_${name}.hpp)

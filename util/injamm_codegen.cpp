@@ -26,6 +26,7 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <sstream>
@@ -34,6 +35,7 @@
 #include <set>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include <injamm/bytecode_fwd.hpp>
@@ -227,6 +229,18 @@ class code_generator {
   std::set<const bc::instruction*> root_param_else_;   /**< else ラムダにルート引数が必要なセクション */
   std::set<const bc::instruction*> root_param_inv_;    /**< 本体ラムダにルート引数が必要な逆セクション */
   std::string cur_root_; /**< 現在のラムダ階層でのルート式（空なら root_expr()） */
+  /** partial 本体ノード（グローバル dispatch ID 順）と、各親 bytecode のオペランド→ID 対応 */
+  std::vector<bc::bytecode const*> partial_nodes_;
+  std::unordered_map<bc::bytecode const*, std::vector<std::size_t>> partial_target_ids_;
+
+  static constexpr std::size_t no_partial_target() noexcept { return std::numeric_limits<std::size_t>::max(); }
+
+  /** 親 bytecode の call_partial オペランドから取り出した partial 本体の dispatch ID */
+  std::size_t partial_target_id(bc::bytecode const& owner, std::uint32_t operand) const {
+    auto it = partial_target_ids_.find(&owner);
+    if (it == partial_target_ids_.end() || operand >= it->second.size()) return no_partial_target();
+    return it->second[operand];
+  }
 
   /** @brief 現在の生成位置でルートを参照する式を返す
    *  @details ルート引数付きラムダ内ではその引数（_rtN）、それ以外は data / root。 */
@@ -1742,42 +1756,71 @@ class code_generator {
    *          該当ブランチ以外のコードは生成されない。
    */
   void emit_partial_dispatch(bc::bytecode const& bc) {
-    /* レンダリング対象の partial でかつ空でないバイトコードを持つものの数を数える。
-       local partial も call_partial の参照先なので内部実装には含めるが、
-       公開 API の名前検索には含めない。 */
-    std::size_t partial_count = 0;
-    for (auto const& pe : bc.partial_entries) {
-      if (pe.bc && !pe.bc->instructions.empty())
-        ++partial_count;
-    }
-    /* partial が1つもなければ dispatch 関数を出力しない */
-    if (partial_count == 0) return;
-    auto const impl_name = partial_impl_name();
-    auto const tag_name = partial_tag_name();
-    auto const prefixed_api_name = prefixed_partial_api_name();
+    partial_nodes_.clear();
+    partial_target_ids_.clear();
+    if (bc.partial_entries.empty()) return;
+    constexpr std::size_t kNoTarget = no_partial_target();
 
-    /** 公開 API の名前検索対象: !local かつ実体のある partial を名前ごとに先頭 1 件だけ集める */
-    std::vector<std::pair<std::string, std::size_t>> api_entries;
-    for (std::size_t i = 0; i < bc.partial_entries.size(); ++i) {
-      auto const& pe = bc.partial_entries[i];
-      if (!pe.bc || pe.bc->instructions.empty() || pe.local) continue;
+    auto ensure_node = [&](bc::bytecode const* body) -> std::size_t {
+      if (!body || body->instructions.empty()) return kNoTarget;
+      auto it = std::find(partial_nodes_.begin(), partial_nodes_.end(), body);
+      if (it != partial_nodes_.end()) return static_cast<std::size_t>(it - partial_nodes_.begin());
+      auto const id = partial_nodes_.size();
+      partial_nodes_.push_back(body);
+      return id;
+    };
+    auto register_calls = [&](bc::bytecode const* owner) {
+      auto get_or_create_targets = [&]() -> std::vector<std::size_t>& {
+        auto& targets = partial_target_ids_[owner];
+        if (targets.size() < owner->partial_entries.size())
+          targets.resize(owner->partial_entries.size(), kNoTarget);
+        return targets;
+      };
+      for (auto const& inst : owner->instructions) {
+        if (inst.op != bc::opcode::call_partial) continue;
+        if (inst.operand >= owner->partial_entries.size()) continue;
+        auto const id = ensure_node(owner->partial_entries[inst.operand].bc.get());
+        if (id != kNoTarget) get_or_create_targets()[inst.operand] = id;
+      }
+    };
+
+    /* ルート本体の call_partial と公開 API の参照先を起点に、子 partial の
+       call_partial を再帰的に辿って到達可能な partial 本体ノードだけを集める。
+       子 bytecode のオペランドは子自身の partial_entries に対するローカル
+       インデックスなので、親ノードごとにオペランド→グローバル ID を記録する。 */
+    register_calls(&bc);
+
+    struct api_partial_entry {
+      std::string name;
+      std::size_t body_id;
+    };
+    /** 公開 API の名前検索対象: ルートの !local を名前ごとに先頭 1 件だけ集める */
+    std::vector<api_partial_entry> api_entries;
+    for (auto const& pe : bc.partial_entries) {
+      if (pe.local) continue;
       bool seen = false;
-      for (auto const& [name, idx] : api_entries) {
-        (void)idx;
-        if (name == pe.name) {
+      for (auto const& e : api_entries) {
+        if (e.name == pe.name) {
           seen = true;
           break;
         }
       }
-      if (!seen) api_entries.emplace_back(pe.name, i);
+      if (!seen) api_entries.push_back({pe.name, ensure_node(pe.bc.get())});
     }
+    for (std::size_t ni = 0; ni < partial_nodes_.size(); ++ni) {
+      auto const* owner = partial_nodes_[ni];
+      register_calls(owner);
+    }
+
+    auto const impl_name = partial_impl_name();
+    auto const tag_name = partial_tag_name();
+    auto const prefixed_api_name = prefixed_partial_api_name();
     std::string known_constraint;
-    for (auto const& [name, idx] : api_entries) {
-      (void)idx;
+    for (auto const& entry : api_entries) {
       if (!known_constraint.empty()) {
         known_constraint += " || ";
       }
-      known_constraint += "std::string_view(PartialName.data) == " + cpp_string(name);
+      known_constraint += "std::string_view(PartialName.data) == " + cpp_string(entry.name);
     }
 
     emit_raw("");
@@ -1787,7 +1830,7 @@ class code_generator {
     emit_raw(" * @details 値 (value) とルート (root) を分けて受け取り、本体は");
     emit_raw(" *          「値 → ルート」の二段解決で生成される（VM handle_call_partial と同一）。");
     emit_raw(" *          ループ内から呼ばれたグローバル partial も現在の要素を優先して解決する。");
-    emit_raw(" *          ディスパッチは partial エントリのインデックスで行い、同名の local / 非 local を区別する。");
+    emit_raw(" *          ディスパッチは partial 本体ノードのインデックスで行い、同名の local / 非 local を区別する。");
     emit_raw(" */");
     /* partial 間の相互参照・ネスト呼び出しのために前方宣言しておく */
     emit_raw("template <std::size_t PartialIndex, typename V, typename R, typename Sink>");
@@ -1800,15 +1843,14 @@ class code_generator {
     emit_raw("  requires injamm::detail::output_sink<Sink>");
     emit_raw("[[nodiscard]] std::expected<void, injamm::error_ctx>");
     emit_raw(impl_name + "([[maybe_unused]] const V& value, [[maybe_unused]] const R& root, [[maybe_unused]] const codegen_loop_context& _loop, [[maybe_unused]] const codegen_loop_context& _loop_parent, [[maybe_unused]] " +
-             cgns_name() + "::control_slot& _root_control, Sink& out) {");
+             cgns_name() + "::control_slot& _root_control, [[maybe_unused]] Sink& out) {");
     ++indent_;
 
-    /* if constexpr チェーン: partial エントリのインデックスで分岐する。
-       local / 非 local / 同名 partial が共存しても call_partial のオペランドと一致する。 */
+    /* if constexpr チェーン: 到達可能な partial 本体ノードのインデックスで分岐する。
+       call_partial は親 bytecode ごとにノード ID へ解決済み。 */
     bool first = true;
-    for (std::size_t i = 0; i < bc.partial_entries.size(); ++i) {
-      auto const& pe = bc.partial_entries[i];
-      if (!pe.bc || pe.bc->instructions.empty()) continue;
+    for (std::size_t i = 0; i < partial_nodes_.size(); ++i) {
+      auto const* body = partial_nodes_[i];
 
       auto const index_lit = std::to_string(i) + "u";
       if (first) {
@@ -1827,17 +1869,17 @@ class code_generator {
       scope_depth_ = 0;
       open_blocks_.clear();
       in_partial_ = true;
-      precompute_control_ownership(*pe.bc);
+      precompute_control_ownership(*body);
 
       /* _filtered を使う partial はブロック先頭で宣言する（ループ内フィルタの再アロケーション回避） */
-      if (uses_filtered(*pe.bc)) {
+      if (uses_filtered(*body)) {
         emit("std::string _filtered;");
         emit("_filtered.reserve(64);");
       }
-      precompute_index_loops(*pe.bc);
+      precompute_index_loops(*body);
 
-      for (auto const& pi : pe.bc->instructions) {
-        emit_instruction(pi, *pe.bc);
+      for (auto const& pi : body->instructions) {
+        emit_instruction(pi, *body);
       }
 
       emit("return {};");
@@ -1851,21 +1893,25 @@ class code_generator {
     }
 
     /* どの partial インデックスにも一致しなかった場合はエラーを返す */
-    emit("else {");
-    ++indent_;
-    emit("return std::unexpected(injamm::error_ctx{.ec = injamm::error_code::unknown_key, .custom_error_message = \"unknown partial index\"});");
-    --indent_;
-    emit_raw("}");
+    if (first) {
+      emit("return std::unexpected(injamm::error_ctx{.ec = injamm::error_code::unknown_key, .custom_error_message = \"unknown partial index\"});");
+    } else {
+      emit("else {");
+      ++indent_;
+      emit("return std::unexpected(injamm::error_ctx{.ec = injamm::error_code::unknown_key, .custom_error_message = \"unknown partial index\"});");
+      --indent_;
+      emit_raw("}");
+    }
 
     --indent_;
     emit_raw("}");
 
-    /** 公開 API の本体: !local な名前をインデックスへコンパイル時解決する */
+    /** 公開 API の本体: ルートの !local な名前を partial 本体ノード ID へコンパイル時解決する */
     auto emit_api_body = [&]() {
       emit("[[maybe_unused]] " + cgns_name() + "::control_slot _root_control;");
       bool api_first = true;
-      for (auto const& [name, idx] : api_entries) {
-        auto const cond = "std::string_view(PartialName.data) == " + cpp_string(name);
+      for (auto const& entry : api_entries) {
+        auto const cond = "std::string_view(PartialName.data) == " + cpp_string(entry.name);
         if (api_first) {
           emit("if constexpr (" + cond + ") {");
           api_first = false;
@@ -1873,7 +1919,12 @@ class code_generator {
           emit("else if constexpr (" + cond + ") {");
         }
         ++indent_;
-        emit("return " + impl_name + "<" + std::to_string(idx) + "u>(data, data, codegen_loop_context{}, codegen_loop_context{}, _root_control, out);");
+        if (entry.body_id == kNoTarget) {
+          /* VM の名前指定 render と同じく、先頭一致した !local エントリの本体が未コンパイルなら syntax_error */
+          emit("return std::unexpected(injamm::error_ctx{.ec = injamm::error_code::syntax_error, .custom_error_message = \"partial body not compiled\"});");
+        } else {
+          emit("return " + impl_name + "<" + std::to_string(entry.body_id) + "u>(data, data, codegen_loop_context{}, codegen_loop_context{}, _root_control, out);");
+        }
         --indent_;
         emit("}");
       }
@@ -1901,7 +1952,7 @@ class code_generator {
       emit_raw("template <injamm::fixed_string PartialName, typename T, typename Sink = std::string>");
       emit_raw("  requires injamm::detail::output_sink<Sink>");
       emit_raw("[[nodiscard]] std::expected<void, injamm::error_ctx>");
-      emit_raw(prefixed_api_name + "([[maybe_unused]] const T& data, Sink& out) {");
+      emit_raw(prefixed_api_name + "([[maybe_unused]] const T& data, [[maybe_unused]] Sink& out) {");
       ++indent_;
       emit_api_body();
       --indent_;
@@ -1934,7 +1985,7 @@ class code_generator {
       emit_raw("  requires injamm::detail::output_sink<Sink> && (" + known_constraint + ")");
       emit_raw("        && std::same_as<" + tag_name + ", " + tag_name + ">");
       emit_raw("[[nodiscard]] std::expected<void, injamm::error_ctx>");
-      emit_raw("render_partial([[maybe_unused]] const T& data, Sink& out) {");
+      emit_raw("render_partial([[maybe_unused]] const T& data, [[maybe_unused]] Sink& out) {");
       ++indent_;
       if (prefixed_api_name != "render_partial") {
         emit("return " + prefixed_api_name + "<PartialName>(data, out);");
@@ -3568,10 +3619,10 @@ class code_generator {
          partial 本体は値 → ルートの二段解決で生成されているため、ループ内から呼んだ
          グローバル partial も現在の要素を優先して解決される（従来はルート固定で
          VM と結果が不一致だった）。local partial も同じ経路で描画される。 */
-      auto& pe = bc.partial_entries[inst.operand];
-      if (pe.bc && !pe.bc->instructions.empty()) {
+      auto const target_id = partial_target_id(bc, inst.operand);
+      if (target_id != no_partial_target()) {
         auto const result = "_partial_result" + std::to_string(++lambda_seq_);
-        emit("auto " + result + " = " + partial_impl_name() + "<" + std::to_string(inst.operand) + "u>(" +
+        emit("auto " + result + " = " + partial_impl_name() + "<" + std::to_string(target_id) + "u>(" +
              value_expr() + ", " + root_expr() + ", " + loop_context_expr() + ", " +
              parent_loop_context_expr() + ", " +
              active_control_channel() + ", out);");
@@ -3764,8 +3815,9 @@ public:
     }
 
     emit_header();
-    /* partial ディスパッチ関数を先に出力: メイン関数から render_partial<"name"> として
-       呼び出せるようにする。partial がない場合は何も出力しない。 */
+    /* partial ディスパッチ関数を先に出力: メイン関数と partial 本体から partial 本体ノード ID で
+       呼び出し、公開 API render_partial<"name"> も同じディスパッチを使う。
+       partial がない場合は何も出力しない。 */
     emit_partial_dispatch(bc);
     emit_render_into_start(reserve_size, uses_filtered(bc));
 
