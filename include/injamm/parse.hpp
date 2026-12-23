@@ -739,7 +739,7 @@ struct pipe_parts {
  * @param input 入力文字列
  * @return 分割された文字列の固定サイズ配列
  */
-[[nodiscard]] constexpr pipe_parts split_by_pipe(std::string_view input) noexcept {
+[[nodiscard]] constexpr pipe_parts split_by_pipe(std::string_view input, bool allow_logical_or = false) noexcept {
   pipe_parts  result;
   std::size_t start = 0;
   char        quote = 0; /**< 文字列引数内の '|' を区切りとして扱わないための引用符状態 */
@@ -759,6 +759,11 @@ struct pipe_parts {
       continue;
     }
     if (c == '|') {
+      /** #if の論理和演算子 `||` はフィルタ区切りとして扱わない */
+      if (allow_logical_or && pos + 1 < input.size() && input[pos + 1] == '|') {
+        ++pos;
+        continue;
+      }
       result.data[result.count++] = trim_sv(input.substr(start, pos - start));
       if (result.count == pipe_parts::max_parts) {
         result.overflow = true;

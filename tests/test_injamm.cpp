@@ -4367,6 +4367,7 @@ TEST_CASE("compare_loop_parent_index_with_literal", "[injamm][loop][compare]") {
 
 struct FilterLimitData {
   std::string name{"a|b"};
+  std::string empty;
   std::vector<int> items{1, 2};
 };
 
@@ -4388,6 +4389,12 @@ TEST_CASE("VM and NTTP enforce the four-filter limit", "[filter][parity]") {
   };
   check.operator()<R"({{name | upper | lower | upper | replace("|", "-")}})">("A-B");
   check.operator()<R"({{#if name | upper | lower | upper | replace("|", "-")}}yes{{/if}})">("yes");
+  check.operator()<R"({{#if name | upper | lower | upper | replace("||", "-")}}yes{{/if}})">("yes");
+  check.operator()<"{{#if name || name | upper | lower | upper}}yes{{/if}}">("yes");
+  check.operator()<"{{#if empty || name | upper | lower | upper}}yes{{/if}}">("yes");
+  check.operator()<"{{#if empty || empty | upper | lower | upper}}yes{{/if}}">("");
+  check.operator()<"{{#if name || name | upper | lower | upper | trim}}yes{{/if}}">("yes");
+  check.operator()<"{{#if name && name | upper | lower | upper | trim}}yes{{/if}}">("yes");
   check.operator()<"{{#items | reverse | reverse | reverse | take(1)}}{{this}}{{/items}}">("2");
   check.operator()<"{{name | upper | lower | upper | lower | upper}}">(std::nullopt);
   check.operator()<"{{{name | upper | lower | upper | lower | upper}}}">(std::nullopt);
@@ -4418,6 +4425,8 @@ TEST_CASE("filter limit preserves first parse error", "[filter][parity][error]")
   check.operator()<"{{name | nonexistent}}{{name | upper | lower | upper | lower | upper}}">(injamm::error_code::unknown_filter);
   check.operator()<"{{#items | reverse | reverse | reverse | reverse | take(1)}}{{name | nonexistent}}{{/items}}">(injamm::error_code::syntax_error);
   check.operator()<"{{#if name | upper | lower | upper | lower | upper}}{{name | nonexistent}}{{/if}}">(injamm::error_code::syntax_error);
+  check.operator()<"{{#if name || name | nonexistent}}yes{{/if}}">(injamm::error_code::unknown_filter);
+  check.operator()<"{{#if name && name | nonexistent}}yes{{/if}}">(injamm::error_code::unknown_filter);
 }
 
 TEST_CASE("doc bare vector section examples", "[injamm][section]") {
