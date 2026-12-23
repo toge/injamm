@@ -3266,7 +3266,7 @@ class code_generator {
       }
     }
     else if (op == bc::opcode::emit_at_root) {
-      emit("html_escape_append_value(out, " + root_expr() + ");");
+      emit("codegen_emit_root_value(out, " + root_expr() + ");");
     }
     else if (op == bc::opcode::emit_at_root_field) {
       auto const& key  = bc.var_refs[inst.operand].key;

@@ -62,6 +62,7 @@
 #include "case_filter_mixed_order.hpp"
 #include "case_filter_negative_arg.hpp"
 #include "case_root_paths.hpp"
+#include "case_root_placeholder.hpp"
 #include "case_constfold_mixed.hpp"
 #include "case_filter_literal_format.hpp"
 #include "case_filter_literal_json.hpp"
@@ -615,6 +616,12 @@ int main() {
     "{{#items}}{{root.items.size}}{{/items}}|{{root.items.size | add(10)}}|{{#items}}{{#if root.items.size == 2}}Y{{else}}N{{/if}}{{/items}}|{{#items}}{{#root.tags}}{{.}}{{/root.tags}}{{/items}}|{{#items}}{{root.name}}{{/items}}",
     "22|12|YY|t1t2t3t1t2t3|RR", d, d,
     [](auto const& data) { return generated::case_root_paths(data); });
+  live_expect_check("root placeholder struct empty", "{{root}}", "", d,
+    [](auto const& data) { return generated::case_root_placeholder(data); });
+  live_expect_check("root placeholder string escaped", "{{root}}", "&lt;a&gt;", std::string{"<a>"},
+    [](auto const& data) { return generated::case_root_placeholder(data); });
+  live_expect_check("root placeholder int", "{{root}}", "42", 42,
+    [](auto const& data) { return generated::case_root_placeholder(data); });
   live_expect_check("constant fold mixed order", "{{ \"3\" | add(1) | repeat(2) }}", "44", d, d,
     [](auto const& data) { return generated::case_constfold_mixed(data); });
   live_expect_check("filter literal format", "{{ \"abc\" | format(\"5\") }}", "abc  ", d, d,

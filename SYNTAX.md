@@ -192,11 +192,13 @@ struct RootData {
 
 > **注意:** `{{@root.field}}`（`@` 付き）は旧構文です。新しいコードでは `{{root.field}}`（`@` なし）を使用してください。
 
-`{{root}}` 単体でルートオブジェクト全体を出力することも可能です（構造体なら JSON、プリミティブならそのまま）。
+`{{root}}` 単体では、ルート型が文字列（`std::string` / `std::string_view` / `char*`）なら
+その文字列（HTML エスケープあり）、整数・浮動小数・`bool`・`enum` など `serializable_v` の型なら
+シリアライズ値を出力します。構造体・コンテナなどそれ以外の型では何も出力しません（空出力）。
 
 ```cpp
 auto r = injamm::render<injamm::fixed_string("root={{root}}")>(Data{{{"Alice",30}}, "Members"});
-// r は root の JSON 表現を含む
+// r == "root=" （Data は構造体なので {{root}} は空出力）
 ```
 
 ### 3.1 親スタック解決（Mustache 互換の暗黙参照）
@@ -386,43 +388,46 @@ auto r = injamm::engine<Data>("{{qty | add(1) | repeat(2)}}").render(Data{});
 // r == "44"
 ```
 
-```cpp
-// {1,2,3,4,5,6} に対して stride(1,1) → [1,3,5]、その後 skip(1) → [3,5]
-auto rs = injamm::engine<std::vector<int>>("{{#this | stride(1,1) | skip(1)}}{{this}}{{/this}}");
-rs.render(std::vector<int>{1,2,3,4,5,6}); // → "35"
+ルートが `std::vector<int>` などの bare コンテナの場合は、コンテナ全体を参照するキー `.` を
+セクション / 逆セクションに使います（`{{#this}}` や `{{#items}}` では反復されません）。
+以下はすべて `{{#. | ...}}...{{/.}}` 形式の例です。
 
 ```cpp
+// {1,2,3,4,5,6} に対して stride(1,1) → [1,3,5]、その後 skip(1) → [3,5]
+auto rs = injamm::engine<std::vector<int>>("{{#. | stride(1,1) | skip(1)}}{{this}}{{/.}}");
+rs.render(std::vector<int>{1,2,3,4,5,6}); // → "35"
+
 // reverse + take + loop 変数はフィルタ後の集合に対して計算される
 auto r = injamm::render<injamm::fixed_string(
-  "{{#items | reverse | take(2)}}[{{loop.index}}:{{this}}]{{/items}}")>(
+  "{{#. | reverse | take(2)}}[{{loop.index}}:{{this}}]{{/.}}")>(
   std::vector<int>{1,2,3,4,5});
 // r == "[0:5][1:4]"
 
 // join はセクション内の {{this}} 出力を区切り文字で結合
 // （continue で描画を飛ばした要素の前後にも余分な区切りは出力されない）
 auto r2 = injamm::render<injamm::fixed_string(
-  "{{#items | join(\", \")}}{{this}}{{/items}}")>(std::vector<std::string>{"a","b","c"});
+  "{{#. | join(\", \")}}{{this}}{{/.}}")>(std::vector<std::string>{"a","b","c"});
 // r2 == "a, b, c"
 
 // 末尾要素を continue しても trailing delimiter は出力されない
 auto r2b = injamm::render<injamm::fixed_string(
-  "{{#items | join(\", \")}}{{#if loop.is_last}}{{#continue}}{{/if}}{{this}}{{/items}}")>(
+  "{{#. | join(\", \")}}{{#if loop.is_last}}{{#continue}}{{/if}}{{this}}{{/.}}")>(
   std::vector<std::string>{"a","b","c"});
 // r2b == "a, b"
 
 // 出力後に continue した要素は、その出力も区切りも破棄される
 auto r2c = injamm::render<injamm::fixed_string(
-  "{{#items | join(\", \")}}<{{this}}>{{#if loop.index == 1}}{{#continue}}{{/if}}{{/items}}")>(
+  "{{#. | join(\", \")}}<{{this}}>{{#if loop.index == 1}}{{#continue}}{{/if}}{{/.}}")>(
   std::vector<int>{1, 2, 3});
 // r2c == "<1>, <3>"
 
 // 区切りに '|' を含めることもできる（引用符内のパイプはフィルタ区切りとして扱わない）
 auto r2d = injamm::render<injamm::fixed_string(
-  "{{#items | join(\"|\")}}{{this}}{{/items}}")>(std::vector<int>{1, 2, 3});
+  "{{#. | join(\"|\")}}{{this}}{{/.}}")>(std::vector<int>{1, 2, 3});
 // r2d == "1|2|3"
 
 // stride
-auto r3 = injamm::engine<std::vector<int>>("{{#this | stride(2,1)}}{{this}} {{/this}}");
+auto r3 = injamm::engine<std::vector<int>>("{{#. | stride(2,1)}}{{this}} {{/.}}");
 r3.render(std::vector<int>{1,2,3,4,5}); // → "1 2 4 5 " 等（2取得1スキップの繰り返し）
 ```
 

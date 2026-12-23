@@ -2631,3 +2631,38 @@ TEST_CASE("ct deep nesting rejected with syntax_error", "[injamm][ct][nesting]")
 #undef INJAMM_TEST_INV_OPEN
 #undef INJAMM_TEST_IF_OPEN
 #undef INJAMM_TEST_IF_CLOSE
+
+TEST_CASE("ct doc bare vector section and root output", "[injamm][ct][doc]") {
+  auto rs = injamm::render<"{{#. | stride(1,1) | skip(1)}}{{this}}{{/.}}">(
+      std::vector<int>{1, 2, 3, 4, 5, 6});
+  REQUIRE(rs.has_value());
+  CHECK(*rs == "35");
+
+  auto r = injamm::render<"{{#. | reverse | take(2)}}[{{loop.index}}:{{this}}]{{/.}}">(
+      std::vector<int>{1, 2, 3, 4, 5});
+  REQUIRE(r.has_value());
+  CHECK(*r == "[0:5][1:4]");
+
+  auto r2 = injamm::render<"{{#. | join(\", \")}}{{this}}{{/.}}">(
+      std::vector<std::string>{"a", "b", "c"});
+  REQUIRE(r2.has_value());
+  CHECK(*r2 == "a, b, c");
+
+  auto r2b = injamm::render<"{{#. | join(\", \")}}{{#if loop.is_last}}{{#continue}}{{/if}}{{this}}{{/.}}">(
+      std::vector<std::string>{"a", "b", "c"});
+  REQUIRE(r2b.has_value());
+  CHECK(*r2b == "a, b");
+
+  auto str_root = injamm::render<"{{root}}">(std::string{"<a>"});
+  REQUIRE(str_root.has_value());
+  CHECK(*str_root == "&lt;a&gt;");
+
+  auto int_root = injamm::render<"{{root}}">(42);
+  REQUIRE(int_root.has_value());
+  CHECK(*int_root == "42");
+
+  CtRootData struct_root;
+  auto       empty = injamm::render<"app={{root}}">(struct_root);
+  REQUIRE(empty.has_value());
+  CHECK(*empty == "app=");
+}
