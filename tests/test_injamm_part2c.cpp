@@ -1298,7 +1298,7 @@ TEST_CASE("bytecode load: metadata and instruction validation gaps rejected", "[
     REQUIRE(ok.has_value());
   }
 
-  // 5. partial 名の重複（VM は index、AOT は名前 dispatch のため解決が分岐する）
+  // 5. partial 名の重複（VM は index、AOT も index dispatch のため同名 local / 非 local を受理）
   {
     injamm::detail::bytecode bc;
     bc.instructions.push_back(make_halt());
@@ -1309,11 +1309,27 @@ TEST_CASE("bytecode load: metadata and instruction validation gaps rejected", "[
     };
     bc.partial_entries.push_back({"p", make_body(), false});
     bc.partial_entries.push_back({"p", make_body(), false});
-    check_rejected(bc);
-    // local / 非 local の同名共存も v7 .bc では名前一意制約により拒否
-    for (auto& pe : bc.partial_entries) pe.local = false;
+    auto check_accepted = [](injamm::detail::bytecode const& b) {
+      std::stringstream ss;
+      REQUIRE(injamm::save_bytecode(b, ss) == injamm::error_code::none);
+      auto r1 = injamm::load_bytecode<BcRootData>(ss);
+      REQUIRE(r1.has_value());
+      REQUIRE(r1->partial_entries.size() == 2);
+      CHECK(r1->partial_entries[0].name == "p");
+      CHECK(r1->partial_entries[1].name == "p");
+      CHECK(r1->partial_entries[0].local == b.partial_entries[0].local);
+      CHECK(r1->partial_entries[1].local == b.partial_entries[1].local);
+
+      std::vector<std::uint8_t> bytes;
+      REQUIRE(injamm::save_bytecode(b, bytes) == injamm::error_code::none);
+      auto r2 = injamm::load_bytecode<BcRootData>(std::span<std::uint8_t const>{bytes});
+      REQUIRE(r2.has_value());
+      REQUIRE(r2->partial_entries.size() == 2);
+    };
+    check_accepted(bc);
+    // local / 非 local の同名共存も round-trip する
     bc.partial_entries[1].local = true;
-    check_rejected(bc);
+    check_accepted(bc);
   }
   // 正当な this テンプレートは is_simple=false として round-trip 可能
   {

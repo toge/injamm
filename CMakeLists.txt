@@ -893,6 +893,35 @@ if(BUILD_UTIL)
       "{{#partialdef p}}P{{/partialdef}}{{#active}}A{{else}}{{>p}}{{/active}}")
     add_codegen_case_partial(partial_error_key
       "{{#partialdef p}}{{loop.foo | upper}}{{/partialdef}}{{#items}}[{{>p}}]{{/items}}")
+    add_codegen_case_partial(partial_local_dup
+      "{{#partialdef greeting local}}L{{name}}{{/partialdef}}|{{#partialdef greeting}}G{{name}}{{/partialdef}}{{> greeting}}")
+    add_codegen_case_partial(partial_local_dup_rev
+      "{{#partialdef greeting}}G{{name}}{{/partialdef}}{{#partialdef greeting local}}L{{name}}{{/partialdef}}|{{> greeting}}")
+    add_codegen_case_partial(partial_local_only
+      "{{#partialdef greeting local}}L{{name}}{{/partialdef}}")
+
+    # 外部 partial と同名 local partial の共存ケース（.bc 経由で生成）
+    add_executable(test_codegen_bcgen
+      test_codegen/test_codegen_bcgen.cpp
+    )
+    target_link_libraries(test_codegen_bcgen PRIVATE injamm)
+    target_include_directories(test_codegen_bcgen PRIVATE include test_codegen)
+    target_compile_features(test_codegen_bcgen PRIVATE cxx_std_23)
+    if(MSVC)
+      target_compile_options(test_codegen_bcgen PRIVATE /utf-8)
+    endif()
+    set(partial_local_ext_bc ${CG_LIVE_DIR}/case_partial_local_external.bc)
+    add_custom_command(OUTPUT ${partial_local_ext_bc}
+      COMMAND $<TARGET_FILE:test_codegen_bcgen> ${partial_local_ext_bc}
+      DEPENDS test_codegen_bcgen
+      VERBATIM)
+    set(partial_local_ext_hpp ${CG_LIVE_DIR}/case_partial_local_external.hpp)
+    add_custom_command(OUTPUT ${partial_local_ext_hpp}
+      COMMAND $<TARGET_FILE:injamm_codegen> -i ${partial_local_ext_bc} -t CaseData
+        -p case_partial_local_external -n case_partial_local_external -o ${partial_local_ext_hpp}
+      DEPENDS injamm_codegen ${partial_local_ext_bc}
+      VERBATIM)
+    set(CG_LIVE_HEADERS ${CG_LIVE_HEADERS} ${partial_local_ext_hpp})
 
     function(add_codegen_namespaced_case name tmpl ns prefix)
       set(out ${CG_LIVE_DIR}/case_${name}.hpp)

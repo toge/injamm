@@ -1049,13 +1049,6 @@ inline error_code validate_bc_one(bytecode const& b) {
         }
       }
     }
-    /** partial 名の重複は VM（インデックス実行）と AOT（名前ディスパッチ）で解決先が分岐する */
-    for (std::size_t i = 0; i < b.partial_entries.size(); ++i) {
-      for (std::size_t j = 0; j < i; ++j) {
-        if (b.partial_entries[i].name == b.partial_entries[j].name) return error_code::syntax_error;
-      }
-    }
-
     enum class block_kind : std::uint8_t { section_like, condition };
     struct open_block {
       block_kind    kind;

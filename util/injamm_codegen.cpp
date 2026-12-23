@@ -1733,8 +1733,8 @@ class code_generator {
 
   /**
    * @brief 名前付き partial のディスパッチ関数 render_partial を生成
-   * @details render_partial<"name">(data, out) の if constexpr ディスパッチ。
-   *          non-local な partial エントリごとに分岐を生成する。
+   * @details 内部実装は partial エントリのインデックスでディスパッチし、
+   *          公開 API render_partial<"name"> は !local のエントリのみ名前で解決する。
    *          partial がない場合は何も出力しない。
    *
    *          NTTP に injamm::fixed_string を使うことで、利用側は文字列リテラルで
@@ -1743,12 +1743,8 @@ class code_generator {
    */
   void emit_partial_dispatch(bc::bytecode const& bc) {
     /* レンダリング対象の partial でかつ空でないバイトコードを持つものの数を数える。
-       local partial も対象に含める: 旧実装は call_partial の emit 時に local を
-       見落としていたため、{{#partialdef x local}}...{{/partialdef}} の定義位置で
-       発行される call_partial の本文が生成コードから無音で欠落していた
-       （VM は描画するのに codegen は描画しない）。
-       local は {{> x}} や render_partial<"x"> の名前検索からは隠す意図の名前だが、
-       定義位置の call_partial は同名 dispatch を経由すれば良い。 */
+       local partial も call_partial の参照先なので内部実装には含めるが、
+       公開 API の名前検索には含めない。 */
     std::size_t partial_count = 0;
     for (auto const& pe : bc.partial_entries) {
       if (pe.bc && !pe.bc->instructions.empty())
@@ -1759,13 +1755,29 @@ class code_generator {
     auto const impl_name = partial_impl_name();
     auto const tag_name = partial_tag_name();
     auto const prefixed_api_name = prefixed_partial_api_name();
+
+    /** 公開 API の名前検索対象: !local かつ実体のある partial を名前ごとに先頭 1 件だけ集める */
+    std::vector<std::pair<std::string, std::size_t>> api_entries;
+    for (std::size_t i = 0; i < bc.partial_entries.size(); ++i) {
+      auto const& pe = bc.partial_entries[i];
+      if (!pe.bc || pe.bc->instructions.empty() || pe.local) continue;
+      bool seen = false;
+      for (auto const& [name, idx] : api_entries) {
+        (void)idx;
+        if (name == pe.name) {
+          seen = true;
+          break;
+        }
+      }
+      if (!seen) api_entries.emplace_back(pe.name, i);
+    }
     std::string known_constraint;
-    for (auto const& pe : bc.partial_entries) {
-      if (!pe.bc || pe.bc->instructions.empty()) continue;
+    for (auto const& [name, idx] : api_entries) {
+      (void)idx;
       if (!known_constraint.empty()) {
         known_constraint += " || ";
       }
-      known_constraint += "std::string_view(PartialName.data) == " + cpp_string(pe.name);
+      known_constraint += "std::string_view(PartialName.data) == " + cpp_string(name);
     }
 
     emit_raw("");
@@ -1775,35 +1787,35 @@ class code_generator {
     emit_raw(" * @details 値 (value) とルート (root) を分けて受け取り、本体は");
     emit_raw(" *          「値 → ルート」の二段解決で生成される（VM handle_call_partial と同一）。");
     emit_raw(" *          ループ内から呼ばれたグローバル partial も現在の要素を優先して解決する。");
+    emit_raw(" *          ディスパッチは partial エントリのインデックスで行い、同名の local / 非 local を区別する。");
     emit_raw(" */");
     /* partial 間の相互参照・ネスト呼び出しのために前方宣言しておく */
-    emit_raw("template <injamm::fixed_string PartialName, typename V, typename R, typename Sink>");
+    emit_raw("template <std::size_t PartialIndex, typename V, typename R, typename Sink>");
     emit_raw("  requires injamm::detail::output_sink<Sink>");
     emit_raw("[[nodiscard]] std::expected<void, injamm::error_ctx>");
     emit_raw(impl_name + "(const V& value, const R& root, const codegen_loop_context& _loop, const codegen_loop_context& _loop_parent, " +
              cgns_name() + "::control_slot& _root_control, Sink& out);");
     emit_raw("");
-    emit_raw("template <injamm::fixed_string PartialName, typename V, typename R, typename Sink>");
+    emit_raw("template <std::size_t PartialIndex, typename V, typename R, typename Sink>");
     emit_raw("  requires injamm::detail::output_sink<Sink>");
     emit_raw("[[nodiscard]] std::expected<void, injamm::error_ctx>");
     emit_raw(impl_name + "([[maybe_unused]] const V& value, [[maybe_unused]] const R& root, [[maybe_unused]] const codegen_loop_context& _loop, [[maybe_unused]] const codegen_loop_context& _loop_parent, [[maybe_unused]] " +
              cgns_name() + "::control_slot& _root_control, Sink& out) {");
     ++indent_;
 
-    /* if constexpr チェーン: 各 partial 名を std::string_view で比較する。
-       コンパイル時解決なので実行時オーバーヘッドは一切ない。
-       local partial も含める（call_partial が参照するため。main 本体以外から
-       render_partial<"name"> で直接呼ぶことは文書上非推奨という扱いで許容）。 */
+    /* if constexpr チェーン: partial エントリのインデックスで分岐する。
+       local / 非 local / 同名 partial が共存しても call_partial のオペランドと一致する。 */
     bool first = true;
-    for (auto const& pe : bc.partial_entries) {
+    for (std::size_t i = 0; i < bc.partial_entries.size(); ++i) {
+      auto const& pe = bc.partial_entries[i];
       if (!pe.bc || pe.bc->instructions.empty()) continue;
 
-      auto name_lit = cpp_string(pe.name);
+      auto const index_lit = std::to_string(i) + "u";
       if (first) {
-        emit("if constexpr (std::string_view(PartialName.data) == " + name_lit + ") {");
+        emit("if constexpr (PartialIndex == " + index_lit + ") {");
         first = false;
       } else {
-        emit("else if constexpr (std::string_view(PartialName.data) == " + name_lit + ") {");
+        emit("else if constexpr (PartialIndex == " + index_lit + ") {");
       }
       ++indent_;
 
@@ -1838,61 +1850,97 @@ class code_generator {
       emit_raw("}");
     }
 
-    /* どの partial 名にも一致しなかった場合はエラーを返す */
+    /* どの partial インデックスにも一致しなかった場合はエラーを返す */
     emit("else {");
     ++indent_;
-    emit("return std::unexpected(injamm::error_ctx{.ec = injamm::error_code::unknown_key, .custom_error_message = \"unknown partial: \" + std::string(PartialName.data)});");
+    emit("return std::unexpected(injamm::error_ctx{.ec = injamm::error_code::unknown_key, .custom_error_message = \"unknown partial index\"});");
     --indent_;
     emit_raw("}");
 
     --indent_;
     emit_raw("}");
 
-    /* partial 名が一致する overload だけを有効化し、同一名前空間の複数ヘッダでも
-       内部 dispatcher と public API が衝突しないようにする。 */
-    emit_raw("");
-    emit_raw("struct " + tag_name + " {};");
-    emit_raw("");
-    emit_raw("/**");
-    emit_raw(" * @brief 名前付き partial を NTTP で指定してレンダリングする");
-    emit_raw(" *");
-    emit_raw(" * @details injamm_codegen によって自動生成された関数。");
-    emit_raw(" *          PartialName に partial 名を NTTP 文字列として渡す。");
-    emit_raw(" *          存在しない名前の場合は unknown_key エラーを返す。");
-    emit_raw(" *");
-    emit_raw(" * @tparam T          データ型");
-    emit_raw(" * @tparam PartialName partial 名（fixed_string 互換 NTTP）");
-    emit_raw(" * @tparam Sink       出力先型（std::string または output_sink を満たす型）");
-    emit_raw(" * @param data レンダリング対象のデータ");
-    emit_raw(" * @param out  出力先バッファ（内容は追記される）");
-    emit_raw(" * @return 正常時: void。エラー時: error_ctx");
-    emit_raw(" *");
-    emit_raw(" * @code");
-    emit_raw(" *   // 使い方例:");
-    emit_raw(" *   std::string out;");
-    emit_raw(" *   auto result = generated::render_partial<\"header\">(data, out);");
-    emit_raw(" * @endcode");
-    emit_raw(" */");
-    emit_raw("template <injamm::fixed_string PartialName, typename T, typename Sink = std::string>");
-    emit_raw("  requires injamm::detail::output_sink<Sink> && (" + known_constraint + ")");
-    emit_raw("        && std::same_as<" + tag_name + ", " + tag_name + ">");
-    emit_raw("[[nodiscard]] std::expected<void, injamm::error_ctx>");
-    emit_raw("render_partial([[maybe_unused]] const T& data, Sink& out) {");
-    ++indent_;
-    emit("[[maybe_unused]] " + cgns_name() + "::control_slot _root_control;");
-    emit("return " + impl_name + "<PartialName>(data, data, codegen_loop_context{}, codegen_loop_context{}, _root_control, out);");
-    --indent_;
-    emit_raw("}");
-    emit_raw("");
+    /** 公開 API の本体: !local な名前をインデックスへコンパイル時解決する */
+    auto emit_api_body = [&]() {
+      emit("[[maybe_unused]] " + cgns_name() + "::control_slot _root_control;");
+      bool api_first = true;
+      for (auto const& [name, idx] : api_entries) {
+        auto const cond = "std::string_view(PartialName.data) == " + cpp_string(name);
+        if (api_first) {
+          emit("if constexpr (" + cond + ") {");
+          api_first = false;
+        } else {
+          emit("else if constexpr (" + cond + ") {");
+        }
+        ++indent_;
+        emit("return " + impl_name + "<" + std::to_string(idx) + "u>(data, data, codegen_loop_context{}, codegen_loop_context{}, _root_control, out);");
+        --indent_;
+        emit("}");
+      }
+      if (api_first) {
+        emit("return std::unexpected(injamm::error_ctx{.ec = injamm::error_code::unknown_key, .custom_error_message = \"unknown partial: \" + std::string(PartialName.data)});");
+      } else {
+        emit("else {");
+        ++indent_;
+        emit("return std::unexpected(injamm::error_ctx{.ec = injamm::error_code::unknown_key, .custom_error_message = \"unknown partial: \" + std::string(PartialName.data)});");
+        --indent_;
+        emit("}");
+      }
+    };
+
+    if (!api_entries.empty()) {
+      /* partial 名が一致する overload だけを有効化し、同一名前空間の複数ヘッダでも
+         内部 dispatcher と public API が衝突しないようにする。 */
+      emit_raw("");
+      emit_raw("struct " + tag_name + " {};");
+      emit_raw("");
+    }
 
     if (prefixed_api_name != "render_partial") {
+      /* prefix 付き API は名前空間内で明示選択するための入口。local は名前検索しない */
       emit_raw("template <injamm::fixed_string PartialName, typename T, typename Sink = std::string>");
       emit_raw("  requires injamm::detail::output_sink<Sink>");
       emit_raw("[[nodiscard]] std::expected<void, injamm::error_ctx>");
       emit_raw(prefixed_api_name + "([[maybe_unused]] const T& data, Sink& out) {");
       ++indent_;
-      emit("[[maybe_unused]] " + cgns_name() + "::control_slot _root_control;");
-      emit("return " + impl_name + "<PartialName>(data, data, codegen_loop_context{}, codegen_loop_context{}, _root_control, out);");
+      emit_api_body();
+      --indent_;
+      emit_raw("}");
+      emit_raw("");
+    }
+
+    if (!api_entries.empty()) {
+      emit_raw("/**");
+      emit_raw(" * @brief 名前付き partial を NTTP で指定してレンダリングする");
+      emit_raw(" *");
+      emit_raw(" * @details injamm_codegen によって自動生成された関数。");
+      emit_raw(" *          PartialName に partial 名を NTTP 文字列として渡す。");
+      emit_raw(" *          存在しない名前の場合は unknown_key エラーを返す。");
+      emit_raw(" *");
+      emit_raw(" * @tparam T          データ型");
+      emit_raw(" * @tparam PartialName partial 名（fixed_string 互換 NTTP）");
+      emit_raw(" * @tparam Sink       出力先型（std::string または output_sink を満たす型）");
+      emit_raw(" * @param data レンダリング対象のデータ");
+      emit_raw(" * @param out  出力先バッファ（内容は追記される）");
+      emit_raw(" * @return 正常時: void。エラー時: error_ctx");
+      emit_raw(" *");
+      emit_raw(" * @code");
+      emit_raw(" *   // 使い方例:");
+      emit_raw(" *   std::string out;");
+      emit_raw(" *   auto result = generated::render_partial<\"header\">(data, out);");
+      emit_raw(" * @endcode");
+      emit_raw(" */");
+      emit_raw("template <injamm::fixed_string PartialName, typename T, typename Sink = std::string>");
+      emit_raw("  requires injamm::detail::output_sink<Sink> && (" + known_constraint + ")");
+      emit_raw("        && std::same_as<" + tag_name + ", " + tag_name + ">");
+      emit_raw("[[nodiscard]] std::expected<void, injamm::error_ctx>");
+      emit_raw("render_partial([[maybe_unused]] const T& data, Sink& out) {");
+      ++indent_;
+      if (prefixed_api_name != "render_partial") {
+        emit("return " + prefixed_api_name + "<PartialName>(data, out);");
+      } else {
+        emit_api_body();
+      }
       --indent_;
       emit_raw("}");
       emit_raw("");
@@ -3523,7 +3571,7 @@ class code_generator {
       auto& pe = bc.partial_entries[inst.operand];
       if (pe.bc && !pe.bc->instructions.empty()) {
         auto const result = "_partial_result" + std::to_string(++lambda_seq_);
-        emit("auto " + result + " = " + partial_impl_name() + "<" + cpp_string(pe.name) + ">(" +
+        emit("auto " + result + " = " + partial_impl_name() + "<" + std::to_string(inst.operand) + "u>(" +
              value_expr() + ", " + root_expr() + ", " + loop_context_expr() + ", " +
              parent_loop_context_expr() + ", " +
              active_control_channel() + ", out);");

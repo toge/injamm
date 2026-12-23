@@ -21,6 +21,10 @@
 #include "case_partial_loop_parent.hpp"
 #include "case_partial_sec_else.hpp"
 #include "case_partial_error_key.hpp"
+#include "case_partial_local_dup.hpp"
+#include "case_partial_local_dup_rev.hpp"
+#include "case_partial_local_only.hpp"
+#include "case_partial_local_external.hpp"
 
 int run_partial_loop_checks(CaseData const& d, CaseData const& d2) {
   live_check("global partial in loop",
@@ -95,5 +99,88 @@ int run_partial_error_key_checks(CaseData const& d, CaseData const& d2) {
     std::cerr << "FAIL [partial unknown_key error propagates] vm_err=" << static_cast<bool>(vm_r)
               << " cg_err=" << static_cast<bool>(cg_r) << "\n";
   }
+  return 0;
+}
+
+int run_partial_local_dup_checks(CaseData const& d, CaseData const& d2) {
+  live_check("partial local then same-name nonlocal",
+             "{{#partialdef greeting local}}L{{name}}{{/partialdef}}|"
+             "{{#partialdef greeting}}G{{name}}{{/partialdef}}{{> greeting}}",
+             d, d2,
+    [](auto const& data) { return case_partial_local_dup::case_partial_local_dup(data); });
+  live_check("partial nonlocal then same-name local",
+             "{{#partialdef greeting}}G{{name}}{{/partialdef}}"
+             "{{#partialdef greeting local}}L{{name}}{{/partialdef}}|{{> greeting}}",
+             d, d2,
+    [](auto const& data) { return case_partial_local_dup_rev::case_partial_local_dup_rev(data); });
+  live_check("partial local only",
+             "{{#partialdef greeting local}}L{{name}}{{/partialdef}}",
+             d, d2,
+    [](auto const& data) { return case_partial_local_only::case_partial_local_only(data); });
+
+  /* 外部 partial と同名 local partial（entry 順: 外部 0 / local 1） */
+  std::string const ext_tmpl = "{{#partialdef greeting local}}L{{name}}{{/partialdef}}|{{> greeting}}";
+  for (int variant = 0; variant < 2; ++variant) {
+    ++live_test_count;
+    auto const& data = (variant == 0) ? d : d2;
+    auto const tag = std::string{"partial local then same-name external"} + (variant == 0 ? "" : "/falsy");
+    injamm::engine<CaseData> eng{ext_tmpl, {injamm::make_partial<CaseData>("greeting", "G{{name}}")}};
+    auto expected = eng.render(data);
+    auto result = case_partial_local_external::case_partial_local_external(data);
+    if (!expected) {
+      std::cerr << "FAIL [" << tag << "] VM render failed: " << expected.error().custom_error_message << "\n";
+    } else if (!result) {
+      std::cerr << "FAIL [" << tag << "] generated render failed: " << result.error().custom_error_message << "\n";
+    } else if (*expected == *result) {
+      std::cout << "PASS [" << tag << "]\n";
+      ++live_pass_count;
+    } else {
+      std::cerr << "FAIL [" << tag << "] expected: [" << *expected << "] got: [" << *result << "]\n";
+    }
+  }
+
+  /* 公開 API は !local の先頭一致のみ解決し、local 単体は unknown_key */
+  auto check_named = [](std::string_view name, auto render, std::string_view expected) {
+    ++live_test_count;
+    std::string out;
+    auto r = render(out);
+    if (r && out == expected) {
+      std::cout << "PASS [" << name << "]\n";
+      ++live_pass_count;
+    } else {
+      std::cerr << "FAIL [" << name << "] got: [" << out << "]\n";
+    }
+  };
+  auto check_unknown = [](std::string_view name, auto render) {
+    ++live_test_count;
+    std::string out;
+    auto r = render(out);
+    if (!r && r.error().ec == injamm::error_code::unknown_key) {
+      std::cout << "PASS [" << name << "]\n";
+      ++live_pass_count;
+    } else {
+      std::cerr << "FAIL [" << name << "] expected unknown_key\n";
+    }
+  };
+  std::string const expected_nonlocal = "G" + d.name;
+  check_named("public partial ignores same-name local",
+              [&](auto& out) { return case_partial_local_dup::render_partial<"greeting">(d, out); },
+              expected_nonlocal);
+  check_named("public partial ignores same-name local reversed",
+              [&](auto& out) { return case_partial_local_dup_rev::render_partial<"greeting">(d, out); },
+              expected_nonlocal);
+  check_named("prefixed partial ignores same-name local",
+              [&](auto& out) { return case_partial_local_dup::case_partial_local_dup_partial<"greeting">(d, out); },
+              expected_nonlocal);
+  check_named("public partial resolves external over same-name local",
+              [&](auto& out) { return case_partial_local_external::render_partial<"greeting">(d, out); },
+              expected_nonlocal);
+  check_named("prefixed partial resolves external over same-name local",
+              [&](auto& out) { return case_partial_local_external::case_partial_local_external_partial<"greeting">(d, out); },
+              expected_nonlocal);
+  check_unknown("public partial cannot access local only",
+                [&](auto& out) { return case_partial_local_only::render_partial<"greeting">(d, out); });
+  check_unknown("prefixed partial cannot access local only",
+                [&](auto& out) { return case_partial_local_only::case_partial_local_only_partial<"greeting">(d, out); });
   return 0;
 }

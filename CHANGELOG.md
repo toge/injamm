@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `fix: AOT codegen が同名の local / 非 local partial を名前ディスパッチで誤解決し、公開 render_partial から local partial を呼べてしまう問題を修正する（#79）` — `emit_partial_dispatch` の内部実装を partial エントリのインデックスによる `if constexpr` ディスパッチに変更し、`call_partial` のオペランドをそのまま参照するようにした。公開 `render_partial<"name">` / prefix 付き partial API は `!local` の先頭一致エントリのみ名前解決し、local partial は `unknown_key` を返す。同名 local / 非 local、local / 外部 partial、local 単体の AOT live 回帰テストと public API の挙動検証を追加。AOT がインデックスディスパッチになったため v7 `.bc` の partial 名重複拒否（#44）を撤廃し、loader 回帰テストと README / SYNTAX を更新。
+
 - `fix: #if の論理和 || をフィルタ区切りと誤認しフィルタ上限を誤検出する問題を修正する（#62）` — `parse.hpp` の `split_by_pipe` に `#if` 専用の `allow_logical_or` フラグを追加し、VM の `compile_if` と NTTP の `#if` 解析でのみ連続する `||` をフィルタ区切りとして扱わないようにした。VM の論理式判定はフィルタ部を除いた条件式部分で行い、論理式のフィルタは構文検証のみ行って評価時は適用しない（VM/NTTP 共通）。`||` + 3〜4フィルタや偽オペランドとの論理和が `too many filters` と誤検出されないこと、5フィルタは引き続き `too many filters` になること、論理式内の未知フィルタが `unknown_filter` になることを VM/NTTP パリティ回帰テストで確認。
 
 - `test: codegen のフィルタチェーン5個超拒否・4個正常の回帰テストを追加（#61）` — `test_codegen_badbc` に変数・raw 変数・if・セクションの5フィルタ超過で `injamm_codegen` が非ゼロ終了すること、4フィルタで正常に生成できることを確認する CLI ケースを追加。
