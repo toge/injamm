@@ -830,27 +830,77 @@ TEST_CASE("bc_escaped_output_regression_long_string", "[injamm][escape][regressi
   REQUIRE(*r == "0123456789abcdef&lt;&gt;&amp;&quot;&#x27;");
 }
 
+namespace {
+/** @brief constexpr 評価で html_escape_into の append を検証する固定長バッファ */
+struct EscapeConstexprBuffer {
+  char        data[128]{};
+  std::size_t size = 0;
+
+  constexpr void append(std::string_view sv) {
+    for (char c : sv) data[size++] = c;
+  }
+
+  constexpr void append(char const* p, std::size_t n) {
+    for (std::size_t i = 0; i < n; ++i) data[size++] = p[i];
+  }
+};
+
+constexpr bool html_escape_constexpr_ok() {
+  EscapeConstexprBuffer buf;
+  if (!injamm::detail::html_escape_into(buf, "a<b&c\"d'e>")) return false;
+  return std::string_view{buf.data, buf.size} == "a&lt;b&amp;c&quot;d&#x27;e&gt;";
+}
+
+static_assert(html_escape_constexpr_ok());
+} // namespace
+
 TEST_CASE("html escape chunk boundary special characters", "[injamm][escape]") {
-  constexpr std::string_view specials = "<>&\"'";
-  for (std::size_t len = 0; len <= 70; ++len) {
+  auto const check = [](std::string_view src) {
+    std::string expected;
+    std::string actual;
+    expected.reserve(src.size() * 6);
+    actual.reserve(src.size() * 6);
+    REQUIRE(injamm::detail::html_escape_scalar(expected, src));
+    REQUIRE(injamm::detail::html_escape_into(actual, src));
+    REQUIRE(actual == expected);
+  };
+
+  check(std::string_view{});
+  check("");
+  for (std::size_t len = 0; len <= 130; ++len) {
+    check(std::string(len, 'b'));
+  }
+
+  constexpr std::size_t        boundary_lengths[] = {0, 1, 2, 7, 8, 15, 16, 17, 31, 32, 33, 47, 48, 49, 63, 64, 65, 70, 80};
+  constexpr std::string_view   specials         = "<>&\"'";
+  constexpr std::size_t        pair_positions[] = {0, 1, 15, 16, 17, 31, 32, 33, 47, 48, 49, 63, 64, 65, 70};
+  for (std::size_t const len : boundary_lengths) {
+    std::string all_special(len, 'b');
+    for (std::size_t i = 0; i < len; ++i) all_special[i] = specials[i % specials.size()];
+    check(all_special);
+
     for (char const c : specials) {
-      for (std::size_t pos = 0; pos <= len; ++pos) {
+      for (std::size_t pos = 0; pos < len; ++pos) {
         std::string src(len, 'a');
-        if (pos < len) {
-          src[pos] = c;
-        } else {
-          src.push_back(c);
-        }
-        std::string expected;
-        std::string actual;
-        expected.reserve(src.size() * 6);
-        actual.reserve(src.size() * 6);
-        REQUIRE(injamm::detail::html_escape_scalar(expected, src));
-        REQUIRE(injamm::detail::html_escape_into(actual, src));
-        REQUIRE(actual == expected);
+        src[pos] = c;
+        check(src);
+      }
+    }
+    for (std::size_t const p : pair_positions) {
+      if (p >= len) continue;
+      for (std::size_t const q : pair_positions) {
+        if (q >= len) continue;
+        std::string src(len, 'a');
+        src[p] = '<';
+        src[q] = '\'';
+        check(src);
       }
     }
   }
+
+  std::string prefixed = "PRE";
+  REQUIRE(injamm::detail::html_escape_into(prefixed, "a<b"));
+  REQUIRE(prefixed == "PREa&lt;b");
 }
 
 /**
