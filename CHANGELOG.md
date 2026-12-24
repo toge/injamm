@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `perf(codegen): 制御通知が不要なセクションで control_slot 初期化・分岐チェック・エラー伝播を省略する（#93）` — `util/injamm_codegen.cpp` にセクションごとの制御通知要否（break / continue / 実行時エラー）の静的解析を追加し、不要な `_loop_control` 宣言・反復ごとのゼロ初期化・`break_requested`/`continue_requested`/`failed` 分岐を生成しないようにした。エラー要否は `resolve_filtered`（format / 未解決 `loop.*`）、`filter_int`（mod/div）、`emit_var_size`、`call_partial` を partial 本体まで再帰解析して判定し、エラーを返し得ない partial 呼び出しは expected チェックを省略する。partial 本体の break/continue と `emit_at_section` / `emit_at_inverted` の入れ子も正しく伝播・スタック管理する。逆セクションの不要なエラー伝播と reflectable セクションの不要な `_stop` 変数も省略。既存の AOT live パリティテストで検証し、CLI 生成パターン回帰テスト（安全ループ・break/continue/エラー・partial・`emit_at_section`/`emit_at_inverted`）を追加。`examples/codegen_bench` の生成ヘッダを再生成。
+
 - `perf(codegen): INJAMM_CODEGEN_HAS_GLAZE 時に浮動小数点出力で glz::to_chars (zmij) を使用する（#92）` — `codegen_helpers.hpp` の `append_number` で float/double を Glaze 有効時は `glz::to_chars` で出力し、VM / NTTP (`bytecode_exec.hpp`) と同じ zmij 実装・出力形式に統一した。Glaze 非依存ビルド（`INJAMM_CODEGEN_HAS_GLAZE == 0`）と `long double` は従来の `std::to_chars` / `snprintf` フォールバックを維持。有限値・非有限値（NaN/-inf は `null`）の直接テスト、Glaze 非依存フォールバックテスト、AOT の浮動小数点出力パリティ live テストを追加。
 
 - `perf(escape): SIMD HTML エスケープのチャンク append を安全区間で一括化しマスク再走査と短文字列フォールバックを改善（#91）` — `escape.hpp` の AVX2 / SSE2 / NEON 実装を共通のチャンク走査ヘルパに集約し、特殊文字のない区間は `safe` に溜めて特殊文字または文字列終端で 1 回だけ append するようにした。`mask != 0` では `std::countr_zero` と `mask &= mask - 1` で特殊文字 bit のみ処理し、同じチャンクの線形再走査を廃止。AVX2 で残り 16〜31 バイトは SSE2 16B チェックへフォールスルーし、ヘルパは強制インライン化して空文字列の早期リターンも追加した。長さ 0〜130 の plain / 全特殊文字 / 境界ペア、既存出力バッファへの追記、constexpr 評価の回帰テストと no-exceptions の長い混在文字列テストを追加。

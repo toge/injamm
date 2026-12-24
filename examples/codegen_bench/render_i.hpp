@@ -66,24 +66,30 @@ inline std::size_t cg_container_size(C const& c) {
 }
 /**
  * @brief VM eval_var_truthy と同一規則の汎用真偽評価
- * @details optional は has_value、文字列は非空、コンテナは非空、enum は
- *          underlying 値 != 0、算術型は != 0、それ以外（構造体）は true。
+ * @details bool/optional/文字列/コンテナ/enum/算術型のみ真偽を評価し、
+ *          それ以外（reflectable struct・unique_ptr・その他）は false。
  */
 template <class T>
 inline bool cg_truthy(T const& v) {
-  if constexpr (requires { v.has_value(); }) {
+  using U = std::remove_cvref_t<T>;
+  if constexpr (codegen_unsupported_string_v<U>) {
+    static_assert(!codegen_unsupported_string_v<U>,
+                  "raw char arrays and volatile C strings are not supported in codegen truthy");
+  } else if constexpr (std::same_as<U, bool>) {
+    return v;
+  } else if constexpr (injamm::detail::is_std_optional_v<U>) {
     return v.has_value();
-  } else if constexpr (std::same_as<T, std::string> || std::same_as<T, std::string_view> ||
-             (std::is_pointer_v<T> && std::convertible_to<T, const char*>)) {
-    return !std::string_view{v}.empty();
-  } else if constexpr (requires { v.begin(); v.end(); }) {
-    return !(v.begin() == v.end());
-  } else if constexpr (std::is_enum_v<T>) {
-    return static_cast<std::underlying_type_t<T>>(v) != 0;
-  } else if constexpr (std::is_arithmetic_v<T>) {
+  } else if constexpr (std::same_as<U, std::string> || std::same_as<U, std::string_view> ||
+                         codegen_c_string_pointer_v<U>) {
+    return !injamm::detail::to_sv(v).empty();
+  } else if constexpr (codegen_vector_like<U> || codegen_map_like<U> || codegen_set_like<U>) {
+    return !v.empty();
+  } else if constexpr (std::is_arithmetic_v<U>) {
     return v != 0;
+  } else if constexpr (std::is_enum_v<U>) {
+    return static_cast<std::underlying_type_t<U>>(v) != 0;
   } else {
-    return true;
+    return false;
   }
 }
 } // namespace cgns_render_i
@@ -191,17 +197,18 @@ inline decltype(auto) cg_get_7469746C65(V const& v, R const& r) {
  * @details 値 (value) とルート (root) を分けて受け取り、本体は
  *          「値 → ルート」の二段解決で生成される（VM handle_call_partial と同一）。
  *          ループ内から呼ばれたグローバル partial も現在の要素を優先して解決する。
+ *          ディスパッチは partial 本体ノードのインデックスで行い、同名の local / 非 local を区別する。
  */
-template <injamm::fixed_string PartialName, typename V, typename R, typename Sink>
+template <std::size_t PartialIndex, typename V, typename R, typename Sink>
   requires injamm::detail::output_sink<Sink>
 [[nodiscard]] std::expected<void, injamm::error_ctx>
 render_i_partial_impl(const V& value, const R& root, const codegen_loop_context& _loop, const codegen_loop_context& _loop_parent, cgns_render_i::control_slot& _root_control, Sink& out);
 
-template <injamm::fixed_string PartialName, typename V, typename R, typename Sink>
+template <std::size_t PartialIndex, typename V, typename R, typename Sink>
   requires injamm::detail::output_sink<Sink>
 [[nodiscard]] std::expected<void, injamm::error_ctx>
-render_i_partial_impl([[maybe_unused]] const V& value, [[maybe_unused]] const R& root, [[maybe_unused]] const codegen_loop_context& _loop, [[maybe_unused]] const codegen_loop_context& _loop_parent, [[maybe_unused]] cgns_render_i::control_slot& _root_control, Sink& out) {
-  if constexpr (std::string_view(PartialName.data) == "i") {
+render_i_partial_impl([[maybe_unused]] const V& value, [[maybe_unused]] const R& root, [[maybe_unused]] const codegen_loop_context& _loop, [[maybe_unused]] const codegen_loop_context& _loop_parent, [[maybe_unused]] cgns_render_i::control_slot& _root_control, [[maybe_unused]] Sink& out) {
+  if constexpr (PartialIndex == 0u) {
     html_escape_append_value(out, cgns_render_i::cg_get_7469746C65(value, root));
     out.append(":", 1u);
     html_escape_append_value(out, cgns_render_i::cg_get_7175616E74697479(value, root));
@@ -209,11 +216,24 @@ render_i_partial_impl([[maybe_unused]] const V& value, [[maybe_unused]] const R&
     return {};
 }
   else {
-    return std::unexpected(injamm::error_ctx{.ec = injamm::error_code::unknown_key, .custom_error_message = "unknown partial: " + std::string(PartialName.data)});
+    return std::unexpected(injamm::error_ctx{.ec = injamm::error_code::unknown_key, .custom_error_message = "unknown partial index"});
 }
 }
 
 struct render_i_partial_tag {};
+
+template <injamm::fixed_string PartialName, typename T, typename Sink = std::string>
+  requires injamm::detail::output_sink<Sink>
+[[nodiscard]] std::expected<void, injamm::error_ctx>
+render_i_partial([[maybe_unused]] const T& data, [[maybe_unused]] Sink& out) {
+  [[maybe_unused]] cgns_render_i::control_slot _root_control;
+  if constexpr (std::string_view(PartialName.data) == "i") {
+    return render_i_partial_impl<0u>(data, data, codegen_loop_context{}, codegen_loop_context{}, _root_control, out);
+  }
+  else {
+    return std::unexpected(injamm::error_ctx{.ec = injamm::error_code::unknown_key, .custom_error_message = "unknown partial: " + std::string(PartialName.data)});
+  }
+}
 
 /**
  * @brief 名前付き partial を NTTP で指定してレンダリングする
@@ -239,17 +259,8 @@ template <injamm::fixed_string PartialName, typename T, typename Sink = std::str
   requires injamm::detail::output_sink<Sink> && (std::string_view(PartialName.data) == "i")
         && std::same_as<render_i_partial_tag, render_i_partial_tag>
 [[nodiscard]] std::expected<void, injamm::error_ctx>
-render_partial([[maybe_unused]] const T& data, Sink& out) {
-  [[maybe_unused]] cgns_render_i::control_slot _root_control;
-  return render_i_partial_impl<PartialName>(data, data, codegen_loop_context{}, codegen_loop_context{}, _root_control, out);
-}
-
-template <injamm::fixed_string PartialName, typename T, typename Sink = std::string>
-  requires injamm::detail::output_sink<Sink>
-[[nodiscard]] std::expected<void, injamm::error_ctx>
-render_i_partial([[maybe_unused]] const T& data, Sink& out) {
-  [[maybe_unused]] cgns_render_i::control_slot _root_control;
-  return render_i_partial_impl<PartialName>(data, data, codegen_loop_context{}, codegen_loop_context{}, _root_control, out);
+render_partial([[maybe_unused]] const T& data, [[maybe_unused]] Sink& out) {
+  return render_i_partial<PartialName>(data, out);
 }
 
 #ifndef INJAMM_CODEGEN_PARTIAL_FALLBACK_NS_67656E657261746564_HPP
@@ -287,49 +298,56 @@ render_i([[maybe_unused]] const T& data, Sink& out) {
   [[maybe_unused]] cgns_render_i::control_slot _root_control;
 
   auto _body1 = [&]([[maybe_unused]] const auto& _item1, [[maybe_unused]] const codegen_loop_context& _loop1, [[maybe_unused]] const codegen_loop_context& _loopp1, [[maybe_unused]] cgns_render_i::control_slot& _control1) {
-    auto _partial_result2 = render_i_partial_impl<"i">(_item1, data, _loop1, _loopp1, _control1, out);
-    if (!_partial_result2) { _control1.failed = true; _control1.error = _partial_result2.error(); return; }
+    (void)render_i_partial_impl<0u>(_item1, data, _loop1, _loopp1, _control1, out);
   };
   if constexpr (codegen_unsupported_string_v<decltype(cgns_render_i::cg_path_6974656D73(data))>) {
     static_assert(!codegen_unsupported_string_v<decltype(cgns_render_i::cg_path_6974656D73(data))>, "raw char arrays and volatile C strings are not supported in codegen sections");
   } else if constexpr (codegen_string_section_v<decltype(cgns_render_i::cg_path_6974656D73(data))>) {
     if (!value_empty(cgns_render_i::cg_path_6974656D73(data))) {
-      cgns_render_i::control_slot _loop_control1 = {};
-      _body1(data, codegen_loop_context{true, 0, 0}, codegen_loop_context{}, _loop_control1);
-      if (_loop_control1.failed) return std::unexpected(_loop_control1.error);
+      _body1(data, codegen_loop_context{true, 0, 0}, codegen_loop_context{}, _root_control);
     }
   } else if constexpr (codegen_optional_section_v<decltype(cgns_render_i::cg_path_6974656D73(data))>) {
     if (cgns_render_i::cg_path_6974656D73(data).has_value()) {
       _body1(*cgns_render_i::cg_path_6974656D73(data), codegen_loop_context{}, codegen_loop_context{}, _root_control);
-      if (_root_control.failed) return std::unexpected(_root_control.error);
     }
   } else if constexpr (codegen_scalar_section_v<decltype(cgns_render_i::cg_path_6974656D73(data))>) {
     if (static_cast<bool>(cgns_render_i::cg_path_6974656D73(data))) {
       _body1(data, codegen_loop_context{}, codegen_loop_context{}, _root_control);
-      if (_root_control.failed) return std::unexpected(_root_control.error);
     }
+  #if INJAMM_CODEGEN_HAS_GLAZE
+  } else if constexpr (codegen_reflectable_section_v<decltype(cgns_render_i::cg_path_6974656D73(data))>) {
+    {
+      using _sec_type1 = std::remove_cvref_t<decltype(cgns_render_i::cg_path_6974656D73(data))>;
+      constexpr std::size_t _sec_size1 = ::glz::reflect<_sec_type1>::size;
+      if constexpr (_sec_size1 != 0) {
+        auto const& _sec_val1 = cgns_render_i::cg_path_6974656D73(data);
+        auto _fields1 = injamm::detail::glz_prepare_fields(_sec_val1);
+        constexpr std::size_t _count1 = _sec_size1;
+        std::size_t _i1 = 0;
+        [&]<std::size_t... I>(std::index_sequence<I...>) {
+          ([&] {
+            constexpr std::size_t _src = I;
+            auto const& _f = injamm::detail::glz_field_at<_src>(_fields1);
+            const codegen_loop_context _loop1{true, _i1, _count1};
+            _body1(_f, _loop1, codegen_loop_context{}, _root_control);
+            ++_i1;
+          }(), ...);
+        }(std::make_index_sequence<_sec_size1>{});
+      }
+    }
+  #endif
   } else {
-    [[maybe_unused]] cgns_render_i::control_slot _loop_control1;
     auto _size1 = cgns_render_i::cg_container_size(cgns_render_i::cg_path_6974656D73(data));
     if constexpr (requires { cgns_render_i::cg_path_6974656D73(data)[std::size_t{}]; }) {
       for (std::size_t _i1 = 0; _i1 < _size1; ++_i1) {
-        _loop_control1 = {};
-        _body1(cgns_render_i::cg_path_6974656D73(data)[_i1], codegen_loop_context{true, _i1, _size1}, codegen_loop_context{}, _loop_control1);
-        if (_loop_control1.break_requested) break;
-        if (_loop_control1.continue_requested) continue;
-        if (_loop_control1.failed) break;
+        _body1(cgns_render_i::cg_path_6974656D73(data)[_i1], codegen_loop_context{true, _i1, _size1}, codegen_loop_context{}, _root_control);
       }
     } else {
       std::size_t _i1 = 0;
       for (auto _it1 = cgns_render_i::cg_path_6974656D73(data).begin(); _it1 != cgns_render_i::cg_path_6974656D73(data).end(); ++_it1, ++_i1) {
-        _loop_control1 = {};
-        _body1(cgns_render_i::cg_elem_of(cgns_render_i::cg_path_6974656D73(data), _it1), codegen_loop_context{true, _i1, _size1}, codegen_loop_context{}, _loop_control1);
-        if (_loop_control1.break_requested) break;
-        if (_loop_control1.continue_requested) continue;
-        if (_loop_control1.failed) break;
+        _body1(cgns_render_i::cg_elem_of(cgns_render_i::cg_path_6974656D73(data), _it1), codegen_loop_context{true, _i1, _size1}, codegen_loop_context{}, _root_control);
       }
     }
-    if (_loop_control1.failed) return std::unexpected(_loop_control1.error);
   }
 
   return {};
