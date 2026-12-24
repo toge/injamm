@@ -217,10 +217,8 @@ render_e([[maybe_unused]] const T& data, Sink& out) {
           auto _fields2 = injamm::detail::glz_prepare_fields(_sec_val2);
           constexpr std::size_t _count2 = _sec_size2;
           std::size_t _i2 = 0;
-          bool _stop2 = false;
           [&]<std::size_t... I>(std::index_sequence<I...>) {
             ([&] {
-              if (_stop2) return;
               constexpr std::size_t _src = I;
               auto const& _f = injamm::detail::glz_field_at<_src>(_fields2);
               const codegen_loop_context _loop2{true, _i2, _count2};
@@ -265,10 +263,8 @@ render_e([[maybe_unused]] const T& data, Sink& out) {
         auto _fields1 = injamm::detail::glz_prepare_fields(_sec_val1);
         constexpr std::size_t _count1 = _sec_size1;
         std::size_t _i1 = 0;
-        bool _stop1 = false;
         [&]<std::size_t... I>(std::index_sequence<I...>) {
           ([&] {
-            if (_stop1) return;
             constexpr std::size_t _src = I;
             auto const& _f = injamm::detail::glz_field_at<_src>(_fields1);
             const codegen_loop_context _loop1{true, _i1, _count1};

@@ -428,6 +428,41 @@ std::string make_at_section_else_fixture(bool inverted) {
   return data;
 }
 
+/** @brief セクション内に emit_at_section / emit_at_inverted + emit_end と break を並べた v7 .bc */
+std::string make_at_section_break_fixture(bool inverted) {
+  std::string data = make_header(0);
+  put_u64(data, 6);
+  data.push_back(3);   // emit_section
+  put_u32(data, 5);    // body_end = halt (emit_end index 4 + 1)
+  put_u32(data, 0);    // var 0 = items
+  put_u32(data, 0);
+  data.push_back(inverted ? 19 : 18);  // emit_at_section / emit_at_inverted
+  put_u32(data, 3);    // body_end = emit_end index 2 + 1
+  put_u32(data, 0);    // kind 0
+  put_u32(data, 0);
+  data.push_back(4);   // emit_end (at_section)
+  put_u32(data, 0);
+  put_u32(data, 0);
+  put_u32(data, 0);
+  data.push_back(34);  // emit_break
+  put_u32(data, 0);
+  put_u32(data, 0);
+  put_u32(data, 0);
+  data.push_back(4);   // emit_end (section)
+  put_u32(data, 0);
+  put_u32(data, 0);
+  put_u32(data, 0);
+  data.push_back(43);  // halt
+  put_u32(data, 0);
+  put_u32(data, 0);
+  put_u32(data, 0);
+  put_u64(data, 0);    // literal count
+  put_u64(data, 1);    // var_ref count
+  put_basic_var_ref(data, "items");
+  put_u64(data, 0);    // partial count
+  return data;
+}
+
 /** @brief resolve_filtered を伴わない単独 emit_filtered / emit_if_filtered の .bc */
 std::string make_standalone_filtered_fixture(bool with_if_filtered, bool raw) {
   std::string data = make_header(0);
@@ -540,6 +575,34 @@ int run_ok_bytecode_case(std::string const& cli, std::string const& name, std::s
     return 1;
   }
   std::remove(out_path.c_str());
+  return 0;
+}
+
+int run_ok_bytecode_pattern_case(std::string const& cli, std::string const& name,
+                                 std::string const& data, std::string const& expected,
+                                 std::string const& forbidden = {}) {
+  std::string const path = "codegen_valid_pattern_fixture.bc";
+  std::string const out_path = "codegen_valid_pattern_fixture.hpp";
+  {
+    std::ofstream out(path, std::ios::binary);
+    out.write(data.data(), static_cast<std::streamsize>(data.size()));
+  }
+  std::string const cmd = "\"" + cli + "\" -i " + path + " -t Valid -o " + out_path;
+  int const rc = run_shell(cmd);
+  std::remove(path.c_str());
+  if (rc != 0) {
+    std::cerr << "FAIL: valid .bc rejected (" << name << ")\n";
+    std::remove(out_path.c_str());
+    return 1;
+  }
+  std::ifstream f(out_path);
+  std::string content((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+  std::remove(out_path.c_str());
+  if (content.find(expected) == std::string::npos ||
+      (!forbidden.empty() && content.find(forbidden) != std::string::npos)) {
+    std::cerr << "FAIL: generated pattern mismatch (" << name << ")\n";
+    return 1;
+  }
   return 0;
 }
 
@@ -1504,6 +1567,21 @@ int main(int argc, char** argv) {
                           "{{#partialdef p}}{{quantity | mod(0)}}{{/partialdef}}{{#items}}{{>p}}{{/items}}",
                           "failing partial call keeps result check", "_partial_result",
                           "if (_loop_control1.failed) break;");
+  failures += run_ok_case(cli,
+                          "{{#partialdef stop}}P{{#break}}{{/partialdef}}{{#items}}{{>stop}}{{/items}}",
+                          "partial break keeps caller loop break check",
+                          "if (_loop_control1.break_requested) break;");
+  failures += run_ok_case(cli,
+                          "{{#items}}A{{else}}{{quantity | mod(0)}}{{/items}}",
+                          "else-only filter error keeps failed checks",
+                          "if (_loop_control1.failed) break;",
+                          "if (_root_control.failed) return std::unexpected(_root_control.error);");
+  failures += run_ok_bytecode_pattern_case(cli, "at_section break keeps enclosing loop control",
+                                           make_at_section_break_fixture(false),
+                                           "if (_loop_control1.break_requested) break;");
+  failures += run_ok_bytecode_pattern_case(cli, "at_inverted break keeps enclosing loop control",
+                                           make_at_section_break_fixture(true),
+                                           "if (_loop_control1.break_requested) break;");
 
   if (failures == 0) {
     std::cout << "codegen bad .bc rejected\n";

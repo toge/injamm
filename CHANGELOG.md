@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `perf(codegen): 制御通知が不要なセクションで control_slot 初期化・分岐チェック・エラー伝播を省略する（#93）` — `util/injamm_codegen.cpp` にセクションごとの制御通知要否（break / continue / 実行時エラー）の静的解析を追加し、不要な `_loop_control` 宣言・反復ごとのゼロ初期化・`break_requested`/`continue_requested`/`failed` 分岐を生成しないようにした。エラー要否は `resolve_filtered`（format / 未解決 `loop.*`）、`filter_int`（mod/div）、`emit_var_size`、`call_partial` を partial 本体まで再帰解析して判定し、エラーを返し得ない partial 呼び出しは expected チェックを省略する。AOT live パリティテストと CLI 生成パターン回帰テストを追加し、`examples/codegen_bench` の生成ヘッダを再生成。
+- `perf(codegen): 制御通知が不要なセクションで control_slot 初期化・分岐チェック・エラー伝播を省略する（#93）` — `util/injamm_codegen.cpp` にセクションごとの制御通知要否（break / continue / 実行時エラー）の静的解析を追加し、不要な `_loop_control` 宣言・反復ごとのゼロ初期化・`break_requested`/`continue_requested`/`failed` 分岐を生成しないようにした。エラー要否は `resolve_filtered`（format / 未解決 `loop.*`）、`filter_int`（mod/div）、`emit_var_size`、`call_partial` を partial 本体まで再帰解析して判定し、エラーを返し得ない partial 呼び出しは expected チェックを省略する。partial 本体の break/continue と `emit_at_section` / `emit_at_inverted` の入れ子も正しく伝播・スタック管理する。逆セクションの不要なエラー伝播と reflectable セクションの不要な `_stop` 変数も省略。既存の AOT live パリティテストで検証し、CLI 生成パターン回帰テスト（安全ループ・break/continue/エラー・partial・`emit_at_section`/`emit_at_inverted`）を追加。`examples/codegen_bench` の生成ヘッダを再生成。
 
 - `perf(codegen): INJAMM_CODEGEN_HAS_GLAZE 時に浮動小数点出力で glz::to_chars (zmij) を使用する（#92）` — `codegen_helpers.hpp` の `append_number` で float/double を Glaze 有効時は `glz::to_chars` で出力し、VM / NTTP (`bytecode_exec.hpp`) と同じ zmij 実装・出力形式に統一した。Glaze 非依存ビルド（`INJAMM_CODEGEN_HAS_GLAZE == 0`）と `long double` は従来の `std::to_chars` / `snprintf` フォールバックを維持。有限値・非有限値（NaN/-inf は `null`）の直接テスト、Glaze 非依存フォールバックテスト、AOT の浮動小数点出力パリティ live テストを追加。
 

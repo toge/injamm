@@ -185,7 +185,6 @@ render_d([[maybe_unused]] const T& data, Sink& out) {
     };
     if (value_empty(cgns_render_d::cg_get_6E6F7465(_item1, data))) {
       _body2(_control1);
-      if (_control1.failed) return;
     }
   };
   if constexpr (codegen_unsupported_string_v<decltype(cgns_render_d::cg_path_6974656D73(data))>) {
@@ -212,10 +211,8 @@ render_d([[maybe_unused]] const T& data, Sink& out) {
         auto _fields1 = injamm::detail::glz_prepare_fields(_sec_val1);
         constexpr std::size_t _count1 = _sec_size1;
         std::size_t _i1 = 0;
-        bool _stop1 = false;
         [&]<std::size_t... I>(std::index_sequence<I...>) {
           ([&] {
-            if (_stop1) return;
             constexpr std::size_t _src = I;
             auto const& _f = injamm::detail::glz_field_at<_src>(_fields1);
             const codegen_loop_context _loop1{true, _i1, _count1};

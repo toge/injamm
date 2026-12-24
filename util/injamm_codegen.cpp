@@ -2202,6 +2202,7 @@ class code_generator {
     struct frame {
       const bc::instruction* inst;
       section_control_needs needs;
+      bool record;
     };
     std::vector<frame> stack;
     for (auto const& inst : bc.instructions) {
@@ -2215,10 +2216,14 @@ class code_generator {
         }
       }
       if (inst.op == bc::opcode::emit_section || inst.op == bc::opcode::emit_inverted) {
-        stack.push_back({&inst, {}});
+        stack.push_back({&inst, {}, true});
+      } else if (inst.op == bc::opcode::emit_at_section || inst.op == bc::opcode::emit_at_inverted) {
+        /** emit_at_section / emit_at_inverted も emit_end で閉じるため、親セクションの
+         *  誤 pop を防ぐためのフレームとして積む（制御チャネルは持たない）。 */
+        stack.push_back({&inst, {}, false});
       } else if (inst.op == bc::opcode::emit_end) {
         if (!stack.empty()) {
-          section_needs_.emplace(stack.back().inst, stack.back().needs);
+          if (stack.back().record) section_needs_.emplace(stack.back().inst, stack.back().needs);
           stack.pop_back();
         }
       }
@@ -2825,7 +2830,10 @@ class code_generator {
         --indent_;
         emit("}, [&]() -> std::expected<bool, injamm::error_ctx> {");
         ++indent_;
-        if (block.else_seq) emit_else_propagate(else_call());
+        if (block.else_seq) {
+          if (use_slot) emit_else_propagate(else_call());
+          else emit(else_call() + ";");
+        }
         emit("return false;");
         --indent_;
         emit("});");
@@ -2922,12 +2930,13 @@ class code_generator {
     }
     if (use_slot) emit("[[maybe_unused]] " + control_type + " " + local_slot + ";");
     emit("std::size_t _i" + seq + " = 0;");
-    emit("bool _stop" + seq + " = false;");
+    bool const need_stop = needs.break_requested || needs.failed;
+    if (need_stop) emit("bool _stop" + seq + " = false;");
     emit("[&]<std::size_t... I>(std::index_sequence<I...>) {");
     ++indent_;
     emit("([&] {");
     ++indent_;
-    emit("if (_stop" + seq + ") return;");
+    if (need_stop) emit("if (_stop" + seq + ") return;");
     if (bwd)
       emit("constexpr std::size_t _src = ::glz::reflect<_sec_type" + seq + ">::size - 1u - I;");
     else
@@ -3261,6 +3270,7 @@ class code_generator {
         return;
       }
       if (block.syntax == block_syntax_kind::inverted) {
+        auto const needs = section_needs_for(block.inst);
         cur_root_ = block.call_root;
         --indent_;
         emit("};");
@@ -3294,13 +3304,13 @@ class code_generator {
           emit("if (" + empty_cond + ") {");
           ++indent_;
           emit(body_call + ";");
-          emit_error_propagate(block.parent_control);
+          if (needs.failed) emit_error_propagate(block.parent_control);
           --indent_;
           if (block.else_seq) {
             emit("} else {");
             ++indent_;
             emit(els_call + ";");
-            emit_error_propagate(block.parent_control);
+            if (needs.failed) emit_error_propagate(block.parent_control);
             --indent_;
             emit("}");
           } else {
@@ -3314,13 +3324,13 @@ class code_generator {
           emit("if (!(" + resolve_if_access(inv_ref) + ")) {");
           ++indent_;
           emit(body_call + ";");
-          emit_error_propagate(block.parent_control);
+          if (needs.failed) emit_error_propagate(block.parent_control);
           --indent_;
           if (block.else_seq) {
             emit("} else {");
             ++indent_;
             emit(els_call + ";");
-            emit_error_propagate(block.parent_control);
+            if (needs.failed) emit_error_propagate(block.parent_control);
             --indent_;
           }
           emit("}");
@@ -3340,13 +3350,13 @@ class code_generator {
           emit("if (!" + found + " || " + emptyv + ") {");
           ++indent_;
           emit(body_call + ";");
-          emit_error_propagate(block.parent_control);
+          if (needs.failed) emit_error_propagate(block.parent_control);
           --indent_;
           if (block.else_seq) {
             emit("} else {");
             ++indent_;
             emit(els_call + ";");
-            emit_error_propagate(block.parent_control);
+            if (needs.failed) emit_error_propagate(block.parent_control);
             --indent_;
             emit("}");
           } else {
@@ -3356,19 +3366,19 @@ class code_generator {
           emit("if (value_empty(" + block.access + ")) {");
           ++indent_;
           emit(body_call + ";");
-          emit_error_propagate(block.parent_control);
+          if (needs.failed) emit_error_propagate(block.parent_control);
           --indent_;
           emit("}");
         } else {
           emit("if (value_empty(" + block.access + ")) {");
           ++indent_;
           emit(body_call + ";");
-          emit_error_propagate(block.parent_control);
+          if (needs.failed) emit_error_propagate(block.parent_control);
           --indent_;
           emit("} else {");
           ++indent_;
           emit(els_call + ";");
-          emit_error_propagate(block.parent_control);
+          if (needs.failed) emit_error_propagate(block.parent_control);
           --indent_;
           emit("}");
         }
