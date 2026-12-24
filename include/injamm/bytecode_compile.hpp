@@ -1218,6 +1218,7 @@ class bc_compiler {
       bc_.error = error_ctx{pos_, error_code::unknown_filter, parts[fi]};
       return;
     }
+    bool const has_filters_local = !filters.empty() || !int_filters.empty() || !float_filters.empty();
 
     auto emit_simple_logic = [&](bc_opcode op, std::string_view lhs, std::string_view rhs = {}) -> bool {
       lhs = trim_sv(lhs);
@@ -1250,15 +1251,17 @@ class bc_compiler {
         return;
       }
     }
-    if (expr_trimmed.starts_with("!")) {
+    if (expr_trimmed.starts_with("!") && !has_filters_local) {
       if (emit_simple_logic(bc_opcode::emit_if_not, expr_trimmed.substr(1))) {
         return;
       }
     }
+    /** フィルタ付き否定 (!x | filter) は NTTP と同じくフィルタ適用結果を否定する */
+    bool const negate_filtered = has_filters_local && expr.starts_with("!");
+    if (negate_filtered) expr = trim_sv(expr.substr(1));
 
     /** {{#if x == N}} / {{#if x != N}} の比較演算子検出 */
     bc_opcode compare_op = bc_opcode::emit_if;
-    bool has_filters_local = !filters.empty() || !int_filters.empty() || !float_filters.empty();
     if (has_filters_local) {
       /* フィルタがある場合は比較演算子は使えない */
     } else {
@@ -1366,7 +1369,7 @@ class bc_compiler {
         emit_filter_chain([this](bc_opcode op, std::uint32_t a = 0, std::uint32_t a2 = 0, std::uint32_t a3 = 0) {
           bc_.add_instruction(op, a, a2, a3);
         }, filters, int_filters, float_filters, filter_order);
-        bc_.add_instruction(bc_opcode::emit_if_filtered, 0, idx);
+        bc_.add_instruction(bc_opcode::emit_if_filtered, 0, idx, negate_filtered ? 1u : 0u);
       } else {
         bc_.add_instruction(bc_opcode::emit_if, 0, idx);
       }

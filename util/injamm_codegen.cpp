@@ -3760,8 +3760,11 @@ class code_generator {
       }
     }
     else if (op == bc::opcode::emit_if_filtered) {
-      // VM (bytecode_exec.hpp handle_emit_if_filtered) と同じ真偽判定
-      emit("if (!_filtered.empty() && _filtered != \"false\" && _filtered != \"0\") {");
+      // VM (bytecode_exec.hpp handle_emit_if_filtered) と同じ真偽判定（operand3 は否定フラグ）
+      if (inst.operand3 != 0)
+        emit("if (_filtered.empty() || _filtered == \"false\" || _filtered == \"0\") {");
+      else
+        emit("if (!_filtered.empty() && _filtered != \"false\" && _filtered != \"0\") {");
       ++indent_;
       auto const& ownership = control_ownership_.at(&inst);
       open_blocks_.push_back({.syntax = block_syntax_kind::condition, .control_id = ownership.id});

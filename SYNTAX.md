@@ -563,7 +563,8 @@ auto r2 = injamm::engine<Mixed>("{{#items}}{{#if color == \"green\"}}G{{else}}-{
 ### 6.4 論理演算 (`{{#if a || b}}`, `{{#if a && b}}`, `{{#if !a}}`)
 
 単純な論理演算として `||`, `&&`, `!` をサポートします。各オペランドの真偽値判定は通常の `if` と同じです。
-論理演算子とフィルタチェーンの併用は仕様外で、フィルタは構文検証と4フィルタ上限チェックのみ行われ、条件評価には適用されません。
+二項論理演算子（`&&`, `||`）とフィルタチェーンの併用は仕様外で、フィルタは構文検証と4フィルタ上限チェックのみ行われ、条件評価には適用されません。
+否定（`!`）とフィルタチェーンの併用（`{{#if !x | filter}}`）は 6.5 節のとおりフィルタ適用結果を否定した真偽で判定します。
 
 ```cpp
 struct Flags {
@@ -597,6 +598,11 @@ auto r = injamm::render<injamm::fixed_string(
 auto r2 = injamm::render<injamm::fixed_string(
   "{{#if age | mod(4) | eq(2)}}match{{/if}}")>(User{"Alice", 10});
 // r2 == "match"
+
+// 否定 + フィルター: フィルター適用結果を否定する（age != 25 なら真）
+auto r3 = injamm::render<injamm::fixed_string(
+  "{{#if !age | eq(25)}}YES{{else}}NO{{/if}}")>(User{"Alice", 26});
+// r3 == "YES"
 
 // is_neg
 auto bc = injamm::engine<User>("{{#if age | is_neg}}negative{{else}}non-negative{{/if}}");

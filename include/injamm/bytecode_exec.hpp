@@ -2951,6 +2951,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
   INJAMM_ALWAYS_INLINE static std::expected<void, error_ctx> handle_emit_if_filtered(bc_executor& ex, std::size_t& pc, std::string& filtered) {
     auto const& instr = ex.bc_.instructions[pc];
     bool cond = !filtered.empty() && filtered != "false" && filtered != "0";
+    if (instr.operand3 != 0) cond = !cond;  // !x | filter: フィルタ結果を否定して判定
     if (!cond) { pc = instr.operand; } else { ++pc; }
     return {};
   }
