@@ -142,6 +142,12 @@ int main() {
       std::cerr << "FAIL: noglaze append_number float fallback\n";
       return 1;
     }
+    out.clear();
+    append_number(out, 1.5L);
+    if (out != "1.5") {
+      std::cerr << "FAIL: noglaze append_number long double fallback\n";
+      return 1;
+    }
   }
   std::cout << "PASS [codegen_noglaze_test]\n";
   return 0;

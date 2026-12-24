@@ -1332,12 +1332,14 @@ int main() {
       f.ceiling = ceiling;
       injamm::engine<CaseData> eng{"{{ratio}}|{{ceiling}}"};
       auto vm = eng.render(f);
+      auto nttp = injamm::render<"{{ratio}}|{{ceiling}}">(f);
       auto cg = generated::case_float_emit(f);
-      if (vm && cg && *vm == *cg) {
+      if (vm && nttp && cg && *vm == *nttp && *vm == *cg) {
         std::cout << "PASS [" << label << "]\n";
         ++live_pass_count;
       } else {
         std::cerr << "FAIL [" << label << "] vm=" << (vm ? *vm : "ERR")
+                  << " nttp=" << (nttp ? *nttp : "ERR")
                   << " cg=" << (cg ? *cg : "ERR") << "\n";
       }
     };
