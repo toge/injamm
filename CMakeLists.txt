@@ -893,6 +893,44 @@ if(BUILD_UTIL)
       "{{#partialdef p}}P{{/partialdef}}{{#active}}A{{else}}{{>p}}{{/active}}")
     add_codegen_case_partial(partial_error_key
       "{{#partialdef p}}{{loop.foo | upper}}{{/partialdef}}{{#items}}[{{>p}}]{{/items}}")
+    add_codegen_case_partial(partial_local_dup
+      "{{#partialdef greeting local}}L{{name}}{{/partialdef}}|{{#partialdef greeting}}G{{name}}{{/partialdef}}{{> greeting}}")
+    add_codegen_case_partial(partial_local_dup_rev
+      "{{#partialdef greeting}}G{{name}}{{/partialdef}}{{#partialdef greeting local}}L{{name}}{{/partialdef}}|{{> greeting}}")
+    add_codegen_case_partial(partial_local_only
+      "{{#partialdef greeting local}}L{{name}}{{/partialdef}}")
+    add_codegen_case_partial(partial_nested_siblings
+      "{{#partialdef a}}{{#partialdef x}}X{{/partialdef}}{{> x}}{{/partialdef}}{{#partialdef b}}{{#partialdef y}}Y{{/partialdef}}{{> y}}{{/partialdef}}{{> a}}|{{> b}}")
+    add_codegen_case_partial(partial_nested_local
+      "{{#partialdef outer}}O[{{#partialdef inner local}}I{{name}}{{/partialdef}}]{{/partialdef}}{{> outer}}")
+
+    # 外部 partial 等を含む .bc からの生成ケース（テスト用ヘルパで .bc を生成）
+    add_executable(test_codegen_bcgen
+      test_codegen/test_codegen_bcgen.cpp
+    )
+    target_link_libraries(test_codegen_bcgen PRIVATE injamm)
+    target_include_directories(test_codegen_bcgen PRIVATE include test_codegen)
+    target_compile_features(test_codegen_bcgen PRIVATE cxx_std_23)
+    if(MSVC)
+      target_compile_options(test_codegen_bcgen PRIVATE /utf-8)
+    endif()
+    function(add_codegen_bc_case name mode)
+      set(bc ${CG_LIVE_DIR}/case_${name}.bc)
+      add_custom_command(OUTPUT ${bc}
+        COMMAND $<TARGET_FILE:test_codegen_bcgen> ${mode} ${bc}
+        DEPENDS test_codegen_bcgen
+        VERBATIM)
+      set(out ${CG_LIVE_DIR}/case_${name}.hpp)
+      add_custom_command(OUTPUT ${out}
+        COMMAND $<TARGET_FILE:injamm_codegen> -i ${bc} -t CaseData
+          -p case_${name} -n case_${name} -o ${out}
+        DEPENDS injamm_codegen ${bc}
+        VERBATIM)
+      set(CG_LIVE_HEADERS ${CG_LIVE_HEADERS} ${out} PARENT_SCOPE)
+    endfunction()
+    add_codegen_bc_case(partial_local_external local_ext)
+    add_codegen_bc_case(partial_external_nested external_nested)
+    add_codegen_bc_case(partial_null_duplicate null_duplicate)
 
     function(add_codegen_namespaced_case name tmpl ns prefix)
       set(out ${CG_LIVE_DIR}/case_${name}.hpp)

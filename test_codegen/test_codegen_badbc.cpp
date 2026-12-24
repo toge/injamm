@@ -1395,7 +1395,8 @@ int main(int argc, char** argv) {
                        make_single_var_fixture(true, "this", 0, 0, 0, false));
   failures += run_case(cli, "is_simple emit_var with root fallback",
                        make_single_var_fixture(true, "name", 0, 0, 1, false));
-  failures += run_case(cli, "duplicate partial names", make_duplicate_partial_fixture());
+  failures += run_ok_bytecode_case(cli, "duplicate partial names accepted",
+                                   make_duplicate_partial_fixture());
   failures += run_case(cli, "int64 literal leading zero",
                        make_compare_fixture(9, "0123", 0));
   failures += run_case(cli, "int64 literal invalid octal",
