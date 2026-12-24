@@ -1303,7 +1303,7 @@ TEST_CASE("filter: upper/lower SIMD non-ASCII and boundary bytes", "[filter]") {
   std::string mixed = all + "\xE3\x83\x86\xE3\x82\xB9\xE3\x83\x88 \xC1\xE1 @[`{~\x7F";
   auto up = injamm::engine<BcUser>("{{{name | upper}}}");
   auto lo = injamm::engine<BcUser>("{{{name | lower}}}");
-  for (std::size_t len : {0ul, 1ul, 15ul, 16ul, 17ul, 31ul, 32ul, 33ul, 47ul, 48ul, 49ul, 63ul, 64ul, 65ul, mixed.size()}) {
+  for (std::size_t len : {0uz, 1uz, 15uz, 16uz, 17uz, 31uz, 32uz, 33uz, 47uz, 48uz, 49uz, 63uz, 64uz, 65uz, mixed.size()}) {
     BcUser      data{mixed.substr(0, len), 0};
     std::string exp_up = data.name;
     std::string exp_lo = data.name;

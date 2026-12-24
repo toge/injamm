@@ -1094,10 +1094,14 @@ static_assert(constexpr_upper_lower_ok());
 
 TEST_CASE("ct_filter_upper_lower_long_constexpr", "[injamm][ct]") {
   auto constexpr tmpl_up = injamm::fixed_string("{{name | upper}}");
+  auto constexpr tmpl_lo = injamm::fixed_string("{{name | lower}}");
   std::string const long_mixed = "abcdefghijklmnopqrstuvwxyz0123456789-ABCDEFGHIJKLMNOPQRSTUVWXYZ!~\x80\xC1\xE1";
   auto r1 = injamm::render<tmpl_up>(CtUser{long_mixed, 0});
   REQUIRE(r1.has_value());
   REQUIRE(*r1 == "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-ABCDEFGHIJKLMNOPQRSTUVWXYZ!~\x80\xC1\xE1");
+  auto r2 = injamm::render<tmpl_lo>(CtUser{long_mixed, 0});
+  REQUIRE(r2.has_value());
+  REQUIRE(*r2 == "abcdefghijklmnopqrstuvwxyz0123456789-abcdefghijklmnopqrstuvwxyz!~\x80\xC1\xE1");
 }
 
 TEST_CASE("ct_filter_lower", "[injamm][ct]") {
