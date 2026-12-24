@@ -1,6 +1,7 @@
 #pragma once
 #include "config.hpp"
 #include "detail/append_guard.hpp"
+#include "detail/simd_case.hpp"
 
 #include "bytecode.hpp"
 #include "compare_ops.hpp"
@@ -17,6 +18,7 @@
 #include <expected>
 #include <optional>
 #include <string>
+#include <type_traits>
 
 // Workaround: Emscripten では __EMSCRIPTEN__ が 32bit 扱いとなり GLZ_FASTFLOAT_32BIT が定義され、
 // glz::full_multiplication (atoi.hpp) が _umul128 を呼び出す。しかし _umul128 は
@@ -48,15 +50,23 @@ namespace injamm::detail {
 [[nodiscard]] constexpr std::expected<void, error_ctx> apply_string_filter(std::string& str, string_filter_entry const& entry) {
   switch (entry.filter) {
   case string_filter::upper:
-    for (auto& c : str) {
-      if (c >= 'a' && c <= 'z')
-        c -= 32;
+    if (!std::is_constant_evaluated()) {
+      simd_to_upper(str);
+    } else {
+      for (auto& c : str) {
+        if (c >= 'a' && c <= 'z')
+          c -= 32;
+      }
     }
     break;
   case string_filter::lower:
-    for (auto& c : str) {
-      if (c >= 'A' && c <= 'Z')
-        c += 32;
+    if (!std::is_constant_evaluated()) {
+      simd_to_lower(str);
+    } else {
+      for (auto& c : str) {
+        if (c >= 'A' && c <= 'Z')
+          c += 32;
+      }
     }
     break;
   case string_filter::capitalize:

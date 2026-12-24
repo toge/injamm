@@ -1275,6 +1275,28 @@ TEST_CASE("filter: lower", "[filter]") {
   REQUIRE(*result == "hello world");
 }
 
+TEST_CASE("filter: upper/lower SIMD boundary lengths", "[filter]") {
+  std::string chars;
+  for (int i = 0; i < 80; ++i) chars.push_back(static_cast<char>(' ' + (i % 95)));
+  auto up = injamm::engine<BcUser>("{{{name | upper}}}");
+  auto lo = injamm::engine<BcUser>("{{{name | lower}}}");
+  for (std::size_t len = 0; len <= 70; ++len) {
+    BcUser      data{chars.substr(0, len), 0};
+    std::string exp_up = data.name;
+    std::string exp_lo = data.name;
+    for (auto& c : exp_up)
+      if (c >= 'a' && c <= 'z') c -= 32;
+    for (auto& c : exp_lo)
+      if (c >= 'A' && c <= 'Z') c += 32;
+    auto ru = up.render(data);
+    REQUIRE(ru);
+    REQUIRE(*ru == exp_up);
+    auto rl = lo.render(data);
+    REQUIRE(rl);
+    REQUIRE(*rl == exp_lo);
+  }
+}
+
 TEST_CASE("filter: capitalize", "[filter]") {
   BcUser data{"hello world", 30};
   auto   bc     = injamm::engine<BcUser>("{{name | capitalize}}");
