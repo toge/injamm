@@ -830,6 +830,29 @@ TEST_CASE("bc_escaped_output_regression_long_string", "[injamm][escape][regressi
   REQUIRE(*r == "0123456789abcdef&lt;&gt;&amp;&quot;&#x27;");
 }
 
+TEST_CASE("html escape chunk boundary special characters", "[injamm][escape]") {
+  constexpr std::string_view specials = "<>&\"'";
+  for (std::size_t len = 0; len <= 70; ++len) {
+    for (char const c : specials) {
+      for (std::size_t pos = 0; pos <= len; ++pos) {
+        std::string src(len, 'a');
+        if (pos < len) {
+          src[pos] = c;
+        } else {
+          src.push_back(c);
+        }
+        std::string expected;
+        std::string actual;
+        expected.reserve(src.size() * 6);
+        actual.reserve(src.size() * 6);
+        REQUIRE(injamm::detail::html_escape_scalar(expected, src));
+        REQUIRE(injamm::detail::html_escape_into(actual, src));
+        REQUIRE(actual == expected);
+      }
+    }
+  }
+}
+
 /**
  * @brief 複数変数の描画テスト
  * @details テンプレート内に複数の変数がある場合、それぞれ正しく置換されることを確認する。

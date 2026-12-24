@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `perf(escape): SIMD HTML エスケープのチャンク append を安全区間で一括化しマスク再走査と短文字列フォールバックを改善（#91）` — `escape.hpp` の AVX2 / SSE2 / NEON 実装を共通のチャンク走査ヘルパに集約し、特殊文字のない区間は `safe` に溜めて特殊文字または文字列終端で 1 回だけ append するようにした。`mask != 0` では ctz と `mask &= mask - 1` で特殊文字 bit のみ処理し、同じチャンクの線形再走査を廃止。AVX2 で残り 16〜31 バイトは SSE2 16B チェックへフォールスルーする。特殊文字の境界位置・長さ 0〜70 の回帰テストと no-exceptions の長い混在文字列テストを追加。
+
 - `fix: AOT codegen が同名の local / 非 local partial を名前ディスパッチで誤解決し、公開 render_partial から local partial を呼べてしまう問題を修正する（#79）` — `emit_partial_dispatch` の内部実装を partial 本体ノードのインデックスによる `if constexpr` ディスパッチに変更し、親 bytecode の `call_partial` オペランドを親ごとのローカルテーブルからノード ID へ解決するようにした（ネスト partial / 外部 partial 内の子テーブル index も正しく解決）。公開 `render_partial<"name">` / prefix 付き partial API はルートの `!local` 先頭一致エントリのみ名前解決し、local partial は `unknown_key` を返す。先頭一致が未コンパイル null の場合は VM の名前指定 render と同じく `syntax_error` を返し、生成 API の未使用引数に `[[maybe_unused]]` を付与。同名 local / 非 local、local / 外部 partial、外部 partial のネスト partial、partial 内ネスト local partial、null 重複プレースホルダの AOT live 回帰テストと public API の挙動検証を追加。AOT がインデックスディスパッチになったため v7 `.bc` の partial 名重複拒否（#44）を撤廃し、loader 回帰テストと README / SYNTAX を更新。
 
 - `fix: #if の論理和 || をフィルタ区切りと誤認しフィルタ上限を誤検出する問題を修正する（#62）` — `parse.hpp` の `split_by_pipe` に `#if` 専用の `allow_logical_or` フラグを追加し、VM の `compile_if` と NTTP の `#if` 解析でのみ連続する `||` をフィルタ区切りとして扱わないようにした。VM の論理式判定はフィルタ部を除いた条件式部分で行い、論理式のフィルタは構文検証のみ行って評価時は適用しない（VM/NTTP 共通）。`||` + 3〜4フィルタや偽オペランドとの論理和が `too many filters` と誤検出されないこと、5フィルタは引き続き `too many filters` になること、論理式内の未知フィルタが `unknown_filter` になることを VM/NTTP パリティ回帰テストで確認。

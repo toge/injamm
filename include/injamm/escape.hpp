@@ -50,6 +50,30 @@ constexpr bool html_escape_append_impl(Buffer& out, const char* data, std::size_
 }
 #endif
 
+/**
+ * @brief HTML 特殊文字 1 文字を対応するエンティティへ変換して追記する
+ * @param out 出力先バッファ
+ * @param c   変換対象の文字
+ * @return 正常時 true。容量不足時 false
+ */
+template <class Buffer>
+constexpr bool html_escape_append_entity(Buffer& out, char c) {
+  switch (c) {
+  case '<':
+    return html_escape_append_impl(out, "&lt;");
+  case '>':
+    return html_escape_append_impl(out, "&gt;");
+  case '&':
+    return html_escape_append_impl(out, "&amp;");
+  case '"':
+    return html_escape_append_impl(out, "&quot;");
+  case '\'':
+    return html_escape_append_impl(out, "&#x27;");
+  default:
+    return true;
+  }
+}
+
 // スカラー版 HTML エスケープのフォールバック実装。constexpr-safe（html_escape_append_impl と switch のみ使用）。
 template <class Buffer>
 constexpr bool html_escape_scalar(Buffer& out, std::string_view s) {
@@ -60,23 +84,7 @@ constexpr bool html_escape_scalar(Buffer& out, std::string_view s) {
       continue;
     if (i > safe)
       if (!html_escape_append_impl(out, s.data() + safe, i - safe)) return false;
-    switch (c) {
-    case '<':
-      if (!html_escape_append_impl(out, "&lt;")) return false;
-      break;
-    case '>':
-      if (!html_escape_append_impl(out, "&gt;")) return false;
-      break;
-    case '&':
-      if (!html_escape_append_impl(out, "&amp;")) return false;
-      break;
-    case '"':
-      if (!html_escape_append_impl(out, "&quot;")) return false;
-      break;
-    case '\'':
-      if (!html_escape_append_impl(out, "&#x27;")) return false;
-      break;
-    }
+    if (!html_escape_append_entity(out, c)) return false;
     safe = i + 1;
   }
   if (safe < s.size()) {
@@ -85,69 +93,102 @@ constexpr bool html_escape_scalar(Buffer& out, std::string_view s) {
   return true;
 }
 
+#if defined(__AVX2__) || defined(__SSE2__) || defined(__ARM_NEON)
+/**
+ * @brief SIMD チャンク走査で見つけた特殊文字を bit 位置から直接処理する
+ * @details 特殊文字を含まない区間は `safe` に溜めておき、特殊文字または文字列終端で
+ *          まとめて 1 回だけ append する。`mask` の bit は ctz で飛ばし、同じチャンクを
+ *          線形再走査しない。
+ * @param out        出力先バッファ
+ * @param data       エスケープ対象文字列の先頭
+ * @param i          次に走査する位置（チャンク走査後に更新される）
+ * @param len        文字列長
+ * @param safe       未 append の安全区間の開始位置（特殊文字処理後に更新される）
+ * @param chunk_mask チャンク先頭ポインタから特殊文字ビットマスクを返す関数
+ * @return 正常時 true。容量不足時 false
+ */
+template <std::size_t ChunkSize, class Buffer, class ChunkMask>
+constexpr bool html_escape_scan_chunked(Buffer& out, char const* data, std::size_t& i,
+                                        std::size_t const len, std::size_t& safe,
+                                        ChunkMask&& chunk_mask) {
+  auto const first_match = [](unsigned mask) -> int {
+#if defined(__GNUC__) || defined(__clang__)
+    return __builtin_ctz(mask);
+#elif defined(_MSC_VER)
+    unsigned long index = 0;
+    if (_BitScanForward(&index, mask)) return static_cast<int>(index);
+    return 32;
+#else
+    int bit = 0;
+    while ((mask & 1u) == 0u) {
+      mask >>= 1;
+      ++bit;
+    }
+    return bit;
+#endif
+  };
+
+  while (len - i >= ChunkSize) {
+    unsigned pending = chunk_mask(data + i);
+    while (pending != 0) {
+      auto const pos = i + static_cast<std::size_t>(first_match(pending));
+      if (pos > safe) {
+        if (!html_escape_append_impl(out, data + safe, pos - safe)) return false;
+      }
+      if (!html_escape_append_entity(out, data[pos])) return false;
+      safe = pos + 1;
+      pending &= pending - 1;
+    }
+    i += ChunkSize;
+  }
+  return true;
+}
+#endif
+
 #if defined(__AVX2__)
 template <class Buffer>
 constexpr bool html_escape_into(Buffer& out, std::string_view s) {
   if !consteval {
-    std::size_t i    = 0;
-    std::size_t len  = s.size();
+    std::size_t i = 0;
+    std::size_t const len = s.size();
+    std::size_t safe = 0;
     auto const* data = s.data();
 
-    auto const process_special = [&](std::size_t start, std::size_t end) -> bool {
-      std::size_t safe = start;
-      for (std::size_t j = start; j < end; ++j) {
-        auto const c = data[j];
-        if (c != '<' && c != '>' && c != '&' && c != '"' && c != '\'') continue;
-        if (j > safe) if (!html_escape_append_impl(out, data + safe, j - safe)) return false;
-        switch (c) {
-        case '<': if (!html_escape_append_impl(out, "&lt;")) return false;   break;
-        case '>': if (!html_escape_append_impl(out, "&gt;")) return false;   break;
-        case '&': if (!html_escape_append_impl(out, "&amp;")) return false;  break;
-        case '"': if (!html_escape_append_impl(out, "&quot;")) return false; break;
-        case '\'': if (!html_escape_append_impl(out, "&#x27;")) return false; break;
-        }
-        safe = j + 1;
-      }
-      if (safe < end) if (!html_escape_append_impl(out, data + safe, end - safe)) return false;
-      return true;
-    };
-
-    auto const find_first_match = [](unsigned mask) -> int {
-#if defined(__GNUC__) || defined(__clang__)
-      return __builtin_ctz(mask);
-#else
-      unsigned long index;
-      if (_BitScanForward(&index, mask)) return static_cast<int>(index);
-      return 32;
-#endif
-    };
-
-    while (i + 32 <= len) {
-      __m256i chunk = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(data + i));
+    auto const mask32 = [](char const* p) -> unsigned {
+      __m256i chunk = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p));
       __m256i lt    = _mm256_cmpeq_epi8(chunk, _mm256_set1_epi8('<'));
       __m256i gt    = _mm256_cmpeq_epi8(chunk, _mm256_set1_epi8('>'));
       __m256i amp   = _mm256_cmpeq_epi8(chunk, _mm256_set1_epi8('&'));
       __m256i dqt   = _mm256_cmpeq_epi8(chunk, _mm256_set1_epi8('"'));
       __m256i sqt   = _mm256_cmpeq_epi8(chunk, _mm256_set1_epi8('\''));
-
       __m256i any   = _mm256_or_si256(_mm256_or_si256(lt, gt), _mm256_or_si256(amp, _mm256_or_si256(dqt, sqt)));
-      unsigned mask = static_cast<unsigned>(_mm256_movemask_epi8(any));
+      return static_cast<unsigned>(_mm256_movemask_epi8(any));
+    };
+    auto const mask16 = [](char const* p) -> unsigned {
+      __m128i chunk = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
+      __m128i lt    = _mm_cmpeq_epi8(chunk, _mm_set1_epi8('<'));
+      __m128i gt    = _mm_cmpeq_epi8(chunk, _mm_set1_epi8('>'));
+      __m128i amp   = _mm_cmpeq_epi8(chunk, _mm_set1_epi8('&'));
+      __m128i dqt   = _mm_cmpeq_epi8(chunk, _mm_set1_epi8('"'));
+      __m128i sqt   = _mm_cmpeq_epi8(chunk, _mm_set1_epi8('\''));
+      __m128i any   = _mm_or_si128(_mm_or_si128(lt, gt), _mm_or_si128(amp, _mm_or_si128(dqt, sqt)));
+      return static_cast<unsigned>(_mm_movemask_epi8(any));
+    };
 
-      if (mask == 0) {
-        if (!html_escape_append_impl(out, data + i, 32)) return false;
-        i += 32;
-      } else {
-        int first = find_first_match(mask);
-        if (first > 0) {
-          if (!html_escape_append_impl(out, data + i, first)) return false;
-        }
-        if (!process_special(i + first, i + 32)) return false;
-        i += 32;
+    if (!html_escape_scan_chunked<32>(out, data, i, len, safe, mask32)) return false;
+    if (!html_escape_scan_chunked<16>(out, data, i, len, safe, mask16)) return false;
+
+    for (; i < len; ++i) {
+      auto const c = data[i];
+      if (c != '<' && c != '>' && c != '&' && c != '"' && c != '\'') continue;
+      if (i > safe) {
+        if (!html_escape_append_impl(out, data + safe, i - safe)) return false;
       }
+      if (!html_escape_append_entity(out, c)) return false;
+      safe = i + 1;
     }
-
-    if (i < len) {
-      if (!process_special(i, len)) return false;
+    if (safe < len) {
+      if (!html_escape_append_impl(out, data + safe, len - safe)) return false;
     }
   } else {
     if (!html_escape_scalar(out, s)) return false;
@@ -158,67 +199,35 @@ constexpr bool html_escape_into(Buffer& out, std::string_view s) {
 template <class Buffer>
 constexpr bool html_escape_into(Buffer& out, std::string_view s) {
   if !consteval {
-    std::size_t i    = 0;
-    std::size_t len  = s.size();
+    std::size_t i = 0;
+    std::size_t const len = s.size();
+    std::size_t safe = 0;
     auto const* data = s.data();
 
-    auto const process_special = [&](std::size_t start, std::size_t end) -> bool {
-      std::size_t safe = start;
-      for (std::size_t j = start; j < end; ++j) {
-        auto const c = data[j];
-        if (c != '<' && c != '>' && c != '&' && c != '"' && c != '\'') continue;
-        if (j > safe) if (!html_escape_append_impl(out, data + safe, j - safe)) return false;
-        switch (c) {
-        case '<': if (!html_escape_append_impl(out, "&lt;")) return false;   break;
-        case '>': if (!html_escape_append_impl(out, "&gt;")) return false;   break;
-        case '&': if (!html_escape_append_impl(out, "&amp;")) return false;  break;
-        case '"': if (!html_escape_append_impl(out, "&quot;")) return false; break;
-        case '\'': if (!html_escape_append_impl(out, "&#x27;")) return false; break;
-        }
-        safe = j + 1;
-      }
-      if (safe < end) if (!html_escape_append_impl(out, data + safe, end - safe)) return false;
-      return true;
-    };
-
-    auto const find_first_match = [](unsigned mask) -> int {
-#if defined(__GNUC__) || defined(__clang__)
-      return __builtin_ctz(mask);
-#else
-      for (int b = 0; b < 16; ++b) {
-        if (mask & (1u << b))
-          return b;
-      }
-      return 16;
-#endif
-    };
-
-    while (i + 16 <= len) {
-      __m128i chunk = _mm_loadu_si128(reinterpret_cast<const __m128i*>(data + i));
+    auto const mask16 = [](char const* p) -> unsigned {
+      __m128i chunk = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
       __m128i lt    = _mm_cmpeq_epi8(chunk, _mm_set1_epi8('<'));
       __m128i gt    = _mm_cmpeq_epi8(chunk, _mm_set1_epi8('>'));
       __m128i amp   = _mm_cmpeq_epi8(chunk, _mm_set1_epi8('&'));
       __m128i dqt   = _mm_cmpeq_epi8(chunk, _mm_set1_epi8('"'));
       __m128i sqt   = _mm_cmpeq_epi8(chunk, _mm_set1_epi8('\''));
+      __m128i any   = _mm_or_si128(_mm_or_si128(lt, gt), _mm_or_si128(amp, _mm_or_si128(dqt, sqt)));
+      return static_cast<unsigned>(_mm_movemask_epi8(any));
+    };
 
-      __m128i  any  = _mm_or_si128(_mm_or_si128(lt, gt), _mm_or_si128(amp, _mm_or_si128(dqt, sqt)));
-      unsigned mask = static_cast<unsigned>(_mm_movemask_epi8(any));
+    if (!html_escape_scan_chunked<16>(out, data, i, len, safe, mask16)) return false;
 
-      if (mask == 0) {
-        if (!html_escape_append_impl(out, data + i, 16)) return false;
-        i += 16;
-      } else {
-        int first = find_first_match(mask);
-        if (first > 0) {
-          if (!html_escape_append_impl(out, data + i, first)) return false;
-        }
-        if (!process_special(i + first, i + 16)) return false;
-        i += 16;
+    for (; i < len; ++i) {
+      auto const c = data[i];
+      if (c != '<' && c != '>' && c != '&' && c != '"' && c != '\'') continue;
+      if (i > safe) {
+        if (!html_escape_append_impl(out, data + safe, i - safe)) return false;
       }
+      if (!html_escape_append_entity(out, c)) return false;
+      safe = i + 1;
     }
-
-    if (i < len) {
-      if (!process_special(i, len)) return false;
+    if (safe < len) {
+      if (!html_escape_append_impl(out, data + safe, len - safe)) return false;
     }
   } else {
     if (!html_escape_scalar(out, s)) return false;
@@ -229,30 +238,12 @@ constexpr bool html_escape_into(Buffer& out, std::string_view s) {
 template <class Buffer>
 constexpr bool html_escape_into(Buffer& out, std::string_view s) {
   if !consteval {
-    std::size_t i    = 0;
-    std::size_t len  = s.size();
+    std::size_t i = 0;
+    std::size_t const len = s.size();
+    std::size_t safe = 0;
     auto const* data = s.data();
 
-    auto const process_special = [&](std::size_t start, std::size_t end) -> bool {
-      std::size_t safe = start;
-      for (std::size_t j = start; j < end; ++j) {
-        auto const c = data[j];
-        if (c != '<' && c != '>' && c != '&' && c != '"' && c != '\'') continue;
-        if (j > safe) if (!html_escape_append_impl(out, data + safe, j - safe)) return false;
-        switch (c) {
-        case '<': if (!html_escape_append_impl(out, "&lt;")) return false;   break;
-        case '>': if (!html_escape_append_impl(out, "&gt;")) return false;   break;
-        case '&': if (!html_escape_append_impl(out, "&amp;")) return false;  break;
-        case '"': if (!html_escape_append_impl(out, "&quot;")) return false; break;
-        case '\'': if (!html_escape_append_impl(out, "&#x27;")) return false; break;
-        }
-        safe = j + 1;
-      }
-      if (safe < end) if (!html_escape_append_impl(out, data + safe, end - safe)) return false;
-      return true;
-    };
-
-    auto const neon_movemask = [](uint8x16_t v) -> uint16_t {
+    auto const neon_movemask = [](uint8x16_t v) -> unsigned {
       static const uint8_t mask_data[16] __attribute__((aligned(16))) = {
         1, 2, 4, 8, 16, 32, 64, 128,
         1, 2, 4, 8, 16, 32, 64, 128
@@ -262,45 +253,32 @@ constexpr bool html_escape_into(Buffer& out, std::string_view s) {
       uint16x8_t wide = vpaddlq_u8(masked);
       uint32x4_t wider = vpaddlq_u16(wide);
       uint64x2_t widest = vpaddlq_u32(wider);
-      return static_cast<uint16_t>(vgetq_lane_u64(widest, 0) | (vgetq_lane_u64(widest, 1) << 8));
+      return static_cast<unsigned>(vgetq_lane_u64(widest, 0) | (vgetq_lane_u64(widest, 1) << 8));
     };
-
-    auto const find_first_match = [](uint16_t mask) -> int {
-#if defined(__GNUC__) || defined(__clang__)
-      return __builtin_ctz(mask);
-#else
-      for (int b = 0; b < 16; ++b)
-        if (mask & (1u << b)) return b;
-      return 16;
-#endif
-    };
-
-    while (i + 16 <= len) {
-      uint8x16_t chunk = vld1q_u8(reinterpret_cast<const uint8_t*>(data + i));
+    auto const mask16 = [&](char const* p) -> unsigned {
+      uint8x16_t chunk = vld1q_u8(reinterpret_cast<uint8_t const*>(p));
       uint8x16_t lt    = vceqq_u8(chunk, vdupq_n_u8('<'));
       uint8x16_t gt    = vceqq_u8(chunk, vdupq_n_u8('>'));
       uint8x16_t amp   = vceqq_u8(chunk, vdupq_n_u8('&'));
       uint8x16_t dqt   = vceqq_u8(chunk, vdupq_n_u8('"'));
       uint8x16_t sqt   = vceqq_u8(chunk, vdupq_n_u8('\''));
-
       uint8x16_t any   = vorrq_u8(vorrq_u8(lt, gt), vorrq_u8(amp, vorrq_u8(dqt, sqt)));
-      uint16_t   mask  = neon_movemask(any);
+      return neon_movemask(any);
+    };
 
-      if (mask == 0) {
-        if (!html_escape_append_impl(out, data + i, 16)) return false;
-        i += 16;
-      } else {
-        int first = find_first_match(mask);
-        if (first > 0) {
-          if (!html_escape_append_impl(out, data + i, first)) return false;
-        }
-        if (!process_special(i + first, i + 16)) return false;
-        i += 16;
+    if (!html_escape_scan_chunked<16>(out, data, i, len, safe, mask16)) return false;
+
+    for (; i < len; ++i) {
+      auto const c = data[i];
+      if (c != '<' && c != '>' && c != '&' && c != '"' && c != '\'') continue;
+      if (i > safe) {
+        if (!html_escape_append_impl(out, data + safe, i - safe)) return false;
       }
+      if (!html_escape_append_entity(out, c)) return false;
+      safe = i + 1;
     }
-
-    if (i < len) {
-      if (!process_special(i, len)) return false;
+    if (safe < len) {
+      if (!html_escape_append_impl(out, data + safe, len - safe)) return false;
     }
   } else {
     if (!html_escape_scalar(out, s)) return false;

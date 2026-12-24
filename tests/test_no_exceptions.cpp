@@ -128,6 +128,21 @@ int main() {
     if (r.has_value()) check(r->size() == 1007, "long value not truncated");
   }
 
+  // 長い特殊文字混在文字列でも SIMD 境界を跨いで正しくエスケープされること
+  {
+    std::string src(70, 'a');
+    src[0]  = '<';
+    src[16] = '&';
+    src[32] = '>';
+    src[69] = '\'';
+    std::string out;
+    out.reserve(src.size() * 6);
+    check(injamm::detail::html_escape_into(out, src), "long mixed escape ok");
+    std::string const expected = "&lt;" + std::string(15, 'a') + "&amp;" + std::string(15, 'a') +
+                                 "&gt;" + std::string(36, 'a') + "&#x27;";
+    check(out == expected, "long mixed escape value");
+  }
+
   // セクションの大量出力が切り詰められないこと
   {
     smoke_group many{"t", {}, false};
