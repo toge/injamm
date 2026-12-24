@@ -191,6 +191,30 @@ class code_generator {
   std::unordered_map<const bc::instruction*, control_ownership> control_ownership_;
   int next_control_id_ = 0;
 
+  /** @brief セクション本体・else で必要な制御通知（静的解析結果） */
+  struct section_control_needs {
+    bool break_requested = false;
+    bool continue_requested = false;
+    bool failed = false;
+
+    [[nodiscard]] constexpr bool any() const noexcept {
+      return break_requested || continue_requested || failed;
+    }
+  };
+
+  /** @brief バイトコード本体が実行時エラー / break / continue を起こし得るかの解析結果 */
+  struct bytecode_effects {
+    bool failed = false;
+    bool break_requested = false;
+    bool continue_requested = false;
+  };
+
+  /** @brief セクション / 逆セクション開始命令ごとの制御通知要否 */
+  std::unordered_map<const bc::instruction*, section_control_needs> section_needs_;
+  /** @brief バイトコード本体の制御影響のメモ化キャッシュ */
+  std::unordered_map<const bc::bytecode*, bytecode_effects> effects_cache_;
+  std::unordered_set<const bc::bytecode*> effects_visiting_;
+
   /** @brief emit_end/emit_endif で閉じる構文ブロック */
   struct open_block {
     block_syntax_kind syntax = block_syntax_kind::condition;
@@ -1870,6 +1894,7 @@ class code_generator {
       open_blocks_.clear();
       in_partial_ = true;
       precompute_control_ownership(*body);
+      precompute_section_needs(*body);
 
       /* _filtered を使う partial はブロック先頭で宣言する（ループ内フィルタの再アロケーション回避） */
       if (uses_filtered(*body)) {
@@ -2097,6 +2122,120 @@ class code_generator {
       }
     }
     scope_depth_ = 0;
+  }
+
+  /**
+   * @brief 命令が実行時エラー・break・continue を呼び出し元へ伝播し得るか判定する
+   * @details 生成コードの emit_expected_check / error_return_statement / 制御移動経路と
+   *          対応させる。call_partial は参照先 partial 本体の解析結果へ再帰する。
+   */
+  bytecode_effects instruction_effects(bc::instruction const& inst, bc::bytecode const& bc) {
+    bytecode_effects fx;
+    switch (inst.op) {
+      case bc::opcode::emit_break:
+        fx.break_requested = true;
+        break;
+      case bc::opcode::emit_continue:
+        fx.continue_requested = true;
+        break;
+      case bc::opcode::resolve_filtered: {
+        auto const& ref = bc.var_refs[inst.operand2];
+        if ((ref.filter_flags & 2) != 0) {  // format ロードは invalid_format を返し得る
+          fx.failed = true;
+        } else if (!ref.is_explicit_root &&
+                   injamm::detail::classify_special_var(ref.key) != injamm::detail::special_var_kind::none &&
+                   std::string_view{ref.key}.starts_with("loop.")) {
+          fx.failed = true;  // 未解決 loop.* フィルタは unknown_key を返し得る
+        }
+        break;
+      }
+      case bc::opcode::filter_int: {
+        auto const kind = static_cast<injamm::detail::int_filter>(inst.operand2);
+        if (kind == injamm::detail::int_filter::mod || kind == injamm::detail::int_filter::div) fx.failed = true;
+        break;
+      }
+      case bc::opcode::emit_var_size: {
+        auto const& ref = bc.var_refs[inst.operand];
+        if (!ref.is_explicit_root &&
+            (injamm::detail::classify_special_var(ref.key) != injamm::detail::special_var_kind::none ||
+             classify_loop_parent_meta(ref) != loop_parent_meta_kind::none)) {
+          fx.failed = true;
+        }
+        break;
+      }
+      case bc::opcode::call_partial: {
+        if (inst.operand >= bc.partial_entries.size()) break;
+        auto const& entry = bc.partial_entries[inst.operand];
+        if (!entry.bc || entry.bc->instructions.empty()) break;
+        fx = bytecode_effects_of(*entry.bc);
+        break;
+      }
+      default:
+        break;
+    }
+    return fx;
+  }
+
+  /** @brief バイトコード本体の制御影響を返す（partial 再帰込み・メモ化） */
+  bytecode_effects bytecode_effects_of(bc::bytecode const& bc) {
+    if (auto it = effects_cache_.find(&bc); it != effects_cache_.end()) return it->second;
+    if (!effects_visiting_.insert(&bc).second) return {.failed = true, .break_requested = true, .continue_requested = true};
+    bytecode_effects fx;
+    for (auto const& inst : bc.instructions) {
+      auto const ie = instruction_effects(inst, bc);
+      fx.failed             = fx.failed || ie.failed;
+      fx.break_requested    = fx.break_requested || ie.break_requested;
+      fx.continue_requested = fx.continue_requested || ie.continue_requested;
+    }
+    effects_visiting_.erase(&bc);
+    effects_cache_.emplace(&bc, fx);
+    return fx;
+  }
+
+  /**
+   * @brief 各セクション本体 / else で必要な break/continue/failed 通知を事前解析する
+   * @details ネストしたセクション内の制御移動・エラーも保守的に外側のセクションへ伝播させる。
+   *          これにより不要な control_slot 初期化・分岐チェック・エラー伝播を省略できる。
+   */
+  void precompute_section_needs(bc::bytecode const& bc) {
+    section_needs_.clear();
+    struct frame {
+      const bc::instruction* inst;
+      section_control_needs needs;
+    };
+    std::vector<frame> stack;
+    for (auto const& inst : bc.instructions) {
+      auto const fx = instruction_effects(inst, bc);
+      section_control_needs const inst_needs{fx.break_requested, fx.continue_requested, fx.failed};
+      if (inst_needs.any()) {
+        for (auto& f : stack) {
+          f.needs.break_requested = f.needs.break_requested || inst_needs.break_requested;
+          f.needs.continue_requested = f.needs.continue_requested || inst_needs.continue_requested;
+          f.needs.failed = f.needs.failed || inst_needs.failed;
+        }
+      }
+      if (inst.op == bc::opcode::emit_section || inst.op == bc::opcode::emit_inverted) {
+        stack.push_back({&inst, {}});
+      } else if (inst.op == bc::opcode::emit_end) {
+        if (!stack.empty()) {
+          section_needs_.emplace(stack.back().inst, stack.back().needs);
+          stack.pop_back();
+        }
+      }
+    }
+  }
+
+  /** @brief セクション開始命令の制御通知要否を返す */
+  section_control_needs const& section_needs_for(const bc::instruction* inst) const {
+    static constexpr section_control_needs empty{};
+    if (!inst) return empty;
+    auto it = section_needs_.find(inst);
+    return it == section_needs_.end() ? empty : it->second;
+  }
+
+  /** @brief partial 本体ノード ID が実行時エラーを返し得るか */
+  bool partial_body_may_fail(std::size_t id) {
+    return id < partial_nodes_.size() && bytecode_effects_of(*partial_nodes_[id]).failed;
   }
 
   /**
@@ -2482,6 +2621,9 @@ class code_generator {
     auto const body = "_body" + std::to_string(block.seq);
     auto const else_body = block.else_seq ? "_else" + std::to_string(block.else_seq) : std::string{};
     auto const root_args = block.root_param ? (", " + block.call_root) : std::string{};
+    auto const needs = section_needs_for(block.inst);
+    bool const use_slot = needs.any();
+    auto const channel = use_slot ? local_slot : block.parent_control;
     auto const scalar_call = [&](std::string const& item) {
       /** scalar/optional セクションは VM でループ状態を作らないため、
        *  現在ループは外側の文脈（call_loop）のまま、親はその親になる。 */
@@ -2507,33 +2649,33 @@ class code_generator {
       }
       emit("if (" + cond_expr + ") {");
       ++indent_;
-      emit("[[maybe_unused]] " + control_type + " " + local_slot + ";");
       emit(scalar_call(block.idx > 1 ? "_item" + std::to_string(block.idx - 1) : (in_partial_ ? "value" : "data")) + ";");
-      emit_error_propagate(block.parent_control);
+      if (needs.failed) emit_error_propagate(block.parent_control);
       --indent_;
       emit(std::string{"}"} + (block.else_seq ? " else {" : ""));
       if (block.else_seq) {
         ++indent_;
-        emit_else_propagate(else_call());
+        if (use_slot) emit_else_propagate(else_call());
+        else emit(else_call() + ";");
         --indent_;
         emit("}");
       }
       return;
     }
     auto const container_loop = [&](std::string const& access) {
-      emit("[[maybe_unused]] " + control_type + " " + local_slot + ";");
+      if (use_slot) emit("[[maybe_unused]] " + control_type + " " + local_slot + ";");
       if (block.indexed) {
         emit("auto _size" + idx + " = " + cgns_name() + "::cg_container_size(" + access + ");");
         emit("if constexpr (requires { " + access + "[std::size_t{}]; }) {");
         ++indent_;
         emit("for (std::size_t _i" + idx + " = 0; _i" + idx + " < _size" + idx + "; ++_i" + idx + ") {");
         ++indent_;
-        emit(local_slot + " = {};");
+        if (use_slot) emit(local_slot + " = {};");
         emit(body + "(" + access + "[_i" + idx + "], codegen_loop_context{true, _i" + idx +
-             ", _size" + idx + "}, " + block.call_loop + ", " + local_slot + root_args + ");");
-        emit("if (" + local_slot + ".break_requested) break;");
-        emit("if (" + local_slot + ".continue_requested) continue;");
-        emit("if (" + local_slot + ".failed) break;");
+             ", _size" + idx + "}, " + block.call_loop + ", " + channel + root_args + ");");
+        if (needs.break_requested) emit("if (" + local_slot + ".break_requested) break;");
+        if (needs.continue_requested) emit("if (" + local_slot + ".continue_requested) continue;");
+        if (needs.failed) emit("if (" + local_slot + ".failed) break;");
         --indent_;
         emit("}");
         --indent_;
@@ -2543,12 +2685,12 @@ class code_generator {
         emit("std::size_t _i" + idx + " = 0;");
         emit("for (auto _it" + idx + " = " + access + ".begin(); _it" + idx + " != " + access + ".end(); ++_it" + idx + ", ++_i" + idx + ") {");
         ++indent_;
-        emit(local_slot + " = {};");
+        if (use_slot) emit(local_slot + " = {};");
         emit(body + "(" + cgns_name() + "::cg_elem_of(" + access + ", _it" + idx + "), codegen_loop_context{true, _i" + idx +
-             ", _size" + idx + "}, " + block.call_loop + ", " + local_slot + root_args + ");");
-        emit("if (" + local_slot + ".break_requested) break;");
-        emit("if (" + local_slot + ".continue_requested) continue;");
-        emit("if (" + local_slot + ".failed) break;");
+             ", _size" + idx + "}, " + block.call_loop + ", " + channel + root_args + ");");
+        if (needs.break_requested) emit("if (" + local_slot + ".break_requested) break;");
+        if (needs.continue_requested) emit("if (" + local_slot + ".continue_requested) continue;");
+        if (needs.failed) emit("if (" + local_slot + ".failed) break;");
         --indent_;
         emit("}");
         --indent_;
@@ -2557,11 +2699,11 @@ class code_generator {
         emit("for (auto _it" + std::to_string(block.seq) + " = " + access + ".begin(); _it" +
              std::to_string(block.seq) + " != " + access + ".end(); ++_it" + std::to_string(block.seq) + ") {");
         ++indent_;
-        emit(local_slot + " = {};");
+        if (use_slot) emit(local_slot + " = {};");
         emit(body + "(" + cgns_name() + "::cg_elem_of(" + access + ", _it" + std::to_string(block.seq) + "), " + block.call_loop + ", " +
-             block.call_loop + ", " + local_slot + root_args + ");");
-        emit("if (" + local_slot + ".break_requested) break;");
-        emit("if (" + local_slot + ".failed) break;");
+             block.call_loop + ", " + channel + root_args + ");");
+        if (needs.break_requested) emit("if (" + local_slot + ".break_requested) break;");
+        if (needs.failed) emit("if (" + local_slot + ".failed) break;");
         --indent_;
         emit("}");
       }
@@ -2576,18 +2718,19 @@ class code_generator {
       ++indent_;
       emit("if (!value_empty(" + access + ")) {");
       ++indent_;
-      emit(control_type + " " + local_slot + " = {};");
+      if (use_slot) emit(control_type + " " + local_slot + " = {};");
       auto const string_scope =
         block.idx > 1 ? "_item" + std::to_string(block.idx - 1) : (in_partial_ ? "value" : "data");
       /** VM の文字列セクションは新しいループ状態（guard）を作るため、親は外側の現在ループ */
-      emit(body + "(" + string_scope + ", codegen_loop_context{true, 0, 0}, " + block.call_loop + ", " + local_slot +
+      emit(body + "(" + string_scope + ", codegen_loop_context{true, 0, 0}, " + block.call_loop + ", " + channel +
            root_args + ");");
-      emit_error_propagate(local_slot);
+      if (needs.failed) emit_error_propagate(local_slot);
       --indent_;
       emit(std::string{"}"} + (block.else_seq ? " else {" : ""));
       if (block.else_seq) {
         ++indent_;
-        emit_else_propagate(else_call());
+        if (use_slot) emit_else_propagate(else_call());
+        else emit(else_call() + ";");
         --indent_;
         emit("}");
       }
@@ -2597,12 +2740,13 @@ class code_generator {
       emit("if (" + access + ".has_value()) {");
       ++indent_;
       emit(scalar_call("*" + access) + ";");
-      emit_error_propagate(block.parent_control);
+      if (needs.failed) emit_error_propagate(block.parent_control);
       --indent_;
       emit(std::string{"}"} + (block.else_seq ? " else {" : ""));
       if (block.else_seq) {
         ++indent_;
-        emit_else_propagate(else_call());
+        if (use_slot) emit_else_propagate(else_call());
+        else emit(else_call() + ";");
         --indent_;
         emit("}");
       }
@@ -2613,12 +2757,13 @@ class code_generator {
       ++indent_;
       emit(scalar_call(
         (block.idx > 1 ? "_item" + std::to_string(block.idx - 1) : (in_partial_ ? "value" : "data"))) + ";");
-      emit_error_propagate(block.parent_control);
+      if (needs.failed) emit_error_propagate(block.parent_control);
       --indent_;
       emit(std::string{"}"} + (block.else_seq ? " else {" : ""));
       if (block.else_seq) {
         ++indent_;
-        emit_else_propagate(else_call());
+        if (use_slot) emit_else_propagate(else_call());
+        else emit(else_call() + ";");
         --indent_;
         emit("}");
       }
@@ -2636,17 +2781,18 @@ class code_generator {
       } else if (block.else_seq) {
         emit("if (value_empty(" + access + ")) {");
         ++indent_;
-        emit_else_propagate(else_call());
+        if (use_slot) emit_else_propagate(else_call());
+        else emit(else_call() + ";");
         --indent_;
         emit("} else {");
         ++indent_;
         container_loop(access);
-        emit_error_propagate(local_slot);
+        if (needs.failed) emit_error_propagate(local_slot);
         --indent_;
         emit("}");
       } else {
         container_loop(access);
-        emit_error_propagate(local_slot);
+        if (needs.failed) emit_error_propagate(local_slot);
       }
       --indent_;
       emit("}");
@@ -2686,7 +2832,7 @@ class code_generator {
         in_loop_unknown_dispatch_ = false;
         emit("if (!" + stat + ") " + error_return_statement(stat));
         emit("if (" + stat + ".value()) " + control_return_statement());
-        emit_error_propagate(block.parent_control);
+        if (needs.failed) emit_error_propagate(block.parent_control);
       };
       /** loop.parent.* メタデータセクション（{{#loop.parent.is_first}} 等）:
        *  VM do_section と同じく「親ループが実在するときだけ」親ループ文脈の真偽で
@@ -2695,19 +2841,18 @@ class code_generator {
       auto const parent_ctx = parent_loop_context_expr();
       if (!sec_ref.is_explicit_root && sec_ref.is_loop_parent && lp_meta != loop_parent_meta_kind::none &&
           lp_meta != loop_parent_meta_kind::unknown && parent_ctx != "codegen_loop_context{}") {
-        emit("[[maybe_unused]] " + control_type + " " + local_slot + ";");
         emit("if (" + parent_ctx + ".active) {");
         ++indent_;
         emit("if (" + resolve_if_access(sec_ref) + ") {");
         ++indent_;
         emit(scalar_call(block.call_value) + ";");
-        emit_error_propagate(block.parent_control);
+        if (needs.failed) emit_error_propagate(block.parent_control);
         --indent_;
         if (block.else_seq) {
           emit("} else {");
           ++indent_;
           emit(else_call() + ";");
-          emit_error_propagate(block.parent_control);
+          if (needs.failed) emit_error_propagate(block.parent_control);
           --indent_;
         }
         emit("}");
@@ -2734,6 +2879,9 @@ class code_generator {
     auto const local_slot = "_loop_control" + std::to_string(block.control_id);
     auto const body = "_body" + seq;
     auto const root_args = block.root_param ? (", " + block.call_root) : std::string{};
+    auto const needs = section_needs_for(block.inst);
+    bool const use_slot = needs.any();
+    auto const channel = use_slot ? local_slot : block.parent_control;
     auto const& ref = bc.var_refs[block.inst->operand2];
     auto const op_count = static_cast<std::size_t>(ref.section_op_count);
     bool bwd = false;
@@ -2772,7 +2920,7 @@ class code_generator {
     } else {
       emit("constexpr std::size_t _count" + seq + " = _sec_size" + seq + ";");
     }
-    emit("[[maybe_unused]] " + control_type + " " + local_slot + ";");
+    if (use_slot) emit("[[maybe_unused]] " + control_type + " " + local_slot + ";");
     emit("std::size_t _i" + seq + " = 0;");
     emit("bool _stop" + seq + " = false;");
     emit("[&]<std::size_t... I>(std::index_sequence<I...>) {");
@@ -2788,15 +2936,18 @@ class code_generator {
       emit("if (!cg_kept(_ops" + seq + ", " + std::to_string(op_count) + ", _src, _sec_size" + seq +
            ")) return;");
     emit("auto const& _f = injamm::detail::glz_field_at<_src>(_fields" + seq + ");");
-    emit(local_slot + " = {};");
+    if (use_slot) emit(local_slot + " = {};");
     if (has_join) emit("_jbuf" + seq + ".clear();");
     emit("const codegen_loop_context _loop" + seq + "{true, _i" + seq + ", _count" + seq + "};");
-    emit(body + "(_f, _loop" + seq + ", " + block.call_loop + ", " + local_slot + root_args + ");");
+    emit(body + "(_f, _loop" + seq + ", " + block.call_loop + ", " + channel + root_args + ");");
     emit("++_i" + seq + ";");
     /** VM はエラー時に join 出力をフラッシュせず即エラーを返す */
-    emit("if (" + local_slot + ".failed) { _stop" + seq + " = true; return; }");
+    if (needs.failed) emit("if (" + local_slot + ".failed) { _stop" + seq + " = true; return; }");
     if (has_join) {
-      emit("if (!" + local_slot + ".continue_requested && !_jbuf" + seq + ".empty()) {");
+      if (needs.continue_requested)
+        emit("if (!" + local_slot + ".continue_requested && !_jbuf" + seq + ".empty()) {");
+      else
+        emit("if (!_jbuf" + seq + ".empty()) {");
       ++indent_;
       emit("if (_jr" + seq + ") out.append(" + cpp_string(join_separator) + ", " +
            std::to_string(join_separator.size()) + "u);");
@@ -2805,13 +2956,13 @@ class code_generator {
       --indent_;
       emit("}");
     }
-    emit("if (" + local_slot + ".break_requested) { _stop" + seq + " = true; return; }");
-    emit("if (" + local_slot + ".continue_requested) return;");
+    if (needs.break_requested) emit("if (" + local_slot + ".break_requested) { _stop" + seq + " = true; return; }");
+    if (needs.continue_requested) emit("if (" + local_slot + ".continue_requested) return;");
     --indent_;
     emit("}(), ...);");
     --indent_;
     emit("}(std::make_index_sequence<_sec_size" + seq + ">{});");
-    emit_error_propagate(local_slot);
+    if (needs.failed) emit_error_propagate(local_slot);
     --indent_;
     emit("}");
     --indent_;
@@ -2833,6 +2984,9 @@ class code_generator {
       if (block.else_root_param) call += ", " + block.call_root;
       return call + ")";
     };
+    auto const needs = section_needs_for(block.inst);
+    bool const use_slot = needs.any();
+    auto const channel = use_slot ? local_slot : block.parent_control;
     auto const op_count = static_cast<std::size_t>(ref.section_op_count);
     std::string join_separator;
     bool has_join = false;
@@ -2852,18 +3006,19 @@ class code_generator {
           break;
       }
     }
-    emit("[[maybe_unused]] " + control_type + " " + local_slot + ";");
+    if (use_slot) emit("[[maybe_unused]] " + control_type + " " + local_slot + ";");
     if (block.else_seq) {
       emit("if (value_empty(" + access + ")) {");
       ++indent_;
-      emit_else_propagate(else_call());
+      if (use_slot) emit_else_propagate(else_call());
+      else emit(else_call() + ";");
       --indent_;
       emit("} else {");
       ++indent_;
     }
     auto emit_error_check = [&]() {
-      emit("if (" + local_slot + ".break_requested) break;");
-      emit("if (" + local_slot + ".failed) break;");
+      if (needs.break_requested) emit("if (" + local_slot + ".break_requested) break;");
+      if (needs.failed) emit("if (" + local_slot + ".failed) break;");
     };
     /** join バッファ（VM do_section と同一規則）: 本体出力を _jbuf に退避し、
      *  描画出力の間だけ区切りを挟む（末尾 continue 時に trailing delimiter を残さない） */
@@ -2875,7 +3030,10 @@ class code_generator {
     auto emit_join_flush = [&]() {
       if (!has_join) return;
       /** VM と同一規則: continue した要素は出力も区切りも破棄し、非空出力の間だけ区切りを挿入 */
-      emit("if (!" + local_slot + ".continue_requested && !" + jbuf + ".empty()) {");
+      if (needs.continue_requested)
+        emit("if (!" + local_slot + ".continue_requested && !" + jbuf + ".empty()) {");
+      else
+        emit("if (!" + jbuf + ".empty()) {");
       ++indent_;
       /** NUL を含む区切りも切断されないよう明示バイト長で append する（先頭要素の前には区切りを出さない） */
       emit("if (" + jr + ") out.append(" + cpp_string(join_separator) + ", " + std::to_string(join_separator.size()) + "u);");
@@ -2919,14 +3077,14 @@ class code_generator {
         emit("const auto& _item" + idx + " = _elem" + idx + "(_abs" + idx + ");");
       }
       emit("const codegen_loop_context _loop" + idx + "{true, _i" + idx + ", _count" + idx + "};");
-      emit(local_slot + " = {};");
+      if (use_slot) emit(local_slot + " = {};");
       emit_join_pre();
-      emit(body + "(_item" + idx + ", _loop" + idx + ", " + block.call_loop + ", " + local_slot + root_args + ");");
+      emit(body + "(_item" + idx + ", _loop" + idx + ", " + block.call_loop + ", " + channel + root_args + ");");
       emit_join_flush();
       emit_error_check();
       /** continue しても loop.index は消費する（VM の for (++ls.index) と同一） */
       emit("++_i" + idx + ";");
-      emit("if (" + local_slot + ".continue_requested) continue;");
+      if (needs.continue_requested) emit("if (" + local_slot + ".continue_requested) continue;");
       --indent_;
       emit("}");
     };
@@ -2949,7 +3107,7 @@ class code_generator {
       --indent_;
       emit("}");
     }
-    emit_error_propagate(local_slot);
+    if (needs.failed) emit_error_propagate(local_slot);
     --indent_;
     emit("}");
   }
@@ -3621,20 +3779,26 @@ class code_generator {
          VM と結果が不一致だった）。local partial も同じ経路で描画される。 */
       auto const target_id = partial_target_id(bc, inst.operand);
       if (target_id != no_partial_target()) {
-        auto const result = "_partial_result" + std::to_string(++lambda_seq_);
-        emit("auto " + result + " = " + partial_impl_name() + "<" + std::to_string(target_id) + "u>(" +
-             value_expr() + ", " + root_expr() + ", " + loop_context_expr() + ", " +
-             parent_loop_context_expr() + ", " +
-             active_control_channel() + ", out);");
-        /* 生成済み partial のエラーは制御移動に変換せず、チャネル経由でルートまで伝播する
-           （セクション {{else}} ラムダは bool（制御移動通知）しか返せないため、
-           そこではエラーをチャネルに記録して制御移動として報告する）。 */
-        if (in_control_lambda() || in_else_body_lambda()) {
-          auto const ch = active_control_channel();
-          emit("if (!" + result + ") { " + ch + ".failed = true; " + ch + ".error = " + result +
-               ".error(); " + control_return_statement() + " }");
+        auto const call_expr = partial_impl_name() + "<" + std::to_string(target_id) + "u>(" +
+                               value_expr() + ", " + root_expr() + ", " + loop_context_expr() + ", " +
+                               parent_loop_context_expr() + ", " +
+                               active_control_channel() + ", out)";
+        if (!partial_body_may_fail(target_id)) {
+          /** 参照先 partial 本体がエラーを返し得ない場合は expected チェックを省略 */
+          emit("(void)" + call_expr + ";");
         } else {
-          emit("if (!" + result + ") return std::unexpected(" + result + ".error());");
+          auto const result = "_partial_result" + std::to_string(++lambda_seq_);
+          emit("auto " + result + " = " + call_expr + ";");
+          /* 生成済み partial のエラーは制御移動に変換せず、チャネル経由でルートまで伝播する
+             （セクション {{else}} ラムダは bool（制御移動通知）しか返せないため、
+             そこではエラーをチャネルに記録して制御移動として報告する）。 */
+          if (in_control_lambda() || in_else_body_lambda()) {
+            auto const ch = active_control_channel();
+            emit("if (!" + result + ") { " + ch + ".failed = true; " + ch + ".error = " + result +
+                 ".error(); " + control_return_statement() + " }");
+          } else {
+            emit("if (!" + result + ") return std::unexpected(" + result + ".error());");
+          }
         }
       }
     }
@@ -3790,6 +3954,9 @@ public:
       return std::nullopt;
     }
     /** 二段解決ヘルパのキーを出力前に確定する（ヘルパは使用箇所より前に生成が必要） */
+    effects_cache_.clear();
+    effects_visiting_.clear();
+    section_needs_.clear();
     two_stage_keys_.clear();
     loop_unknown_keys_.clear();
     field_segments_.clear();
@@ -3824,6 +3991,7 @@ public:
     /* range-for 化の判定をループ命令の生成前に済ませる */
     precompute_control_ownership(bc);
     precompute_index_loops(bc);
+    precompute_section_needs(bc);
 
     // 隣接リテラルを結合して出力
     std::string accumulated_literals;

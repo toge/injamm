@@ -1478,6 +1478,33 @@ int main(int argc, char** argv) {
                           "four section filters section", "cg_kept_count(_ops1, 4,",
                           "{0u, 0, 0}, {0u, 0, 0}, {0u, 0, 0}, {0u, 0, 0}};");
 
+  // 22. issue #93: セクション本体に制御通知が不要なら control_slot 初期化・チェックを省略
+  failures += run_ok_forbidden_case(cli, "{{#items}}{{name}}{{/items}}",
+                                    "safe loop omits local control slot", "for (", "_loop_control1");
+  failures += run_ok_forbidden_case(cli,
+                                    "{{#items}}{{#if loop.index == 0}}{{#break}}{{/if}}{{name}}{{/items}}",
+                                    "break loop keeps only break check",
+                                    "if (_loop_control1.break_requested) break;",
+                                    "continue_requested) continue;");
+  failures += run_ok_case(cli, "{{#items}}{{loop.index}}{{#continue}}{{/items}}",
+                          "continue loop keeps continue check",
+                          "if (_loop_control1.continue_requested) continue;");
+  failures += run_ok_case(cli, "{{#items}}{{quantity | mod(0)}}{{/items}}",
+                          "failing filter loop keeps failed check",
+                          "if (_loop_control1.failed) break;",
+                          "if (_loop_control1.failed) return std::unexpected(_loop_control1.error);");
+  failures += run_ok_forbidden_case(cli,
+                                    "{{#partialdef h}}{{name}}{{/partialdef}}{{#items}}{{>h}}{{/items}}",
+                                    "error-free partial call omits result check",
+                                    "(void)render_partial_impl<0u>", "_loop_control1");
+  failures += run_forbidden_case(cli,
+                                 "{{#partialdef h}}{{name}}{{/partialdef}}{{#items}}{{>h}}{{/items}}",
+                                 "error-free partial call omits result variable", "_partial_result");
+  failures += run_ok_case(cli,
+                          "{{#partialdef p}}{{quantity | mod(0)}}{{/partialdef}}{{#items}}{{>p}}{{/items}}",
+                          "failing partial call keeps result check", "_partial_result",
+                          "if (_loop_control1.failed) break;");
+
   if (failures == 0) {
     std::cout << "codegen bad .bc rejected\n";
     return 0;
