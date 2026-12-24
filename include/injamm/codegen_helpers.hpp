@@ -5,6 +5,7 @@
 #include <array>
 #include <charconv>
 #include <cmath>
+#include <concepts>
 #include <cstdio>
 #include <injamm/bytecode_fwd.hpp>
 #include <injamm/compare_ops.hpp>
@@ -81,18 +82,28 @@ inline void html_escape_append(Buffer& out, std::string_view sv) {
 
 template <class Buffer, typename N>
 inline void append_number(Buffer& out, N n) {
+  using U = std::remove_cvref_t<N>;
   char buf[64];
-  if constexpr (std::floating_point<std::remove_cvref_t<N>>) {
-#if defined(__cpp_lib_to_chars) && __cpp_lib_to_chars >= 201611L
-    auto [ptr, ec] = std::to_chars(buf, buf + sizeof(buf), n);
-    if (ec == std::errc{}) {
-      out.append(buf, static_cast<std::size_t>(ptr - buf));
-      return;
-    }
+  if constexpr (std::floating_point<U>) {
+#if INJAMM_CODEGEN_HAS_GLAZE
+    if constexpr (std::same_as<U, float> || std::same_as<U, double>) {
+      static_assert(sizeof(buf) >= ::glz::zmij::double_buffer_size);
+      auto const* const end = ::glz::to_chars(buf, n);
+      out.append(buf, static_cast<std::size_t>(end - buf));
+    } else
 #endif
-    int len = std::snprintf(buf, sizeof(buf), "%.17g", static_cast<double>(n));
-    if (len > 0) {
-      out.append(buf, static_cast<std::size_t>(len));
+    {
+#if defined(__cpp_lib_to_chars) && __cpp_lib_to_chars >= 201611L
+      auto [ptr, ec] = std::to_chars(buf, buf + sizeof(buf), n);
+      if (ec == std::errc{}) {
+        out.append(buf, static_cast<std::size_t>(ptr - buf));
+        return;
+      }
+#endif
+      int len = std::snprintf(buf, sizeof(buf), "%.17g", static_cast<double>(n));
+      if (len > 0) {
+        out.append(buf, static_cast<std::size_t>(len));
+      }
     }
   } else {
     auto [ptr, ec] = std::to_chars(buf, buf + sizeof(buf), n);

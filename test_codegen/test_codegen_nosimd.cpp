@@ -25,6 +25,33 @@ void check(bool ok, char const* what) {
 } // namespace
 
 int main() {
+  // append_number: Glaze 利用時は float/double を zmij で出力する（VM と同一）
+  {
+    std::string out;
+    append_number(out, 1.5);
+    check(out == "1.5", "append_number double finite");
+    out.clear();
+    append_number(out, 3.25f);
+    check(out == "3.25", "append_number float finite");
+    out.clear();
+    append_number(out, 1.5L);
+    check(out == "1.5", "append_number long double finite");
+#if INJAMM_CODEGEN_HAS_GLAZE
+    out.clear();
+    append_number(out, std::numeric_limits<double>::quiet_NaN());
+    check(out == "null", "append_number double nan zmij");
+    out.clear();
+    append_number(out, -std::numeric_limits<double>::infinity());
+    check(out == "null", "append_number double -inf zmij");
+    out.clear();
+    append_number(out, std::numeric_limits<float>::quiet_NaN());
+    check(out == "null", "append_number float nan zmij");
+    out.clear();
+    append_number(out, std::numeric_limits<float>::infinity());
+    check(out == "null", "append_number float inf zmij");
+#endif
+  }
+
   // single quote は VM (escape.hpp) と同じ &#x27; で出力する
   {
     std::string out;
