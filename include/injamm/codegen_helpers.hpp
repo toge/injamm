@@ -51,13 +51,6 @@ inline constexpr bool is_std_optional_v = is_std_optional<std::remove_cvref_t<T>
 #ifndef INJAMM_CODEGEN_DISABLE_SIMD
 #include <injamm/escape.hpp>
 #include <injamm/detail/simd_case.hpp>
-#if defined(__AVX2__)
-#include <immintrin.h>
-#elif defined(__SSE2__)
-#include <emmintrin.h>
-#elif defined(__ARM_NEON)
-#include <arm_neon.h>
-#endif
 #endif
 
 #ifndef INJAMM_CODEGEN_DISABLE_SIMD

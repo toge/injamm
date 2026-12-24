@@ -1078,6 +1078,28 @@ TEST_CASE("ct_filter_upper", "[injamm][ct]") {
   REQUIRE(*r == "HELLO");
 }
 
+consteval bool constexpr_upper_lower_ok() {
+  std::string s = "abcdefghijklmnopqrstuvwxyz0123456789-ABCDEFGHIJKLMNOPQRSTUVWXYZ!~\x80\xC1\xE1";
+  injamm::detail::string_filter_entry se{};
+  se.filter = injamm::detail::string_filter::upper;
+  auto r = injamm::detail::apply_string_filter(s, se);
+  if (!r || s != "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-ABCDEFGHIJKLMNOPQRSTUVWXYZ!~\x80\xC1\xE1") return false;
+  s = "abcdefghijklmnopqrstuvwxyz0123456789-ABCDEFGHIJKLMNOPQRSTUVWXYZ!~\x80\xC1\xE1";
+  se.filter = injamm::detail::string_filter::lower;
+  r = injamm::detail::apply_string_filter(s, se);
+  if (!r || s != "abcdefghijklmnopqrstuvwxyz0123456789-abcdefghijklmnopqrstuvwxyz!~\x80\xC1\xE1") return false;
+  return true;
+}
+static_assert(constexpr_upper_lower_ok());
+
+TEST_CASE("ct_filter_upper_lower_long_constexpr", "[injamm][ct]") {
+  auto constexpr tmpl_up = injamm::fixed_string("{{name | upper}}");
+  std::string const long_mixed = "abcdefghijklmnopqrstuvwxyz0123456789-ABCDEFGHIJKLMNOPQRSTUVWXYZ!~\x80\xC1\xE1";
+  auto r1 = injamm::render<tmpl_up>(CtUser{long_mixed, 0});
+  REQUIRE(r1.has_value());
+  REQUIRE(*r1 == "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-ABCDEFGHIJKLMNOPQRSTUVWXYZ!~\x80\xC1\xE1");
+}
+
 TEST_CASE("ct_filter_lower", "[injamm][ct]") {
   auto constexpr tmpl = injamm::fixed_string("{{name | lower}}");
   auto r              = injamm::render<tmpl>(CtUser{"HELLO", 0});
