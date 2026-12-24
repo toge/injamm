@@ -1112,6 +1112,8 @@ inline error_code validate_bc_one(bytecode const& b) {
                b.var_refs[inst.operand3].compare_rhs_kind != compare_operand_kind::none)) {
             return error_code::syntax_error;
           }
+          /** emit_if_filtered の operand3 は否定フラグ（0/1） */
+          if (inst.op == bc_opcode::emit_if_filtered && inst.operand3 > 1) return error_code::syntax_error;
           if (++nesting > 256) return error_code::syntax_error;
           blocks.push_back({block_kind::condition, static_cast<std::uint32_t>(i), 0});
           break;
@@ -1191,9 +1193,11 @@ inline error_code validate_bc_one(bytecode const& b) {
             if (b.instructions[top.else_index].operand != i + 1) return error_code::syntax_error;
           } else {
             if (opener.operand != i + 1) return error_code::syntax_error;
-            /** and/or 以外の条件は operand3 を使わない（else ジャンプ先の残存を拒否） */
+            /** and/or 以外の条件は operand3 を使わない（else ジャンプ先の残存を拒否）。
+             *  emit_if_filtered は否定フラグ（0/1）のみ許容 */
             if (opener.op != bc_opcode::emit_if_or && opener.op != bc_opcode::emit_if_and &&
-                opener.operand3 != 0) {
+                opener.operand3 != 0 &&
+                !(opener.op == bc_opcode::emit_if_filtered && opener.operand3 == 1)) {
               return error_code::syntax_error;
             }
           }

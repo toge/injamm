@@ -2664,6 +2664,36 @@ TEST_CASE("bc_if_plain_still_works", "[if_filter]") {
   REQUIRE(*r == "adult");
 }
 
+TEST_CASE("bc_if_filter_negated", "[if_filter]") {
+  auto     bc = injamm::engine<BcIfData>("{{#if !age | eq(25)}}YES{{else}}NO{{/if}}");
+  BcIfData yes_data{"test", 26};
+  auto     r1 = bc.render(yes_data);
+  REQUIRE(r1.has_value());
+  REQUIRE(*r1 == "YES");
+  BcIfData no_data{"test", 25};
+  auto     r2 = bc.render(no_data);
+  REQUIRE(r2.has_value());
+  REQUIRE(*r2 == "NO");
+
+  auto     bc_noelse = injamm::engine<BcIfData>("{{#if !age | eq(25)}}YES{{/if}}");
+  auto     r3        = bc_noelse.render(yes_data);
+  REQUIRE(r3.has_value());
+  REQUIRE(*r3 == "YES");
+  auto     r4        = bc_noelse.render(no_data);
+  REQUIRE(r4.has_value());
+  REQUIRE(*r4 == "");
+
+  auto     bc_str = injamm::engine<BcIfData>("{{#if !name | upper}}YES{{else}}NO{{/if}}");
+  BcIfData empty_name{"", 0};
+  auto     r5 = bc_str.render(empty_name);
+  REQUIRE(r5.has_value());
+  REQUIRE(*r5 == "YES");
+  BcIfData nonempty_name{"abc", 0};
+  auto     r6 = bc_str.render(nonempty_name);
+  REQUIRE(r6.has_value());
+  REQUIRE(*r6 == "NO");
+}
+
 // ---- ネストしたセクション内 else のテスト ----
 
 TEST_CASE("if with nested section: else belongs to if", "[if][section]") {

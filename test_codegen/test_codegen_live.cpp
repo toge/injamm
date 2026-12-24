@@ -84,6 +84,7 @@
 #include "case_inverted_forward_list.hpp"
 #include "case_filter_truncate_neg.hpp"
 #include "case_filter_mod_zero.hpp"
+#include "case_if_filter_negated.hpp"
 #include "case_filter_div_zero.hpp"
 #include "case_filter_format_invalid.hpp"
 #include "case_filter_mod_zero_in_loop.hpp"
@@ -674,6 +675,14 @@ int main() {
   }
   live_check("filter truncate negative", "{{name | truncate(-1)}}", d, d2,
     [](auto const& data) { return generated::case_filter_truncate_neg(data); });
+  {
+    CaseData neg_true = d;
+    neg_true.qty = 2;
+    live_expect_check("if filter negated false", "{{#if !qty | eq(3)}}YES{{else}}NO{{/if}}", "NO", d,
+      [](auto const& data) { return generated::case_if_filter_negated(data); });
+    live_expect_check("if filter negated true", "{{#if !qty | eq(3)}}YES{{else}}NO{{/if}}", "YES", neg_true,
+      [](auto const& data) { return generated::case_if_filter_negated(data); });
+  }
   live_error_check("filter mod zero", "{{qty | mod(0)}}", d, injamm::error_code::division_by_zero,
     [](auto const& data) { return generated::case_filter_mod_zero(data); });
   live_error_check("filter div zero", "{{qty | div(0)}}", d, injamm::error_code::division_by_zero,
