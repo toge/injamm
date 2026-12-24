@@ -83,6 +83,13 @@ template <class Buffer, typename N>
 inline void append_number(Buffer& out, N n) {
   char buf[64];
   if constexpr (std::floating_point<std::remove_cvref_t<N>>) {
+#if INJAMM_CODEGEN_HAS_GLAZE
+    if constexpr (std::same_as<std::remove_cvref_t<N>, float> || std::same_as<std::remove_cvref_t<N>, double>) {
+      auto const* const end = ::glz::to_chars(buf, n);
+      out.append(buf, static_cast<std::size_t>(end - buf));
+      return;
+    }
+#endif
 #if defined(__cpp_lib_to_chars) && __cpp_lib_to_chars >= 201611L
     auto [ptr, ec] = std::to_chars(buf, buf + sizeof(buf), n);
     if (ec == std::errc{}) {

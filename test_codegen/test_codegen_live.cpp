@@ -14,6 +14,7 @@
  */
 
 #include <iostream>
+#include <limits>
 #include <string>
 
 #include "codegen_live_check.hpp"
@@ -212,6 +213,7 @@
 #include "case_cmp_string_float.hpp"
 #include "case_cmp_int_string.hpp"
 #include "case_cmp_float_vars.hpp"
+#include "case_float_emit.hpp"
 #include "case_cmp_optional_rhs.hpp"
 #include "case_cmp_optional_lhs.hpp"
 #include "case_cmp_enum_literal.hpp"
@@ -1320,6 +1322,31 @@ int main() {
     [](auto const& data) { return generated::case_size_dotted_in_loop(data); });
   live_check("compare floating variables", "{{#if ratio >= ceiling}}Y{{else}}N{{/if}}", d, d2,
     [](auto const& data) { return generated::case_cmp_float_vars(data); });
+  live_expect_check("float emit primitives", "{{ratio}}|{{ceiling}}", "1.5|2.5", d,
+    [](auto const& data) { return generated::case_float_emit(data); });
+  {
+    auto check_float_emit = [&](std::string_view label, double ratio, double ceiling) {
+      ++live_test_count;
+      CaseData f = d;
+      f.ratio = ratio;
+      f.ceiling = ceiling;
+      injamm::engine<CaseData> eng{"{{ratio}}|{{ceiling}}"};
+      auto vm = eng.render(f);
+      auto cg = generated::case_float_emit(f);
+      if (vm && cg && *vm == *cg) {
+        std::cout << "PASS [" << label << "]\n";
+        ++live_pass_count;
+      } else {
+        std::cerr << "FAIL [" << label << "] vm=" << (vm ? *vm : "ERR")
+                  << " cg=" << (cg ? *cg : "ERR") << "\n";
+      }
+    };
+    check_float_emit("float emit non-finite zmij parity",
+                     std::numeric_limits<double>::quiet_NaN(),
+                     -std::numeric_limits<double>::infinity());
+    check_float_emit("float emit -0 and denormal parity", -0.0, 5e-324);
+    check_float_emit("float emit huge and tiny parity", 1e308, 1e-308);
+  }
   live_check("compare optional rhs", "{{#if qty == opt_limit}}Y{{else}}N{{/if}}", d, d2,
     [](auto const& data) { return generated::case_cmp_optional_rhs(data); });
   live_check("compare optional lhs", "{{#if opt_limit == qty}}Y{{else}}N{{/if}}", d, d2,

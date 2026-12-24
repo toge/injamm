@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `perf(codegen): INJAMM_CODEGEN_HAS_GLAZE 時に浮動小数点出力で glz::to_chars (zmij) を使用する（#92）` — `codegen_helpers.hpp` の `append_number` で float/double を Glaze 有効時は `glz::to_chars` で出力し、VM / NTTP (`bytecode_exec.hpp`) と同じ zmij 実装・出力形式に統一した。Glaze 非依存ビルド（`INJAMM_CODEGEN_HAS_GLAZE == 0`）と `long double` は従来の `std::to_chars` / `snprintf` フォールバックを維持。有限値・非有限値（NaN/-inf は `null`）の直接テスト、Glaze 非依存フォールバックテスト、AOT の浮動小数点出力パリティ live テストを追加。
+
 - `perf(escape): SIMD HTML エスケープのチャンク append を安全区間で一括化しマスク再走査と短文字列フォールバックを改善（#91）` — `escape.hpp` の AVX2 / SSE2 / NEON 実装を共通のチャンク走査ヘルパに集約し、特殊文字のない区間は `safe` に溜めて特殊文字または文字列終端で 1 回だけ append するようにした。`mask != 0` では `std::countr_zero` と `mask &= mask - 1` で特殊文字 bit のみ処理し、同じチャンクの線形再走査を廃止。AVX2 で残り 16〜31 バイトは SSE2 16B チェックへフォールスルーし、ヘルパは強制インライン化して空文字列の早期リターンも追加した。長さ 0〜130 の plain / 全特殊文字 / 境界ペア、既存出力バッファへの追記、constexpr 評価の回帰テストと no-exceptions の長い混在文字列テストを追加。
 
 - `fix: AOT codegen が同名の local / 非 local partial を名前ディスパッチで誤解決し、公開 render_partial から local partial を呼べてしまう問題を修正する（#79）` — `emit_partial_dispatch` の内部実装を partial 本体ノードのインデックスによる `if constexpr` ディスパッチに変更し、親 bytecode の `call_partial` オペランドを親ごとのローカルテーブルからノード ID へ解決するようにした（ネスト partial / 外部 partial 内の子テーブル index も正しく解決）。公開 `render_partial<"name">` / prefix 付き partial API はルートの `!local` 先頭一致エントリのみ名前解決し、local partial は `unknown_key` を返す。先頭一致が未コンパイル null の場合は VM の名前指定 render と同じく `syntax_error` を返し、生成 API の未使用引数に `[[maybe_unused]]` を付与。同名 local / 非 local、local / 外部 partial、外部 partial のネスト partial、partial 内ネスト local partial、null 重複プレースホルダの AOT live 回帰テストと public API の挙動検証を追加。AOT がインデックスディスパッチになったため v7 `.bc` の partial 名重複拒否（#44）を撤廃し、loader 回帰テストと README / SYNTAX を更新。

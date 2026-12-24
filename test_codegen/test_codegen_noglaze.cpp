@@ -127,6 +127,22 @@ int main() {
       return 1;
     }
   }
+
+  // Glaze 非依存時の append_number は std::to_chars フォールバックで動作すること
+  {
+    std::string out;
+    append_number(out, 1.5);
+    if (out != "1.5") {
+      std::cerr << "FAIL: noglaze append_number double fallback\n";
+      return 1;
+    }
+    out.clear();
+    append_number(out, 3.25f);
+    if (out != "3.25") {
+      std::cerr << "FAIL: noglaze append_number float fallback\n";
+      return 1;
+    }
+  }
   std::cout << "PASS [codegen_noglaze_test]\n";
   return 0;
 }
