@@ -1265,7 +1265,13 @@ constexpr bool value_empty(V const& v) {
   } else if constexpr (std::is_enum_v<U>) {
     return static_cast<std::underlying_type_t<U>>(v) == 0;
   } else if constexpr (injamm::detail::forward_iterable<U>) {
-    return !(v.begin() != v.end());
+    if constexpr (requires { v.empty(); }) {
+      return v.empty();
+    } else if constexpr (requires { v.size(); }) {
+      return v.size() == 0;
+    } else {
+      return !(v.begin() != v.end());
+    }
 #if INJAMM_CODEGEN_HAS_GLAZE
   } else if constexpr (injamm::detail::ct_glz_reflectable<U>) {
     // VM と同一: 構造体は空とみなさない（本体は実行されない）
@@ -1297,7 +1303,7 @@ constexpr std::size_t value_size(V const& v) {
   } else if constexpr (codegen_c_string_pointer_v<V>) {
     return v ? std::string_view{v}.size() : 0;
 #if INJAMM_CODEGEN_HAS_GLAZE
-  } else if constexpr (injamm::detail::ct_glz_reflectable<V>) {
+  } else if constexpr (injamm::detail::ct_glz_reflectable<V> && !injamm::detail::forward_iterable<V>) {
     (void)v;
     return 0;
 #endif

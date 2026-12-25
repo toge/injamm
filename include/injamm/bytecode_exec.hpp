@@ -862,18 +862,15 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
       }
       else return true;
     };
+    if (sub.empty()) return eval_one(e);
     if constexpr (ct_glz_reflectable<ElemT>) {
-      if (!sub.empty()) {
-        std::optional<bool> res;
-        (void)for_each_field(e, sub, UINT32_MAX, sub.find('.') != std::string_view::npos, [&](auto const& f) {
-          res = eval_one(f);
-        });
-        return res;
-      }
-      return true;
+      std::optional<bool> res;
+      (void)for_each_field(e, sub, UINT32_MAX, sub.find('.') != std::string_view::npos, [&](auto const& f) {
+        res = eval_one(f);
+      });
+      return res;
     } else {
-      if (!sub.empty()) return std::nullopt;
-      return eval_one(e);
+      return std::nullopt;
     }
   }
 

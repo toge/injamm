@@ -151,6 +151,12 @@ TEST_CASE("single-pass range streams once", "[section][single-pass]") {
   CHECK(*sec_empty == "EMPTY");
   CHECK(empty.sp.begin_calls == 1);
 
+  std::vector<SinglePassRange> rows_with_empty(1);
+  rows_with_empty[0].values.clear();
+  auto r_bind_truthy = injamm::engine<std::vector<SinglePassRange>>("{{#.}}{{#if this}}T{{else}}F{{/if}}{{/.}}").render(rows_with_empty);
+  REQUIRE(r_bind_truthy.has_value());
+  CHECK(*r_bind_truthy == "F");
+
   SinglePassRangeData empty2;
   empty2.sp.values.clear();
   auto inv_empty = injamm::engine<SinglePassRangeData>("{{^sp}}EMPTY{{else}}NON{{/sp}}").render(empty2);
