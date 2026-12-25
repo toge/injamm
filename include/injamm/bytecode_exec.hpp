@@ -1139,6 +1139,48 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
     return true;
   }
 
+  /** @brief 単一パスレンジの前方ストリーミングで abs_idx を採用するかと、以降も採用し得るかを判定する
+   *  @details reverse / take_last / skip_last は呼び出し前に拒否済み。take の上限到達や
+   *  stride(0, ...) のように以降の abs_idx が二度と kept にならない場合は exhausted=true。 */
+  struct kept_stream_result {
+    bool keep = false;
+    bool exhausted = false;
+  };
+  static kept_stream_result kept_stream(bc_var_ref const& ref, std::uint32_t abs_idx, std::uint32_t sz) noexcept {
+    std::uint32_t i   = abs_idx;
+    std::uint32_t len = sz;
+    for (std::uint8_t k = 0; k < ref.section_op_count; ++k) {
+      auto const& op = ref.section_ops[k];
+      auto n = op.arg < 0 ? 0u : static_cast<std::uint32_t>(op.arg);
+      switch (op.kind) {
+        case section_filter_op_kind::take:
+          if (i >= n) return {.keep = false, .exhausted = true};
+          if (len > n) len = n;
+          break;
+        case section_filter_op_kind::skip:
+          if (i < n) return {.keep = false, .exhausted = false};
+          i -= n;
+          len = len > n ? len - n : 0u;
+          break;
+        case section_filter_op_kind::stride: {
+          auto t     = static_cast<std::uint32_t>(std::max(op.arg, 0));
+          auto s     = static_cast<std::uint32_t>(std::max(op.arg2, 0));
+          auto block = t + s;
+          if (t == 0 || block == 0) return {.keep = false, .exhausted = true};
+          if (i % block >= t) return {.keep = false, .exhausted = false};
+          i   = (i / block) * t + i % block;
+          len = (len / block) * t + std::min(t, len % block);
+          break;
+        }
+        case section_filter_op_kind::join:
+          break;
+        default:
+          break;
+      }
+    }
+    return {.keep = true, .exhausted = false};
+  }
+
   /** @brief ウィンドウ内で kept() を満たす要素数 */
   static std::uint32_t kept_count(bc_var_ref const& ref, std::uint32_t sz) noexcept {
     std::uint32_t c = 0;
@@ -1491,7 +1533,12 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
           std::uint32_t visited = 0; /**< continue しても loop.index が重複しないよう訪問ごとに進める */
           std::uint32_t pos = 0;
           for (; it != end_field; ++it) {
-            if (!kept(ref, pos, unknown_sz)) { ++pos; continue; }
+            auto const kr = kept_stream(ref, pos, unknown_sz);
+            if (!kr.keep) {
+              if (kr.exhausted) break;
+              ++pos;
+              continue;
+            }
             ++pos;
             auto const& elem = *it;
             ls.index = visited++;
@@ -1806,7 +1853,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
       else if constexpr (std::same_as<FT, std::string> || std::same_as<FT, std::string_view> || char_pointer_v<FT>) { empty = to_sv(field).empty(); }
       else if constexpr (std::is_arithmetic_v<FT>) { empty = (field == 0); }
       else if constexpr (std::is_enum_v<FT>) { empty = (static_cast<std::underlying_type_t<FT>>(field) == 0); }
-      else if constexpr (forward_iterable<FT>) { empty = (field.begin() != field.end()); }
+      else if constexpr (forward_iterable<FT>) { empty = !(field.begin() != field.end()); }
       else if constexpr (ct_glz_reflectable<FT>) { empty = false; }
     };
     auto body_end = instr.operand;
@@ -2158,7 +2205,9 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
       return static_cast<std::uint64_t>(to_sv(field).size());
     } else if constexpr (forward_iterable<FTv>) {
       std::uint64_t n = 0;
-      for (auto it = field.begin(), end = field.end(); it != end; ++it) ++n;
+      auto it = field.begin();
+      auto end = field.end();
+      for (; it != end; ++it) ++n;
       return n;
     } else if constexpr (is_std_optional_v<FTv>) {
       return field.has_value() ? 1u : 0u;
@@ -2172,16 +2221,32 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
    *  @return 解決した場合は true、走査エラーは error を伝播する */
   template <class F>
   static std::expected<bool, error_ctx> resolve_size_ref_value(bc_executor const& ex, bc_var_ref const& ref, F&& fn) {
-    auto visit = [&](auto const& field) { fn(size_of_field(field)); };
+    std::optional<error_ctx> unsupported;
+    auto visit = [&](auto const& field) {
+      using FT = std::remove_cvref_t<decltype(field)>;
+      if constexpr (single_pass_range<FT> && !requires { field.size(); }) {
+        if (!unsupported) {
+          unsupported = error_ctx{.ec = error_code::type_mismatch,
+                                  .custom_error_message = "single-pass range without size() does not support .size"};
+        }
+      } else {
+        fn(size_of_field(field));
+      }
+    };
     if (ref.root_fallback == root_fb_proven && for_each_root_field_ref(ex, ref, visit)) {
+      if (unsupported) return std::unexpected(*unsupported);
       return true;
     }
     /** 明示 root.X.size はルート型のみを走査する（値側・束縛へフォールバックしない） */
     if (ref.root_fallback == root_fb_proven && ref.is_explicit_root) return false;
     bool found = false;
-    auto visit_found = [&](auto const& field) { found = true; fn(size_of_field(field)); };
+    auto visit_found = [&](auto const& field) {
+      found = true;
+      visit(field);
+    };
     auto r = for_each_field_ref(ex.value_, ref, visit_found);
     if (!r && r.error().ec != error_code::unknown_key) return std::unexpected(r.error());
+    if (unsupported) return std::unexpected(*unsupported);
     if (!found) {
       /** 束縛パス（例: {{#outer}}{{inner.size}} → outer.inner、または {{#items}}{{items.children.size}}）は
        *  束縛要素のサブフィールド サイズを解決する。自己参照（{{#fl}}{{fl.size}}）は
@@ -2201,6 +2266,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
     }
     if (!found && ref.root_fallback != root_fb_none) {
       if (for_each_root_field_ref(ex, ref, visit)) {
+        if (unsupported) return std::unexpected(*unsupported);
         found = true;
       }
     }

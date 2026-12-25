@@ -1261,7 +1261,7 @@ constexpr bool value_empty(V const& v) {
   } else if constexpr (std::is_enum_v<U>) {
     return static_cast<std::underlying_type_t<U>>(v) == 0;
   } else if constexpr (injamm::detail::forward_iterable<U>) {
-    return v.begin() == v.end();
+    return !(v.begin() != v.end());
 #if INJAMM_CODEGEN_HAS_GLAZE
   } else if constexpr (injamm::detail::ct_glz_reflectable<U>) {
     // VM と同一: 構造体は空とみなさない（本体は実行されない）
@@ -1303,7 +1303,9 @@ constexpr std::size_t value_size(V const& v) {
     /** size() を持たない iterable（std::forward_list 等）は begin()/end() で走査して数える
      *  （VM handle_emit_var_size の forward_iterable フォールバックと同一規則） */
     std::size_t n = 0;
-    for (auto it = v.begin(), end = v.end(); it != end; ++it) ++n;
+    auto it = v.begin();
+    auto end = v.end();
+    for (; it != end; ++it) ++n;
     return n;
   } else {
     (void)v;

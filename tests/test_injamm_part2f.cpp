@@ -21,11 +21,14 @@
 
 #include "test_injamm_shared.hpp"
 
-/** 単一パス前方レンジの回帰検証用（begin() は 1 回しか呼べない） */
+/** 単一パス前方レンジの回帰検証用（begin() は 1 回しか呼べない・sentinel 型 end） */
 struct SinglePassRange {
   using value_type = int;
   std::vector<int> values{1, 2, 3};
   mutable int begin_calls = 0;
+  struct sentinel {
+    std::vector<int>::const_iterator end{};
+  };
   struct iterator {
     std::vector<int>::const_iterator it{};
     int const& operator*() const { return *it; }
@@ -33,13 +36,13 @@ struct SinglePassRange {
       ++it;
       return *this;
     }
-    bool operator!=(iterator const& o) const { return it != o.it; }
+    bool operator!=(sentinel const& s) const { return it != s.end; }
   };
   iterator begin() const {
     ++begin_calls;
     return iterator{values.begin()};
   }
-  iterator end() const { return iterator{values.end()}; }
+  sentinel end() const { return sentinel{values.end()}; }
 };
 struct SinglePassRangeData {
   SinglePassRange sp;
@@ -50,33 +53,55 @@ inline constexpr bool is_single_pass_range_v<SinglePassRange> = true;
 } // namespace injamm::detail
 
 TEST_CASE("single-pass range streams once", "[section][single-pass]") {
-  SinglePassRangeData d;
-  auto r = injamm::engine<SinglePassRangeData>("{{#sp}}{{this}}{{/sp}}").render(d);
-  REQUIRE(r.has_value());
-  CHECK(*r == "123");
-  CHECK(d.sp.begin_calls == 1);
+  auto render_ok = [](std::string_view tmpl, std::string_view expected) {
+    SinglePassRangeData d;
+    auto r = injamm::engine<SinglePassRangeData>(tmpl).render(d);
+    REQUIRE(r.has_value());
+    CHECK(*r == expected);
+    CHECK(d.sp.begin_calls == 1);
+  };
 
-  auto r_take = injamm::engine<SinglePassRangeData>("{{#sp | take(2)}}{{this}}{{/sp}}").render(d);
-  REQUIRE(r_take.has_value());
-  CHECK(*r_take == "12");
+  render_ok("{{#sp}}{{this}}{{/sp}}", "123");
+  render_ok("{{#sp | take(2)}}{{this}}{{/sp}}", "12");
+  render_ok("{{#sp | skip(1)}}{{this}}{{/sp}}", "23");
+  render_ok("{{#sp | stride(1,1)}}{{this}}{{/sp}}", "13");
+  render_ok("{{#sp | join(\",\")}}{{this}}{{/sp}}", "1,2,3");
 
-  auto r_skip = injamm::engine<SinglePassRangeData>("{{#sp | skip(1)}}{{this}}{{/sp}}").render(d);
-  REQUIRE(r_skip.has_value());
-  CHECK(*r_skip == "23");
+  SinglePassRangeData nonempty;
+  auto inv_nonempty = injamm::engine<SinglePassRangeData>("{{^sp}}EMPTY{{else}}NON{{/sp}}").render(nonempty);
+  REQUIRE(inv_nonempty.has_value());
+  CHECK(*inv_nonempty == "NON");
+  CHECK(nonempty.sp.begin_calls == 1);
 
-  auto r_join = injamm::engine<SinglePassRangeData>("{{#sp | join(\",\")}}{{this}}{{/sp}}").render(d);
-  REQUIRE(r_join.has_value());
-  CHECK(*r_join == "1,2,3");
+  SinglePassRangeData empty;
+  empty.sp.values.clear();
+  auto sec_empty = injamm::engine<SinglePassRangeData>("{{#sp}}{{this}}{{else}}EMPTY{{/sp}}").render(empty);
+  REQUIRE(sec_empty.has_value());
+  CHECK(*sec_empty == "EMPTY");
+  CHECK(empty.sp.begin_calls == 1);
+
+  SinglePassRangeData empty2;
+  empty2.sp.values.clear();
+  auto inv_empty = injamm::engine<SinglePassRangeData>("{{^sp}}EMPTY{{else}}NON{{/sp}}").render(empty2);
+  REQUIRE(inv_empty.has_value());
+  CHECK(*inv_empty == "EMPTY");
+  CHECK(empty2.sp.begin_calls == 1);
 }
 
 TEST_CASE("single-pass range rejects reverse/take_last/skip_last", "[section][single-pass]") {
-  for (std::string_view tmpl : {"{{#sp | reverse}}{{this}}{{/sp}}", "{{#sp | take_last(2)}}{{this}}{{/sp}}", "{{#sp | skip_last(1)}}{{this}}{{/sp}}"}) {
+  for (std::string_view tmpl : {"{{#sp | reverse}}{{this}}{{/sp}}", "{{#sp | take_last(2)}}{{this}}{{/sp}}", "{{#sp | skip_last(1)}}{{this}}{{/sp}}",
+                                "{{#sp | take(2) | reverse}}{{this}}{{/sp}}"}) {
     SinglePassRangeData d;
     auto r = injamm::engine<SinglePassRangeData>(tmpl).render(d);
     REQUIRE_FALSE(r.has_value());
     CHECK(r.error().ec == injamm::error_code::type_mismatch);
     CHECK(d.sp.begin_calls == 0);
   }
+  SinglePassRangeData d;
+  auto r = injamm::engine<SinglePassRangeData>("{{sp.size}}").render(d);
+  REQUIRE_FALSE(r.has_value());
+  CHECK(r.error().ec == injamm::error_code::type_mismatch);
+  CHECK(d.sp.begin_calls == 0);
 }
 
 TEST_CASE("compare inactive loop metadata rhs is not zero", "[injamm][compare][v7]") {
