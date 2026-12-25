@@ -701,6 +701,11 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
         else if constexpr (is_std_optional_v<FT>) { result = field.has_value(); }
         else if constexpr (ct_is_map_like<FT>) { result = !field.empty(); }
         else if constexpr (ct_is_set_like<FT>) { result = !field.empty(); }
+        else if constexpr (forward_iterable<FT>) {
+          if constexpr (requires { field.empty(); }) { result = !field.empty(); }
+          else if constexpr (requires { field.size(); }) { result = (field.size() != 0); }
+          else { result = (field.begin() != field.end()); }
+        }
         found = true;
       };
       (void)for_each_root_field_ref(ex, ref, eval_root);
@@ -753,6 +758,11 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
       else if constexpr (is_std_optional_v<FT>) { result = field.has_value(); }
       else if constexpr (ct_is_map_like<FT>) { result = !field.empty(); }
       else if constexpr (ct_is_set_like<FT>) { result = !field.empty(); }
+      else if constexpr (forward_iterable<FT>) {
+        if constexpr (requires { field.empty(); }) { result = !field.empty(); }
+        else if constexpr (requires { field.size(); }) { result = (field.size() != 0); }
+        else { result = (field.begin() != field.end()); }
+      }
       found = true;
     };
     /** 明示 root.X はルート型のみを走査し、値側・束縛へフォールバックしない */
@@ -845,7 +855,11 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
       else if constexpr (std::is_enum_v<FT>) return (static_cast<std::underlying_type_t<FT>>(f) != 0);
       else if constexpr (is_std_optional_v<FT>) return f.has_value();
       else if constexpr (ct_is_map_like<FT> || ct_is_set_like<FT>) return !f.empty();
-      else if constexpr (forward_iterable<FT>) return f.begin() != f.end();
+      else if constexpr (forward_iterable<FT>) {
+        if constexpr (requires { f.empty(); }) return !f.empty();
+        else if constexpr (requires { f.size(); }) return f.size() != 0;
+        else return f.begin() != f.end();
+      }
       else return true;
     };
     if constexpr (ct_glz_reflectable<ElemT>) {
@@ -1560,6 +1574,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
             if (!kr.keep) {
               if (kr.exhausted) break;
               ++pos;
+              if (kept_stream(ref, pos).exhausted) break;
               ++it;
               continue;
             }
@@ -1886,7 +1901,11 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
       else if constexpr (std::same_as<FT, std::string> || std::same_as<FT, std::string_view> || char_pointer_v<FT>) { empty = to_sv(field).empty(); }
       else if constexpr (std::is_arithmetic_v<FT>) { empty = (field == 0); }
       else if constexpr (std::is_enum_v<FT>) { empty = (static_cast<std::underlying_type_t<FT>>(field) == 0); }
-      else if constexpr (forward_iterable<FT>) { empty = !(field.begin() != field.end()); }
+      else if constexpr (forward_iterable<FT>) {
+        if constexpr (requires { field.empty(); }) { empty = field.empty(); }
+        else if constexpr (requires { field.size(); }) { empty = (field.size() == 0); }
+        else { empty = !(field.begin() != field.end()); }
+      }
       else if constexpr (ct_glz_reflectable<FT>) { empty = false; }
     };
     auto body_end = instr.operand;
@@ -2663,9 +2682,11 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
           /** root.X.size はルート値の X サイズ（値側走査を skip） */
           if (ref.compare_rhs_root) {
             base_ref.root_fallback = root_fb_proven;
+            base_ref.is_explicit_root = true;
           } else if (base_key.starts_with("root.") && base_key.size() > 5) {
             base_key = base_key.substr(5);
             base_ref.root_fallback = root_fb_proven;
+            base_ref.is_explicit_root = true;
           } else {
             base_ref.root_fallback = root_fb_unproven;
           }

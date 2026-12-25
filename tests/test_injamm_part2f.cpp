@@ -82,6 +82,13 @@ struct SinglePassSizedRangeData {
 struct SinglePassOuterData {
   std::vector<SinglePassRangeData> rows;
 };
+struct SinglePassRootCmpElem {
+  int x = 3;
+  std::vector<int> local_only{1, 2, 3};
+};
+struct SinglePassRootCmpData {
+  std::vector<SinglePassRootCmpElem> rows;
+};
 namespace injamm::detail {
 template <>
 inline constexpr bool is_single_pass_range_v<SinglePassRange> = true;
@@ -104,12 +111,38 @@ TEST_CASE("single-pass range streams once", "[section][single-pass]") {
   render_ok("{{#sp | skip(1)}}{{this}}{{/sp}}", "23", 3);
   render_ok("{{#sp | stride(1,1)}}{{this}}{{/sp}}", "13", 3);
   render_ok("{{#sp | join(\",\")}}{{this}}{{/sp}}", "1,2,3", 3);
+  render_ok("{{#sp | take(2) | stride(1,1)}}{{this}}{{/sp}}", "1", 1);
+  render_ok("{{#sp | take(1) | skip(1)}}{{this}}{{/sp}}", "", 0);
 
   SinglePassRangeData nonempty;
-  auto inv_nonempty = injamm::engine<SinglePassRangeData>("{{^sp}}EMPTY{{else}}NON{{/sp}}").render(nonempty);
+  auto if_nonempty = injamm::engine<SinglePassRangeData>("{{#if sp}}T{{else}}F{{/if}}").render(nonempty);
+  REQUIRE(if_nonempty.has_value());
+  CHECK(*if_nonempty == "T");
+  CHECK(nonempty.sp.begin_calls == 1);
+
+  SinglePassRangeData negated;
+  auto if_not = injamm::engine<SinglePassRangeData>("{{#if !sp}}T{{else}}F{{/if}}").render(negated);
+  REQUIRE(if_not.has_value());
+  CHECK(*if_not == "F");
+  CHECK(negated.sp.begin_calls == 1);
+
+  SinglePassRangeData root_truthy;
+  auto if_root = injamm::engine<SinglePassRangeData>("{{#if root.sp}}T{{else}}F{{/if}}").render(root_truthy);
+  REQUIRE(if_root.has_value());
+  CHECK(*if_root == "T");
+  CHECK(root_truthy.sp.begin_calls == 1);
+
+  SinglePassRootCmpData root_cmp;
+  root_cmp.rows.emplace_back();
+  auto r_root_cmp = injamm::engine<SinglePassRootCmpData>("{{#rows}}{{#if x == root.local_only.size}}Y{{else}}N{{/if}}{{/rows}}").render(root_cmp);
+  REQUIRE(r_root_cmp.has_value());
+  CHECK(*r_root_cmp == "N");
+
+  SinglePassRangeData nonempty_inv;
+  auto inv_nonempty = injamm::engine<SinglePassRangeData>("{{^sp}}EMPTY{{else}}NON{{/sp}}").render(nonempty_inv);
   REQUIRE(inv_nonempty.has_value());
   CHECK(*inv_nonempty == "NON");
-  CHECK(nonempty.sp.begin_calls == 1);
+  CHECK(nonempty_inv.sp.begin_calls == 1);
 
   SinglePassRangeData empty;
   empty.sp.values.clear();
@@ -171,6 +204,18 @@ TEST_CASE("single-pass range with size() keeps single-pass protections", "[secti
   REQUIRE_FALSE(r_rev.has_value());
   CHECK(r_rev.error().ec == injamm::error_code::type_mismatch);
   CHECK(d_rev.sp.begin_calls == 0);
+
+  SinglePassSizedRangeData d_if;
+  auto r_if = injamm::engine<SinglePassSizedRangeData>("{{#if sp}}T{{else}}F{{/if}}").render(d_if);
+  REQUIRE(r_if.has_value());
+  CHECK(*r_if == "T");
+  CHECK(d_if.sp.begin_calls == 0);
+
+  SinglePassSizedRangeData d_loop;
+  auto r_loop = injamm::engine<SinglePassSizedRangeData>("{{#sp}}{{loop.size}}{{#if loop.is_last}}L{{else}}N{{/if}}{{/sp}}").render(d_loop);
+  REQUIRE(r_loop.has_value());
+  CHECK(*r_loop == "3N3N3L");
+  CHECK(d_loop.sp.begin_calls == 1);
 }
 
 TEST_CASE("compare inactive loop metadata rhs is not zero", "[injamm][compare][v7]") {
