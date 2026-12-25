@@ -977,6 +977,22 @@ TEST_CASE("ct_nested_path_deep", "[injamm][ct]") {
   REQUIRE(*r == "NYC");
 }
 
+TEST_CASE("ct_nested_path_unknown_and_escape", "[injamm][ct]") {
+  CtCompany data{.name = "Acme", .founder = CtFounder{.name = "<John>", .address = {"NYC", "USA"}}};
+  {
+    auto constexpr tmpl = injamm::fixed_string("{{founder.unknown}}");
+    auto r = injamm::render<tmpl>(data);
+    REQUIRE(r.has_value());
+    REQUIRE(*r == "");
+  }
+  {
+    auto constexpr tmpl = injamm::fixed_string("{{founder.name}}|{{{founder.name}}}");
+    auto r = injamm::render<tmpl>(data);
+    REQUIRE(r.has_value());
+    REQUIRE(*r == "&lt;John&gt;|<John>");
+  }
+}
+
 TEST_CASE("ct_struct_field_json_via_var", "[injamm][ct][struct_var]") {
   CtCompany data{.name = "Acme", .founder = CtFounder{.name = "John", .address = {"NYC", "USA"}}};
   auto      r = injamm::render<"{{founder}}">(data);
