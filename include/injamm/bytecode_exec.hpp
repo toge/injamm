@@ -3492,6 +3492,20 @@ std::size_t estimate_output_size(bytecode const& bc, T const&) {
   return bc.literal_total_size * 4 + bc.var_refs.size() * 32;
 }
 
+/** @brief OOM 例外を expected の out_of_memory へ変換する共通実行ガード（NTTP ハイブリッド実行用） */
+template <class R, class Fn>
+R run_with_oom_guard(Fn&& fn) {
+#if INJAMM_HAS_EXCEPTIONS
+  try {
+    return std::forward<Fn>(fn)();
+  } catch (...) { /* TRAP BOUNDARY (approved): OOM => expected */
+    return std::unexpected(error_ctx{.ec = error_code::out_of_memory});
+  }
+#else
+  return std::forward<Fn>(fn)();
+#endif
+}
+
 /**
  * @brief バイトコードを実行してレンダリング結果を取得する
  * @tparam T コンテキスト値の型
