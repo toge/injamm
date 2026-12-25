@@ -47,47 +47,35 @@ consteval bool ct_can_hybrid_nttp() {
 /** @brief ハイブリッド実行（全ブロックがアンロール可能なら bc_executor を構築しない） */
 template <typename D, typename T>
 [[nodiscard]] expected<std::string> render_nttp_hybrid(T const& value) {
-#if INJAMM_HAS_EXCEPTIONS
-  try {
-#endif
-  if constexpr (!ct_hybrid_needs_vm<D, T>()) {
-    return ct_hybrid_executor<D, T>::run_no_vm(value);
-  } else {
-    auto const&            rbc = nttp_partial_bytecode_holder<D, T>();
-    if (rbc.error.ec != error_code::none) return std::unexpected(rbc.error);
-    std::string            out;
-    bc_executor<T>         exec(rbc, value, value, nullptr, out);
-    auto                   r = ct_hybrid_executor<D, T>::run_into(value, out, exec);
-    if (!r) return std::unexpected(r.error());
-    return out;
-  }
-#if INJAMM_HAS_EXCEPTIONS
-  } catch (...) { /* TRAP BOUNDARY (approved): OOM => expected */
-    return std::unexpected(error_ctx{.ec = error_code::out_of_memory});
-  }
-#endif
+  return run_with_oom_guard<expected<std::string>>([&]() -> expected<std::string> {
+    if constexpr (!ct_hybrid_needs_vm<D, T>()) {
+      return ct_hybrid_executor<D, T>::run_no_vm(value);
+    } else {
+      auto const&    rbc = nttp_partial_bytecode_holder<D, T>();
+      if (rbc.error.ec != error_code::none) return std::unexpected(rbc.error);
+      std::string    out;
+      bc_executor<T> exec(rbc, value, value, nullptr, out);
+      auto           r = ct_hybrid_executor<D, T>::run_into(value, out, exec);
+      if (!r) return std::unexpected(r.error());
+      return out;
+    }
+  });
 }
 
 /** @brief ハイブリッド実行（バッファ再利用版） */
 template <typename D, typename T>
 [[nodiscard]] expected<void> render_nttp_hybrid_into(T const& value, std::string& out) {
-#if INJAMM_HAS_EXCEPTIONS
-  try {
-#endif
-  if constexpr (!ct_hybrid_needs_vm<D, T>()) {
-    ct_hybrid_executor<D, T>::run_into_no_vm(value, out);
-    return {};
-  } else {
-    auto const&    rbc = nttp_partial_bytecode_holder<D, T>();
-    if (rbc.error.ec != error_code::none) return std::unexpected(rbc.error);
-    bc_executor<T> exec(rbc, value, value, nullptr, out);
-    return ct_hybrid_executor<D, T>::run_into(value, out, exec);
-  }
-#if INJAMM_HAS_EXCEPTIONS
-  } catch (...) { /* TRAP BOUNDARY (approved): OOM => expected */
-    return std::unexpected(error_ctx{.ec = error_code::out_of_memory});
-  }
-#endif
+  return run_with_oom_guard<expected<void>>([&]() -> expected<void> {
+    if constexpr (!ct_hybrid_needs_vm<D, T>()) {
+      ct_hybrid_executor<D, T>::run_into_no_vm(value, out);
+      return {};
+    } else {
+      auto const&    rbc = nttp_partial_bytecode_holder<D, T>();
+      if (rbc.error.ec != error_code::none) return std::unexpected(rbc.error);
+      bc_executor<T> exec(rbc, value, value, nullptr, out);
+      return ct_hybrid_executor<D, T>::run_into(value, out, exec);
+    }
+  });
 }
 
 }  // namespace detail
