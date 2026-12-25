@@ -112,7 +112,7 @@ template <class T, class RootT = T, class Sink = std::string>
   requires output_sink<Sink>
 class bc_executor {
   bytecode const&      bc_;
-  T const&             value_;
+  T const*             value_ptr_ = nullptr;
   RootT const&         root_value_;
   bc_loop_state const* loop_ = nullptr;
   Sink&                out_;
@@ -796,7 +796,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
     if (!ref.binding_first && ref.root_fallback == root_fb_proven && for_each_root_field_ref(ex, ref, eval_field)) {
       return result;
     }
-    (void)for_each_field_ref(ex.value_, ref, eval_field);
+    (void)for_each_field_ref(ex.value(), ref, eval_field);
     if (found) return result;
     if (ref.special == special_var_kind::none) {
       if (auto bt = try_binding_truthy(); bt.has_value()) {
@@ -1220,16 +1220,22 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
     return c;
   }
 
-  /** @brief ループ状態の束縛フィールドを一括設定するヘルパ */
+  /** @brief ループ状態の束縛フィールドのうちループ不変項目を一括設定するヘルパ */
   template <class ElemT>
-  static void bind_loop_elem(bc_loop_state& ls, std::string_view name, ElemT const* elem) noexcept {
+  static void bind_loop_elem_init(bc_loop_state& ls, std::string_view name) noexcept {
     ls.binding_name           = name;
-    ls.binding_elem           = elem;
     ls.binding_resolve        = &resolve_binding_var<ElemT>;
     ls.binding_size           = &resolve_binding_size<ElemT>;
     ls.binding_truthy         = &eval_binding_truthy<ElemT>;
     ls.binding_filter_resolve = &bc_executor<ElemT, RootT, std::string>::resolve_binding_filtered;
     ls.binding_section        = &bc_executor<ElemT, RootT, std::string>::resolve_binding_section;
+  }
+
+  /** @brief ループ状態の束縛フィールドを一括設定するヘルパ */
+  template <class ElemT>
+  static void bind_loop_elem(bc_loop_state& ls, std::string_view name, ElemT const* elem) noexcept {
+    bind_loop_elem_init<ElemT>(ls, name);
+    ls.binding_elem = elem;
   }
 
   /** @brief セクション実行の共通 visitor（do_section とループ束縛解決でテンプレート実体化を共有） */
@@ -1269,28 +1275,54 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
       entered = true;
       using FT = std::remove_cvref_t<FieldT>;
       if constexpr (ct_is_vector_like<FT>) {
-        if (!field.empty()) is_falsy = false;
+        if (field.empty()) return {};
+        is_falsy = false;
         auto const sz = static_cast<std::uint32_t>(field.size());
+        using elem_t  = typename FT::value_type;
+        std::string* shared = ex.filtered_shared_ ? ex.filtered_shared_ : &ex.filtered_scratch_;
+        bool const simple_body = is_section_simple_range(ex.bc_, pc + 1, body_end - 1);
+        if (ref.section_op_count == 0) {
+          /** セクション演算なし: fold/kept/join を省略し child_exec と束縛不変値をループ外へ括り出す */
+          bc_loop_state ls;
+          ls.parent = ex.loop_;
+          ls.count  = sz;
+          bind_loop_elem_init<elem_t>(ls, ref.key);
+          bc_executor<elem_t, RootT, Sink> child_exec(ex.bc_, ex.root_value_, &ls, ex.out_, shared);
+          for (ls.index = 0; ls.index < sz; ++ls.index) {
+            ls.continue_flag = false;
+            auto const& elem = field[ls.index];
+            ls.binding_elem  = &elem;
+            child_exec.set_value(elem);
+            auto r2 = simple_body ? child_exec.execute_section_simple_range(pc + 1, body_end - 1)
+                                  : child_exec.execute_impl(pc + 1, body_end - 1);
+            if (!r2) return r2;
+            if (ls.continue_flag) { ls.continue_flag = false; continue; }
+            if (ls.break_flag) break;
+          }
+          return {};
+        }
         auto w = fold_section_ops(ref);
         auto count = kept_count(ref, sz);
-        using elem_t = typename FT::value_type;
         bc_loop_state ls;
         ls.parent = ex.loop_;
         ls.count = count;
+        bind_loop_elem_init<elem_t>(ls, ref.key);
         auto src = w.bwd ? (sz - 1u) : 0u;
-        /** join あり: 各要素の本体出力を一時バッファに受けて「描画出力の間だけ」
-         *  区切りを挟む（末尾要素が continue しても trailing delimiter を残さない） */
-        std::string join_scratch;
-        bool rendered_any = false;
-        for (ls.index = 0; ls.index < count; ++ls.index) {
-          ls.continue_flag = false;
-          while (!kept(ref, src, sz)) { if (w.bwd) --src; else ++src; }
-          auto const& elem = field[src];
-          bind_loop_elem(ls, ref.key, &elem);
-          if (w.has_join) {
+        if (w.has_join) {
+          /** join あり: 各要素の本体出力を一時バッファに受けて「描画出力の間だけ」
+           *  区切りを挟む（末尾要素が continue しても trailing delimiter を残さない） */
+          std::string join_scratch;
+          bc_executor<elem_t, RootT, std::string> child_exec(ex.bc_, ex.root_value_, &ls, join_scratch, shared);
+          bool rendered_any = false;
+          for (ls.index = 0; ls.index < count; ++ls.index) {
+            ls.continue_flag = false;
+            while (!kept(ref, src, sz)) { if (w.bwd) --src; else ++src; }
+            auto const& elem = field[src];
+            ls.binding_elem  = &elem;
+            child_exec.set_value(elem);
             join_scratch.clear();
-            bc_executor<elem_t, RootT, std::string> child_exec(ex.bc_, elem, ex.root_value_, &ls, join_scratch, ex.filtered_shared_ ? ex.filtered_shared_ : &ex.filtered_scratch_);
-            auto r2 = child_exec.execute_impl(pc + 1, body_end - 1);
+            auto r2 = simple_body ? child_exec.execute_section_simple_range(pc + 1, body_end - 1)
+                                  : child_exec.execute_impl(pc + 1, body_end - 1);
             if (!r2) return r2;
             /** continue した要素は出力も区切りも破棄する（非空出力の間だけ区切りを挟む） */
             if (!ls.continue_flag && !join_scratch.empty()) {
@@ -1300,14 +1332,25 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
               if (!hot_append(ex.out_, join_scratch)) return std::unexpected(error_ctx{.position = pc, .ec = error_code::out_of_memory});
               rendered_any = true;
             }
-          } else {
-            bc_executor<elem_t, RootT, Sink> child_exec(ex.bc_, elem, ex.root_value_, &ls, ex.out_, ex.filtered_shared_ ? ex.filtered_shared_ : &ex.filtered_scratch_);
-            auto r2 = child_exec.execute_impl(pc + 1, body_end - 1);
-            if (!r2) return r2;
+            if (w.bwd) --src; else ++src;
+            if (ls.continue_flag) { ls.continue_flag = false; continue; }
+            if (ls.break_flag) break;
           }
-          if (w.bwd) --src; else ++src;
-          if (ls.continue_flag) { ls.continue_flag = false; continue; }
-          if (ls.break_flag) break;
+        } else {
+          bc_executor<elem_t, RootT, Sink> child_exec(ex.bc_, ex.root_value_, &ls, ex.out_, shared);
+          for (ls.index = 0; ls.index < count; ++ls.index) {
+            ls.continue_flag = false;
+            while (!kept(ref, src, sz)) { if (w.bwd) --src; else ++src; }
+            auto const& elem = field[src];
+            ls.binding_elem  = &elem;
+            child_exec.set_value(elem);
+            auto r2 = simple_body ? child_exec.execute_section_simple_range(pc + 1, body_end - 1)
+                                  : child_exec.execute_impl(pc + 1, body_end - 1);
+            if (!r2) return r2;
+            if (w.bwd) --src; else ++src;
+            if (ls.continue_flag) { ls.continue_flag = false; continue; }
+            if (ls.break_flag) break;
+          }
         }
       } else if constexpr (std::same_as<FT, bool>) {
         is_falsy = !field;
@@ -1860,7 +1903,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
         if (!r) return std::unexpected(r.error());
       }
       if (!entered) {
-        auto r = for_each_field_ref(ex.value_, ref, section_body);
+        auto r = for_each_field_ref(ex.value(), ref, section_body);
         if (!r) return std::unexpected(r.error());
       }
       if (!entered && ref.special == special_var_kind::none) {
@@ -1931,7 +1974,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
         (void)for_each_field_ref(ex.root_value_, ref, eval_empty);
       }
       if (!entered) {
-        (void)for_each_field_ref(ex.value_, ref, eval_empty);
+        (void)for_each_field_ref(ex.value(), ref, eval_empty);
       }
       if (!entered && ref.special == special_var_kind::none) {
         (void)try_resolve_loop_binding_truthy(ex, ref, entered, empty);
@@ -2072,7 +2115,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
         }
         if (!resolved) {
           found = false;
-          auto r = for_each_field_ref(ex.value_, var_ref, serialize_field);
+          auto r = for_each_field_ref(ex.value(), var_ref, serialize_field);
           if (!r && r.error().ec != error_code::unknown_key) return std::unexpected(r.error());
           resolved = found;
         }
@@ -2112,7 +2155,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
     auto const& ref = ex.bc_.var_refs[ex.bc_.instructions[pc].operand];
     if (ref.is_dead) { ++pc; return {}; }
     if (!ref.is_explicit_root && ref.special == special_var_kind::this_) {
-      ex.emit_var_value(ex.value_, raw);
+      ex.emit_var_value(ex.value(), raw);
       ++pc;
       return {};
     }
@@ -2137,7 +2180,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
       return {};
     }
     bool        found = false;
-    auto        r = for_each_field_ref(ex.value_, ref,[&](auto const& field) { found = true; ex.emit_var_value(field, raw); });
+    auto        r = for_each_field_ref(ex.value(), ref,[&](auto const& field) { found = true; ex.emit_var_value(field, raw); });
     if (!r && r.error().ec != error_code::unknown_key) return std::unexpected(r.error());
     if (found) { ++pc; return {}; }
     if (try_resolve_loop_binding(ex, ref, raw)) { ++pc; return {}; }
@@ -2157,7 +2200,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
     auto const& ref = ex.bc_.var_refs[ex.bc_.instructions[pc].operand2];
     if (ref.is_dead) { ++pc; return {}; }
     if (!ref.is_explicit_root && ref.special == special_var_kind::this_) {
-      ex.emit_var_value(ex.value_, raw);
+      ex.emit_var_value(ex.value(), raw);
       ++pc;
       return {};
     }
@@ -2182,7 +2225,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
       return {};
     }
     bool        found = false;
-    auto        r = for_each_field_ref(ex.value_, ref,[&](auto const& field) { found = true; ex.emit_var_value(field, raw); });
+    auto        r = for_each_field_ref(ex.value(), ref,[&](auto const& field) { found = true; ex.emit_var_value(field, raw); });
     if (!r && r.error().ec != error_code::unknown_key) return std::unexpected(r.error());
     if (found) { ++pc; return {}; }
     if (try_resolve_loop_binding(ex, ref, raw)) { ++pc; return {}; }
@@ -2218,7 +2261,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
   INJAMM_ALWAYS_INLINE static std::expected<void, error_ctx> handle_emit_this(bc_executor& ex, std::size_t& pc, std::string&) {
     bool const raw = (ex.bc_.instructions[pc].operand != 0);
     if constexpr (std::same_as<T, std::string> || std::same_as<T, std::string_view> || char_pointer_v<T>) {
-      auto sv = to_sv(ex.value_);
+      auto sv = to_sv(ex.value());
       if (raw) {
         if (!hot_append(ex.out_, sv.data(), sv.size())) return std::unexpected(error_ctx{.position = pc, .ec = error_code::out_of_memory});
       } else {
@@ -2227,9 +2270,9 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
     } else {
       ex.emit_this_scratch_.clear();
       if constexpr (serializable_v<T>) {
-        serialize_value(ex.emit_this_scratch_, ex.value_);
+        serialize_value(ex.emit_this_scratch_, ex.value());
       } else if constexpr (ct_glz_reflectable<T> && glz::write_supported<T, glz::JSON>) {
-        if (auto ec = glz::write_json(ex.value_, ex.emit_this_scratch_)) {
+        if (auto ec = glz::write_json(ex.value(), ex.emit_this_scratch_)) {
           return std::unexpected(error_ctx{.position = pc, .ec = error_code::syntax_error});
         }
       }
@@ -2296,7 +2339,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
       found = true;
       visit(field);
     };
-    auto r = for_each_field_ref(ex.value_, ref, visit_found);
+    auto r = for_each_field_ref(ex.value(), ref, visit_found);
     if (!r && r.error().ec != error_code::unknown_key) return std::unexpected(r.error());
     if (unsupported) return std::unexpected(*unsupported);
     if (!found) {
@@ -2667,7 +2710,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
       case compare_operand_kind::field:
       case compare_operand_kind::variable: {
         /** field / variable: 値 → root の順（variable はさらに外側ループ束縛）。
-         *  コンパイル時の解決コンテキストは現在値型なので value_ を先頭に、未解決ならルート型で再試行 */
+         *  コンパイル時の解決コンテキストは現在値型なので value() を先頭に、未解決ならルート型で再試行 */
         bool rhs_found = false;
         auto visit_rhs_found = [&](auto const& f) { rhs_found = true; visit_rhs(f); };
         /** .size 右辺（{{#if x == items.size}}）: base のサイズを数値 RHS にする（値 → root の順） */
@@ -2702,7 +2745,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
         }
         /** 明示 root.X の RHS は値側・束縛を走査せずルートのみ */
         if (!ref.compare_rhs_root) {
-          (void)for_each_field(ex.value_, ref.compare_rhs_text, ref.compare_rhs_field_index, ref.compare_rhs_has_dot, visit_rhs_found, {});
+          (void)for_each_field(ex.value(), ref.compare_rhs_text, ref.compare_rhs_field_index, ref.compare_rhs_has_dot, visit_rhs_found, {});
         }
         if (!rhs_found) {
           (void)for_each_field(ex.root_value_, ref.compare_rhs_text, ref.compare_rhs_field_index, ref.compare_rhs_has_dot, visit_rhs_found, {});
@@ -2750,7 +2793,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
         /** 変数右辺が this: 現在要素そのものを RHS にする（数値/enum/文字列/optional を visit_rhs に適用）。
          *  ループ外では未解決（0 と比較しない） */
         if (ex.loop_) {
-          visit_rhs(ex.value_);
+          visit_rhs(ex.value());
         }
         break;
       case compare_operand_kind::loop_special:
@@ -2920,8 +2963,8 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
       }
     };
     if (!ref.is_explicit_root && ref.special == special_var_kind::this_ && ex.loop_) {
-      /** ループ要素自身との比較: ループボディ executor の value_ が現在要素 */
-      do_cmp(ex.value_);
+      /** ループ要素自身との比較: ループボディ executor の value() が現在要素 */
+      do_cmp(ex.value());
     } else if (ref.is_size_ref) {
       /** .size 左辺（{{#if items.size == 2}}）: サイズ値との数値比較 */
       std::uint64_t sz = 0;
@@ -3044,7 +3087,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
         }
         if (!lhs_found) {
           auto do_cmp_found = [&](auto const& field) { lhs_found = true; do_cmp(field); };
-          (void)for_each_field_ref(ex.value_, ref, do_cmp_found);
+          (void)for_each_field_ref(ex.value(), ref, do_cmp_found);
         }
         if (!lhs_found) {
           lhs_found = cmp_binding();
@@ -3153,7 +3196,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
     if (entry.bc->error.ec != error_code::none) [[unlikely]] {
       return std::unexpected(entry.bc->error);
     }
-    bc_executor<T, RootT, Sink> child_exec(*entry.bc, ex.value_, ex.root_value_, ex.loop_, ex.out_, ex.filtered_shared_ ? ex.filtered_shared_ : &ex.filtered_scratch_);
+    bc_executor<T, RootT, Sink> child_exec(*entry.bc, ex.value(), ex.root_value_, ex.loop_, ex.out_, ex.filtered_shared_ ? ex.filtered_shared_ : &ex.filtered_scratch_);
     auto r = child_exec.execute();
     if (!r)
       return std::unexpected(r.error());
@@ -3162,13 +3205,65 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
   }
 
 public:
-  bc_executor(bytecode const& bc, T const& value, RootT const& root_value, bc_loop_state const* loop, Sink& out, std::string* shared_filtered = nullptr) : bc_(bc), value_(value), root_value_(root_value), loop_(loop), out_(out), filtered_shared_(shared_filtered) {}
+  bc_executor(bytecode const& bc, T const& value, RootT const& root_value, bc_loop_state const* loop, Sink& out, std::string* shared_filtered = nullptr) : bc_(bc), value_ptr_(&value), root_value_(root_value), loop_(loop), out_(out), filtered_shared_(shared_filtered) {}
+
+  /** @brief 現在値を後から set_value で設定する再利用向けコンストラクタ */
+  bc_executor(bytecode const& bc, RootT const& root_value, bc_loop_state const* loop, Sink& out, std::string* shared_filtered = nullptr) : bc_(bc), value_ptr_(nullptr), root_value_(root_value), loop_(loop), out_(out), filtered_shared_(shared_filtered) {}
+
+  /** @brief 現在値参照を差し替える（セクションループで子 executor を再利用するため） */
+  void set_value(T const& value) noexcept { value_ptr_ = &value; }
+
+  /** @brief 現在値参照 */
+  T const& value() const noexcept { return *value_ptr_; }
 
   /**
    * @brief バイトコードの実行を開始する
    * @return std::expected<void, error_ctx> 実行結果
    */
   std::expected<void, error_ctx> execute() { return execute_impl(0, bc_.instructions.size()); }
+
+  /** @brief 指定範囲が直線の変数/リテラル出力のみで構成されているか（セクション子ボディ高速パス用） */
+  static bool is_section_simple_range(bytecode const& bc, std::size_t start, std::size_t end) noexcept {
+    for (std::size_t i = start; i < end; ++i) {
+      switch (bc.instructions[i].op) {
+      case bc_opcode::emit_literal:
+      case bc_opcode::emit_var:
+      case bc_opcode::emit_var_raw:
+      case bc_opcode::emit_litvar:
+      case bc_opcode::emit_litvar_raw:
+        break;
+      default:
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /** @brief 直線ボディ専用の軽量ディスパッチ（execute_impl の分岐 switch を経由しない） */
+  std::expected<void, error_ctx> execute_section_simple_range(std::size_t start, std::size_t end) {
+    std::string& filtered_value_ = filtered_shared_ ? *filtered_shared_ : filtered_scratch_;
+    std::size_t  pc = start;
+    while (pc < end) {
+      std::expected<void, error_ctx> r;
+      switch (bc_.instructions[pc].op) {
+      case bc_opcode::emit_literal:
+        r = handle_emit_literal(*this, pc, filtered_value_);
+        break;
+      case bc_opcode::emit_var:
+      case bc_opcode::emit_var_raw:
+        r = handle_emit_var(*this, pc, filtered_value_);
+        break;
+      case bc_opcode::emit_litvar:
+      case bc_opcode::emit_litvar_raw:
+        r = handle_emit_litvar(*this, pc, filtered_value_);
+        break;
+      default:
+        return execute_impl(pc, end);
+      }
+      if (!r) return r;
+    }
+    return {};
+  }
 
   /**
    * @brief バイトコードを指定範囲で実行する（内部実装）
@@ -3213,7 +3308,7 @@ public:
                   } else if (ref.binding_first && ref.special == special_var_kind::none && try_resolve_loop_binding(*this, ref, raw)) [[unlikely]] {
                     found = true;
                   } else {
-                    auto r = for_each_field_ref(value_, ref,
+                    auto r = for_each_field_ref(value(), ref,
                       [&](auto const& field) { found = true; emit_var_value(field, raw); });
                     if (!r && r.error().ec != error_code::unknown_key) [[unlikely]] return std::unexpected(r.error());
                     if (!found) [[unlikely]] {
@@ -3241,7 +3336,7 @@ public:
                   } else if (ref.binding_first && ref.special == special_var_kind::none && try_resolve_loop_binding(*this, ref, raw)) {
                     found = true;
                   } else {
-                    auto r = for_each_field_ref(value_, ref,
+                    auto r = for_each_field_ref(value(), ref,
                       [&](auto const& field) { found = true; emit_var_value(field, raw); });
                     if (!r && r.error().ec != error_code::unknown_key) return std::unexpected(r.error());
                     if (!found && try_resolve_loop_binding(*this, ref, raw)) found = true;
