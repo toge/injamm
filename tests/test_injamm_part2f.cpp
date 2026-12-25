@@ -26,46 +26,84 @@ struct SinglePassRange {
   using value_type = int;
   std::vector<int> values{1, 2, 3};
   mutable int begin_calls = 0;
+  mutable int advance_calls = 0;
   struct sentinel {
     std::vector<int>::const_iterator end{};
   };
   struct iterator {
     std::vector<int>::const_iterator it{};
+    int* advance_calls = nullptr;
     int const& operator*() const { return *it; }
     iterator& operator++() {
       ++it;
+      if (advance_calls) ++(*advance_calls);
       return *this;
     }
     bool operator!=(sentinel const& s) const { return it != s.end; }
   };
   iterator begin() const {
     ++begin_calls;
-    return iterator{values.begin()};
+    return iterator{values.begin(), &advance_calls};
   }
   sentinel end() const { return sentinel{values.end()}; }
 };
 struct SinglePassRangeData {
   SinglePassRange sp;
 };
+struct SinglePassSizedRange {
+  using value_type = int;
+  std::vector<int> values{1, 2, 3};
+  mutable int begin_calls = 0;
+  mutable int advance_calls = 0;
+  struct sentinel {
+    std::vector<int>::const_iterator end{};
+  };
+  struct iterator {
+    std::vector<int>::const_iterator it{};
+    int* advance_calls = nullptr;
+    int const& operator*() const { return *it; }
+    iterator& operator++() {
+      ++it;
+      if (advance_calls) ++(*advance_calls);
+      return *this;
+    }
+    bool operator!=(sentinel const& s) const { return it != s.end; }
+  };
+  iterator begin() const {
+    ++begin_calls;
+    return iterator{values.begin(), &advance_calls};
+  }
+  sentinel end() const { return sentinel{values.end()}; }
+  std::size_t size() const noexcept { return values.size(); }
+};
+struct SinglePassSizedRangeData {
+  SinglePassSizedRange sp;
+};
+struct SinglePassOuterData {
+  std::vector<SinglePassRangeData> rows;
+};
 namespace injamm::detail {
 template <>
 inline constexpr bool is_single_pass_range_v<SinglePassRange> = true;
+template <>
+inline constexpr bool is_single_pass_range_v<SinglePassSizedRange> = true;
 } // namespace injamm::detail
 
 TEST_CASE("single-pass range streams once", "[section][single-pass]") {
-  auto render_ok = [](std::string_view tmpl, std::string_view expected) {
+  auto render_ok = [](std::string_view tmpl, std::string_view expected, int advances) {
     SinglePassRangeData d;
     auto r = injamm::engine<SinglePassRangeData>(tmpl).render(d);
     REQUIRE(r.has_value());
     CHECK(*r == expected);
     CHECK(d.sp.begin_calls == 1);
+    CHECK(d.sp.advance_calls == advances);
   };
 
-  render_ok("{{#sp}}{{this}}{{/sp}}", "123");
-  render_ok("{{#sp | take(2)}}{{this}}{{/sp}}", "12");
-  render_ok("{{#sp | skip(1)}}{{this}}{{/sp}}", "23");
-  render_ok("{{#sp | stride(1,1)}}{{this}}{{/sp}}", "13");
-  render_ok("{{#sp | join(\",\")}}{{this}}{{/sp}}", "1,2,3");
+  render_ok("{{#sp}}{{this}}{{/sp}}", "123", 3);
+  render_ok("{{#sp | take(2)}}{{this}}{{/sp}}", "12", 1);
+  render_ok("{{#sp | skip(1)}}{{this}}{{/sp}}", "23", 3);
+  render_ok("{{#sp | stride(1,1)}}{{this}}{{/sp}}", "13", 3);
+  render_ok("{{#sp | join(\",\")}}{{this}}{{/sp}}", "1,2,3", 3);
 
   SinglePassRangeData nonempty;
   auto inv_nonempty = injamm::engine<SinglePassRangeData>("{{^sp}}EMPTY{{else}}NON{{/sp}}").render(nonempty);
@@ -88,7 +126,7 @@ TEST_CASE("single-pass range streams once", "[section][single-pass]") {
   CHECK(empty2.sp.begin_calls == 1);
 }
 
-TEST_CASE("single-pass range rejects reverse/take_last/skip_last", "[section][single-pass]") {
+TEST_CASE("single-pass range rejects reverse/take_last/skip_last and .size", "[section][single-pass]") {
   for (std::string_view tmpl : {"{{#sp | reverse}}{{this}}{{/sp}}", "{{#sp | take_last(2)}}{{this}}{{/sp}}", "{{#sp | skip_last(1)}}{{this}}{{/sp}}",
                                 "{{#sp | take(2) | reverse}}{{this}}{{/sp}}"}) {
     SinglePassRangeData d;
@@ -97,11 +135,42 @@ TEST_CASE("single-pass range rejects reverse/take_last/skip_last", "[section][si
     CHECK(r.error().ec == injamm::error_code::type_mismatch);
     CHECK(d.sp.begin_calls == 0);
   }
-  SinglePassRangeData d;
-  auto r = injamm::engine<SinglePassRangeData>("{{sp.size}}").render(d);
-  REQUIRE_FALSE(r.has_value());
-  CHECK(r.error().ec == injamm::error_code::type_mismatch);
-  CHECK(d.sp.begin_calls == 0);
+  for (std::string_view tmpl : {"{{sp.size}}", "{{#sp.size}}x{{/sp.size}}", "{{^sp.size}}x{{/sp.size}}", "{{sp.size | add(1)}}",
+                                "{{#if sp.size}}x{{/if}}", "{{#if !sp.size}}x{{/if}}", "{{#if sp.size == 3}}x{{/if}}",
+                                "{{#if 3 == sp.size}}x{{/if}}"}) {
+    SinglePassRangeData d;
+    auto r = injamm::engine<SinglePassRangeData>(tmpl).render(d);
+    REQUIRE_FALSE(r.has_value());
+    CHECK(r.error().ec == injamm::error_code::type_mismatch);
+    CHECK(d.sp.begin_calls == 0);
+  }
+  SinglePassOuterData outer;
+  outer.rows.emplace_back();
+  auto r_bind = injamm::engine<SinglePassOuterData>("{{#rows}}{{rows.sp.size}}{{/rows}}").render(outer);
+  REQUIRE_FALSE(r_bind.has_value());
+  CHECK(r_bind.error().ec == injamm::error_code::type_mismatch);
+  CHECK(outer.rows[0].sp.begin_calls == 0);
+}
+
+TEST_CASE("single-pass range with size() keeps single-pass protections", "[section][single-pass]") {
+  SinglePassSizedRangeData d;
+  auto r_take = injamm::engine<SinglePassSizedRangeData>("{{#sp | take(2)}}{{this}}{{/sp}}").render(d);
+  REQUIRE(r_take.has_value());
+  CHECK(*r_take == "12");
+  CHECK(d.sp.begin_calls == 1);
+  CHECK(d.sp.advance_calls == 1);
+
+  SinglePassSizedRangeData d_size;
+  auto r_size = injamm::engine<SinglePassSizedRangeData>("{{sp.size}}").render(d_size);
+  REQUIRE(r_size.has_value());
+  CHECK(*r_size == "3");
+  CHECK(d_size.sp.begin_calls == 0);
+
+  SinglePassSizedRangeData d_rev;
+  auto r_rev = injamm::engine<SinglePassSizedRangeData>("{{#sp | reverse}}{{this}}{{/sp}}").render(d_rev);
+  REQUIRE_FALSE(r_rev.has_value());
+  CHECK(r_rev.error().ec == injamm::error_code::type_mismatch);
+  CHECK(d_rev.sp.begin_calls == 0);
 }
 
 TEST_CASE("compare inactive loop metadata rhs is not zero", "[injamm][compare][v7]") {

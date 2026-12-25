@@ -1206,6 +1206,7 @@ inline constexpr bool codegen_string_section_v =
 template <class T>
 concept codegen_vector_like =
     !std::is_arithmetic_v<T> && !std::same_as<T, std::string> && !std::same_as<T, std::string_view> &&
+    !injamm::detail::single_pass_range<T> &&
     requires(T const& v) {
       typename T::value_type;
       { v.size() } -> std::convertible_to<std::size_t>;
@@ -1216,7 +1217,9 @@ concept codegen_vector_like =
 
 /** @brief VM ct_is_map_like と同一のコンテナ判定 */
 template <class T>
-concept codegen_map_like = requires(T const& v) {
+concept codegen_map_like =
+    !injamm::detail::single_pass_range<T> &&
+    requires(T const& v) {
   typename T::key_type;
   typename T::mapped_type;
   typename T::value_type;
@@ -1229,6 +1232,7 @@ concept codegen_map_like = requires(T const& v) {
 template <class T>
 concept codegen_set_like =
     !std::is_arithmetic_v<T> && !std::same_as<T, std::string> && !std::same_as<T, std::string_view> &&
+    !injamm::detail::single_pass_range<T> &&
     requires(T const& v) {
       typename T::value_type;
       { v.size() } -> std::convertible_to<std::size_t>;
