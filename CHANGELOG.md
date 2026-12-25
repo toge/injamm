@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `fix: 単一パス forward_iterable を事前走査・再走査せずストリーミングし、非対応セクションフィルタを type_mismatch エラーにする` — `injamm::detail::is_single_pass_range_v<T>`（既定 `false`）を追加し、`forward_iterable` のうち `begin()` を複数回呼べない型（`injamm-sqlite3` の `sqlite3_result` 等）を型側で特殊化できるようにした。VM `do_section` の `forward_iterable` 分岐は、単一パス型で `size()` 計測のための `begin()` 再走査や逆順用イテレータの実体化を行わず、取得済みイテレータ 1 本で前方ストリーミングする（`take` / `skip` / `stride` / `join` は先頭基準で適用）。`reverse` / `take_last` / `skip_last` は末尾や再走査が必要なため、`begin()` を消費する前に `type_mismatch`（"single-pass range does not support reverse/take_last/skip_last"）を返す。`do_section` の単一パス経路と `do_inverted` / `eval_binding_truthy` の iterable 判定を `!=` 比較に統一し、センチネル型イテレータでも `==` を要求しないようにした。単一パスレンジの 1 回走査・前方フィルタ・非対応フィルタ拒否の回帰テストを追加し、README / SYNTAX に単一パスレンジの制限を追記。
+
 - `perf(nttp): コンパイル時にネストしたドットパスを静的解決して直接フィールドアクセスする（#100）` — `ct_exec.hpp` の `ct_emit_var` で、ドット区切りパスを全階層とも `glz::reflect` のキーからコンパイル時解決できる場合は `glz_get_field<I>` の再帰による直接アクセスへ展開するようにした。途中に非反射型・未知のキー・ベクタインデックス等を含む場合は従来の `ct_for_each_field` 動的探索へフォールバックする。`examples/benchmark.cpp` の計測で NTTP `nested_2level` 52.8→34〜36 ns/call、`nested_3level` 22.2→11.0 ns/call に改善。未知キー空出力・エスケープ/raw の NTTP 回帰テストを追加。
 
 - `perf(filters): VM/NTTP の upper / lower フィルタに AOT と同じ SIMD 実装を適用する（#94）` — AVX2（32B ループ + SSE2 16B テール）/ SSE2 / NEON の ASCII 大文字小文字変換を `include/injamm/detail/simd_case.hpp` に共通ヘルパとして切り出し、`filters.hpp` の `apply_string_filter` が `if !consteval` の実行時のみ SIMD 版を使うようにした（constexpr 評価は従来のスカラー処理を維持）。`codegen_helpers.hpp` の重複実装も共通ヘルパ呼び出しに統合し、`INJAMM_CODEGEN_DISABLE_SIMD` 時のスカラーフォールバックは維持。長さ 0〜70 の ASCII 混在・全 256 バイト境界・非 ASCII 混在の VM 回帰テスト、長文字列の constexpr/NTTP テスト、no-simd の upper/lower テストを追加。

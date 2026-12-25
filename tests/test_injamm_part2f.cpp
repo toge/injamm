@@ -21,6 +21,64 @@
 
 #include "test_injamm_shared.hpp"
 
+/** 単一パス前方レンジの回帰検証用（begin() は 1 回しか呼べない） */
+struct SinglePassRange {
+  using value_type = int;
+  std::vector<int> values{1, 2, 3};
+  mutable int begin_calls = 0;
+  struct iterator {
+    std::vector<int>::const_iterator it{};
+    int const& operator*() const { return *it; }
+    iterator& operator++() {
+      ++it;
+      return *this;
+    }
+    bool operator!=(iterator const& o) const { return it != o.it; }
+  };
+  iterator begin() const {
+    ++begin_calls;
+    return iterator{values.begin()};
+  }
+  iterator end() const { return iterator{values.end()}; }
+};
+struct SinglePassRangeData {
+  SinglePassRange sp;
+};
+namespace injamm::detail {
+template <>
+inline constexpr bool is_single_pass_range_v<SinglePassRange> = true;
+} // namespace injamm::detail
+
+TEST_CASE("single-pass range streams once", "[section][single-pass]") {
+  SinglePassRangeData d;
+  auto r = injamm::engine<SinglePassRangeData>("{{#sp}}{{this}}{{/sp}}").render(d);
+  REQUIRE(r.has_value());
+  CHECK(*r == "123");
+  CHECK(d.sp.begin_calls == 1);
+
+  auto r_take = injamm::engine<SinglePassRangeData>("{{#sp | take(2)}}{{this}}{{/sp}}").render(d);
+  REQUIRE(r_take.has_value());
+  CHECK(*r_take == "12");
+
+  auto r_skip = injamm::engine<SinglePassRangeData>("{{#sp | skip(1)}}{{this}}{{/sp}}").render(d);
+  REQUIRE(r_skip.has_value());
+  CHECK(*r_skip == "23");
+
+  auto r_join = injamm::engine<SinglePassRangeData>("{{#sp | join(\",\")}}{{this}}{{/sp}}").render(d);
+  REQUIRE(r_join.has_value());
+  CHECK(*r_join == "1,2,3");
+}
+
+TEST_CASE("single-pass range rejects reverse/take_last/skip_last", "[section][single-pass]") {
+  for (std::string_view tmpl : {"{{#sp | reverse}}{{this}}{{/sp}}", "{{#sp | take_last(2)}}{{this}}{{/sp}}", "{{#sp | skip_last(1)}}{{this}}{{/sp}}"}) {
+    SinglePassRangeData d;
+    auto r = injamm::engine<SinglePassRangeData>(tmpl).render(d);
+    REQUIRE_FALSE(r.has_value());
+    CHECK(r.error().ec == injamm::error_code::type_mismatch);
+    CHECK(d.sp.begin_calls == 0);
+  }
+}
+
 TEST_CASE("compare inactive loop metadata rhs is not zero", "[injamm][compare][v7]") {
   /** ループ外での loop.index 比較は未解決（値 0 と比較しない）→ age == 30 でも 0 と等しくない */
   auto r = injamm::engine<BcUsersData>("{{#if age == loop.index}}Y{{else}}N{{/if}}").render(BcUsersData{});

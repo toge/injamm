@@ -844,7 +844,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
       else if constexpr (std::is_enum_v<FT>) return (static_cast<std::underlying_type_t<FT>>(f) != 0);
       else if constexpr (is_std_optional_v<FT>) return f.has_value();
       else if constexpr (ct_is_map_like<FT> || ct_is_set_like<FT>) return !f.empty();
-      else if constexpr (forward_iterable<FT>) return !(f.begin() == f.end());
+      else if constexpr (forward_iterable<FT>) return f.begin() != f.end();
       else return true;
     };
     if constexpr (ct_glz_reflectable<ElemT>) {
@@ -1072,6 +1072,21 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
       }
     }
     return w;
+  }
+
+  /** @brief 単一パスレンジで扱えない（逆順・末尾基準の）セクションフィルタを含むか */
+  static bool section_requires_reverse(bc_var_ref const& ref) noexcept {
+    for (std::uint8_t i = 0; i < ref.section_op_count; ++i) {
+      switch (ref.section_ops[i].kind) {
+        case section_filter_op_kind::reverse:
+        case section_filter_op_kind::take_last:
+        case section_filter_op_kind::skip_last:
+          return true;
+        default:
+          break;
+      }
+    }
+    return false;
   }
 
   /** @brief ops を左から右に畳み込んだとき abs_idx の要素が最終的に残るか判定する
@@ -1424,6 +1439,17 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
         }
       } else if constexpr (forward_iterable<FT>) {
         using elem_t = typename FT::value_type;
+        constexpr bool single_pass = single_pass_range<FT>;
+        /** reverse / take_last / skip_last は末尾要素や再走査が必要なため、
+         *  単一パスレンジでは begin() を消費する前にエラーを返す。 */
+        if constexpr (single_pass) {
+          if (section_requires_reverse(ref)) {
+            return std::unexpected(error_ctx{
+                .position = pc,
+                .ec = error_code::type_mismatch,
+                .custom_error_message = "single-pass range does not support reverse/take_last/skip_last"});
+          }
+        }
         bc_loop_state ls;
         ls.parent = ex.loop_;
         ls.count = 0;
@@ -1432,20 +1458,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
         auto end_field = field.end();
         if (!(it != end_field)) return {};
         is_falsy = false;
-        /** size() を持たないコンテナ（std::forward_list 等）も AOT と同じウィンドウ計算が
-         * できるよう、begin()/end() で事前走査して要素数を数える（仮サイズ 999999 を使わない）。 */
-        auto const sz = [&]() -> std::uint32_t {
-          if constexpr (requires { field.size(); }) {
-            return static_cast<std::uint32_t>(field.size());
-          } else {
-            std::uint32_t n = 0;
-            for (auto cit = field.begin(); cit != field.end(); ++cit) ++n;
-            return n;
-          }
-        }();
         auto w = fold_section_ops(ref);
-        auto count = kept_count(ref, sz);
-        ls.count = count;
         /** join あり: 本体出力を一時バッファに受けて「描画出力の間だけ」区切りを挟む（vector_like 分岐と同一規則） */
         std::string join_scratch;
         bool rendered_any = false;
@@ -1468,37 +1481,17 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
           bc_executor<elem_t, RootT, Sink> child_exec(ex.bc_, elem, ex.root_value_, &ls, ex.out_, ex.filtered_shared_ ? ex.filtered_shared_ : &ex.filtered_scratch_);
           return child_exec.execute_impl(pc + 1, body_end - 1);
         };
-        if (w.bwd) {
-          /** 後方走査: 双方向イテレータが無いコンテナ（std::forward_list 等）は
-           *  move-only 要素をコピーしないようイテレータを実体化してから逆順に訪問する。 */
-          std::vector<decltype(it)> temp;
-          temp.reserve(sz);
-          for (auto cit = field.begin(); cit != field.end(); ++cit) temp.push_back(cit);
+        if constexpr (single_pass) {
+          // 単一パス: 事前走査・逆順用のイテレータ実体化は行わず前方へ流す。
+          // take/skip/stride/join は先頭基準で畳み込めるが、総数は不明なため
+          // loop.size / loop.is_last は確定できない（旧ストリーミング経路と同じ近似）。
+          constexpr std::uint32_t unknown_sz = 999999u;
+          ls.count = unknown_sz;
           std::uint32_t emitted = 0;
           std::uint32_t visited = 0; /**< continue しても loop.index が重複しないよう訪問ごとに進める */
-          auto pos = sz;
-          for (; pos > 0 && emitted < count;) {
-            --pos;
-            if (!kept(ref, pos, sz)) continue;
-            auto const& elem = *temp[pos];
-            ls.index = visited++;
-            ls.continue_flag = false;
-            bind_loop_elem(ls, ref.key, &elem);
-            auto r2 = run_elem(elem);
-            if (!r2) return r2;
-            if (ls.continue_flag) { ls.continue_flag = false; continue; }
-            if (ls.break_flag) break;
-            ++emitted;
-          }
-          ls.count = emitted;
-        } else {
-          // forward
-          std::uint32_t emitted = 0;
           std::uint32_t pos = 0;
-          std::uint32_t visited = 0; /**< continue しても loop.index が重複しないよう訪問ごとに進める */
           for (; it != end_field; ++it) {
-            if (pos >= sz) break;
-            if (!kept(ref, pos, sz)) { ++pos; continue; }
+            if (!kept(ref, pos, unknown_sz)) { ++pos; continue; }
             ++pos;
             auto const& elem = *it;
             ls.index = visited++;
@@ -1511,6 +1504,64 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
             ++emitted;
           }
           ls.count = emitted;
+        } else {
+          /** size() を持たないコンテナ（std::forward_list 等）も AOT と同じウィンドウ計算が
+           * できるよう、begin()/end() で事前走査して要素数を数える（仮サイズ 999999 を使わない）。 */
+          auto const sz = [&]() -> std::uint32_t {
+            if constexpr (requires { field.size(); }) {
+              return static_cast<std::uint32_t>(field.size());
+            } else {
+              std::uint32_t n = 0;
+              for (auto cit = field.begin(); cit != field.end(); ++cit) ++n;
+              return n;
+            }
+          }();
+          auto count = kept_count(ref, sz);
+          ls.count = count;
+          if (w.bwd) {
+            /** 後方走査: 双方向イテレータが無いコンテナ（std::forward_list 等）は
+             *  move-only 要素をコピーしないようイテレータを実体化してから逆順に訪問する。 */
+            std::vector<decltype(it)> temp;
+            temp.reserve(sz);
+            for (auto cit = field.begin(); cit != field.end(); ++cit) temp.push_back(cit);
+            std::uint32_t emitted = 0;
+            std::uint32_t visited = 0; /**< continue しても loop.index が重複しないよう訪問ごとに進める */
+            auto pos = sz;
+            for (; pos > 0 && emitted < count;) {
+              --pos;
+              if (!kept(ref, pos, sz)) continue;
+              auto const& elem = *temp[pos];
+              ls.index = visited++;
+              ls.continue_flag = false;
+              bind_loop_elem(ls, ref.key, &elem);
+              auto r2 = run_elem(elem);
+              if (!r2) return r2;
+              if (ls.continue_flag) { ls.continue_flag = false; continue; }
+              if (ls.break_flag) break;
+              ++emitted;
+            }
+            ls.count = emitted;
+          } else {
+            // forward
+            std::uint32_t emitted = 0;
+            std::uint32_t pos = 0;
+            std::uint32_t visited = 0; /**< continue しても loop.index が重複しないよう訪問ごとに進める */
+            for (; it != end_field; ++it) {
+              if (pos >= sz) break;
+              if (!kept(ref, pos, sz)) { ++pos; continue; }
+              ++pos;
+              auto const& elem = *it;
+              ls.index = visited++;
+              ls.continue_flag = false;
+              bind_loop_elem(ls, ref.key, &elem);
+              auto r2 = run_elem(elem);
+              if (!r2) return r2;
+              if (ls.continue_flag) { ls.continue_flag = false; continue; }
+              if (ls.break_flag) break;
+              ++emitted;
+            }
+            ls.count = emitted;
+          }
         }
       } else if constexpr (ct_glz_reflectable<FT>) {
         is_falsy = false;
@@ -1755,7 +1806,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
       else if constexpr (std::same_as<FT, std::string> || std::same_as<FT, std::string_view> || char_pointer_v<FT>) { empty = to_sv(field).empty(); }
       else if constexpr (std::is_arithmetic_v<FT>) { empty = (field == 0); }
       else if constexpr (std::is_enum_v<FT>) { empty = (static_cast<std::underlying_type_t<FT>>(field) == 0); }
-      else if constexpr (forward_iterable<FT>) { empty = (field.begin() == field.end()); }
+      else if constexpr (forward_iterable<FT>) { empty = (field.begin() != field.end()); }
       else if constexpr (ct_glz_reflectable<FT>) { empty = false; }
     };
     auto body_end = instr.operand;

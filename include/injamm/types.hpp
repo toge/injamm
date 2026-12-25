@@ -278,6 +278,20 @@ namespace detail {
     { t.end() };
   };
 
+  /** @brief 単一パス前方レンジ（再走査不可）のカスタマイズ点
+   *
+   *  @details forward_iterable のうち begin() を複数回呼ぶとカーソルが消費されて
+   *  壊れる型（sqlite3_result 等）は
+   *  `template <> inline constexpr bool is_single_pass_range_v<MyType> = true;`
+   *  と特殊化する。bytecode_exec は事前走査（size 計測）やイテレータの再走査を
+   *  避け、reverse / take_last / skip_last を type_mismatch エラーにする。
+   */
+  template <class T>
+  inline constexpr bool is_single_pass_range_v = false;
+
+  template <class T>
+  concept single_pass_range = is_single_pass_range_v<std::remove_cvref_t<T>>;
+
   /** @brief pad / zerofill / left / right / center の最大幅（DoS 対策） */
   inline constexpr int max_string_pad_width = 100000;
 
