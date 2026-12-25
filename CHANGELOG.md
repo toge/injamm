@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `perf(nttp): ct_span_end / ct_is_hybrid_eligible を修正し、単純ベクタセクションをコンパイル時アンロールする（#105）` — `ct_span_end` の深さデクリメント順を修正し、`ct_is_hybrid_eligible` が直線命令と「直列ボディの単純な `emit_section`（else・セクション演算・ネスト・フィルタなし）」のみのテンプレートを受理してブロック本体を走査スキップするようにした。`ct_hybrid_step` で対象フィールドがベクタ型かつ要素型の各フィールドを `glz::reflect` からコンパイル時解決できるセクションを直接ループ展開し、全ブロックがアンロール可能な場合は `bc_executor` を構築しない `run_no_vm` / `run_into_no_vm` を使用する。`examples/benchmark.cpp` 計測で `struct_context` 46.2→16.3 µs/call、`bind_context` 44.3→16.4 µs/call（約 2.8 倍）。ベクタセクションの直列展開・`{{this}}`・エスケープ/raw・ルートフォールバックの回帰テストを追加。
+
 - `perf(nttp): コンパイル時にネストしたドットパスを静的解決して直接フィールドアクセスする（#100）` — `ct_exec.hpp` の `ct_emit_var` で、ドット区切りパスを全階層とも `glz::reflect` のキーからコンパイル時解決できる場合は `glz_get_field<I>` の再帰による直接アクセスへ展開するようにした。途中に非反射型・未知のキー・ベクタインデックス等を含む場合は従来の `ct_for_each_field` 動的探索へフォールバックする。`examples/benchmark.cpp` の計測で NTTP `nested_2level` 52.8→34〜36 ns/call、`nested_3level` 22.2→11.0 ns/call に改善。未知キー空出力・エスケープ/raw の NTTP 回帰テストを追加。
 
 - `perf(filters): VM/NTTP の upper / lower フィルタに AOT と同じ SIMD 実装を適用する（#94）` — AVX2（32B ループ + SSE2 16B テール）/ SSE2 / NEON の ASCII 大文字小文字変換を `include/injamm/detail/simd_case.hpp` に共通ヘルパとして切り出し、`filters.hpp` の `apply_string_filter` が `if !consteval` の実行時のみ SIMD 版を使うようにした（constexpr 評価は従来のスカラー処理を維持）。`codegen_helpers.hpp` の重複実装も共通ヘルパ呼び出しに統合し、`INJAMM_CODEGEN_DISABLE_SIMD` 時のスカラーフォールバックは維持。長さ 0〜70 の ASCII 混在・全 256 バイト境界・非 ASCII 混在の VM 回帰テスト、長文字列の constexpr/NTTP テスト、no-simd の upper/lower テストを追加。

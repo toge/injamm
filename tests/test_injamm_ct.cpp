@@ -986,6 +986,52 @@ TEST_CASE("ct_nested_section", "[injamm][ct]") {
   REQUIRE(*r == "xy");
 }
 
+TEST_CASE("ct_vec_section_unrolled_hybrid", "[injamm][ct]") {
+  {
+    auto constexpr tmpl = injamm::fixed_string("{{#users}}{{name}}:{{age}};{{/users}}");
+    using D             = injamm::detail::nttp_render_data<tmpl, false, false, CtUsersData>;
+    static_assert(injamm::detail::ct_is_hybrid_eligible(D::ct_bc));
+    static_assert(injamm::detail::ct_is_unrollable_vec_section<D, CtUsersData, 0>());
+    static_assert(!injamm::detail::ct_hybrid_needs_vm<D, CtUsersData>());
+    CtUsersData d{{{"A", 1}, {"&B", 2}}};
+    auto r = injamm::render<tmpl>(d);
+    REQUIRE(r.has_value());
+    REQUIRE(*r == "A:1;&amp;B:2;");
+    CtUsersData empty{};
+    auto r2 = injamm::render<tmpl>(empty);
+    REQUIRE(r2.has_value());
+    REQUIRE(*r2 == "");
+  }
+  {
+    auto constexpr tmpl = injamm::fixed_string("{{#items}}{{this}},{{/items}}");
+    using D             = injamm::detail::nttp_render_data<tmpl, false, false, CtStringPair>;
+    static_assert(injamm::detail::ct_is_hybrid_eligible(D::ct_bc));
+    static_assert(injamm::detail::ct_is_unrollable_vec_section<D, CtStringPair, 0>());
+    static_assert(!injamm::detail::ct_hybrid_needs_vm<D, CtStringPair>());
+    CtStringPair d;
+    d.items = {"<x>", "y"};
+    auto r = injamm::render<tmpl>(d);
+    REQUIRE(r.has_value());
+    REQUIRE(*r == "&lt;x&gt;,y,");
+    auto constexpr tmpl_raw = injamm::fixed_string("{{#items}}{{{this}}},{{/items}}");
+    auto r2 = injamm::render<tmpl_raw>(d);
+    REQUIRE(r2.has_value());
+    REQUIRE(*r2 == "<x>,y,");
+  }
+  {
+    // セクション内のルートフォールバック参照はアンロールせず VM へ委譲
+    auto constexpr tmpl = injamm::fixed_string("{{#items}}{{a}}{{/items}}");
+    using D             = injamm::detail::nttp_render_data<tmpl, false, false, CtStringPair>;
+    static_assert(!injamm::detail::ct_is_hybrid_eligible(D::ct_bc));
+    CtStringPair d;
+    d.a     = "R";
+    d.items = {"1", "2"};
+    auto r = injamm::render<tmpl>(d);
+    REQUIRE(r.has_value());
+    REQUIRE(*r == "RR");
+  }
+}
+
 // ---- ネストパス ----
 
 TEST_CASE("ct_nested_path_simple", "[injamm][ct]") {

@@ -28,6 +28,38 @@
 
 namespace injamm {
 
+namespace detail {
+
+/** @brief ハイブリッド実行（全ブロックがアンロール可能なら bc_executor を構築しない） */
+template <typename D, typename T>
+[[nodiscard]] expected<std::string> render_nttp_hybrid(T const& value) {
+  if constexpr (!ct_hybrid_needs_vm<D, T>()) {
+    return ct_hybrid_executor<D, T>::run_no_vm(value);
+  } else {
+    auto const&            rbc = nttp_partial_bytecode_holder<D, T>();
+    std::string            out;
+    bc_executor<T>         exec(rbc, value, value, nullptr, out);
+    auto                   r = ct_hybrid_executor<D, T>::run_into(value, out, exec);
+    if (!r) return std::unexpected(r.error());
+    return out;
+  }
+}
+
+/** @brief ハイブリッド実行（バッファ再利用版） */
+template <typename D, typename T>
+[[nodiscard]] expected<void> render_nttp_hybrid_into(T const& value, std::string& out) {
+  if constexpr (!ct_hybrid_needs_vm<D, T>()) {
+    ct_hybrid_executor<D, T>::run_into_no_vm(value, out);
+    return {};
+  } else {
+    auto const&    rbc = nttp_partial_bytecode_holder<D, T>();
+    bc_executor<T> exec(rbc, value, value, nullptr, out);
+    return ct_hybrid_executor<D, T>::run_into(value, out, exec);
+  }
+}
+
+}  // namespace detail
+
 /**
  * @brief NTTP ベースのレンダリング（真のコンパイル時パース、SoA 版）
  *
@@ -49,13 +81,7 @@ template <fixed_string Tmpl, std::same_as<bool> auto TrimBlocks = false, std::sa
   if constexpr (detail::ct_is_unrollable(D::ct_bc))
     return detail::ct_executor<D, T>::run(value);
   else if constexpr (detail::ct_is_hybrid_eligible(D::ct_bc)) {
-    auto const&                rbc  = detail::nttp_partial_bytecode_holder<D, T>();
-    std::string                out;
-    detail::bc_executor<T>     exec(rbc, value, value, nullptr, out);
-    auto                       r = detail::ct_hybrid_executor<D, T>::run_into(value, out, exec);
-    if (!r)
-      return std::unexpected(r.error());
-    return out;
+    return detail::render_nttp_hybrid<D, T>(value);
   } else
     return detail::bc_execute(detail::nttp_partial_bytecode_holder<D, T>(), value);
 }
@@ -82,13 +108,7 @@ template <fixed_string Tmpl, typename Reg, bool TrimBlocks = false, bool LstripB
   if constexpr (detail::ct_is_unrollable(D::ct_bc))
     return detail::ct_executor<D, T>::run(value);
   else if constexpr (detail::ct_is_hybrid_eligible(D::ct_bc)) {
-    auto const&                rbc  = detail::nttp_partial_bytecode_holder<D, T>();
-    std::string                out;
-    detail::bc_executor<T>     exec(rbc, value, value, nullptr, out);
-    auto                       r = detail::ct_hybrid_executor<D, T>::run_into(value, out, exec);
-    if (!r)
-      return std::unexpected(r.error());
-    return out;
+    return detail::render_nttp_hybrid<D, T>(value);
   } else
     return detail::bc_execute(detail::nttp_partial_bytecode_holder<D, T>(), value);
 }
@@ -116,9 +136,7 @@ template <fixed_string Tmpl, std::same_as<bool> auto TrimBlocks = false, std::sa
     detail::ct_executor<D, T>::run_into(value, out);
     return {};
   } else if constexpr (detail::ct_is_hybrid_eligible(D::ct_bc)) {
-    auto const&                rbc  = detail::nttp_partial_bytecode_holder<D, T>();
-    detail::bc_executor<T>     exec(rbc, value, value, nullptr, out);
-    return detail::ct_hybrid_executor<D, T>::run_into(value, out, exec);
+    return detail::render_nttp_hybrid_into<D, T>(value, out);
   } else
     return detail::bc_execute_into(detail::nttp_partial_bytecode_holder<D, T>(), value, out);
 }
@@ -231,12 +249,7 @@ template <auto Tmpl, std::same_as<bool> auto TrimBlocks = false, std::same_as<bo
   if constexpr (detail::ct_is_unrollable(D::ct_bc))
     return detail::ct_executor<D, T>::run(value);
   else if constexpr (detail::ct_is_hybrid_eligible(D::ct_bc)) {
-    auto const&            rbc = detail::nttp_partial_bytecode_holder<D, T>();
-    std::string            out;
-    detail::bc_executor<T> exec(rbc, value, value, nullptr, out);
-    auto r = detail::ct_hybrid_executor<D, T>::run_into(value, out, exec);
-    if (!r) return std::unexpected(r.error());
-    return out;
+    return detail::render_nttp_hybrid<D, T>(value);
   } else
     return detail::bc_execute(detail::nttp_partial_bytecode_holder<D, T>(), value);
 }
@@ -250,12 +263,7 @@ template <auto Tmpl, typename Reg, std::same_as<bool> auto TrimBlocks = false, s
   if constexpr (detail::ct_is_unrollable(D::ct_bc))
     return detail::ct_executor<D, T>::run(value);
   else if constexpr (detail::ct_is_hybrid_eligible(D::ct_bc)) {
-    auto const&            rbc = detail::nttp_partial_bytecode_holder<D, T>();
-    std::string            out;
-    detail::bc_executor<T> exec(rbc, value, value, nullptr, out);
-    auto r = detail::ct_hybrid_executor<D, T>::run_into(value, out, exec);
-    if (!r) return std::unexpected(r.error());
-    return out;
+    return detail::render_nttp_hybrid<D, T>(value);
   } else
     return detail::bc_execute(detail::nttp_partial_bytecode_holder<D, T>(), value);
 }
@@ -270,9 +278,7 @@ template <auto Tmpl, std::same_as<bool> auto TrimBlocks = false, std::same_as<bo
     detail::ct_executor<D, T>::run_into(value, out);
     return {};
   } else if constexpr (detail::ct_is_hybrid_eligible(D::ct_bc)) {
-    auto const&            rbc = detail::nttp_partial_bytecode_holder<D, T>();
-    detail::bc_executor<T> exec(rbc, value, value, nullptr, out);
-    return detail::ct_hybrid_executor<D, T>::run_into(value, out, exec);
+    return detail::render_nttp_hybrid_into<D, T>(value, out);
   } else
     return detail::bc_execute_into(detail::nttp_partial_bytecode_holder<D, T>(), value, out);
 }
@@ -299,12 +305,7 @@ template <auto Tmpl, auto... Entries, typename T>
   if constexpr (detail::ct_is_unrollable(D::ct_bc))
     return detail::ct_executor<D, T>::run(value);
   else if constexpr (detail::ct_is_hybrid_eligible(D::ct_bc)) {
-    auto const&            rbc = detail::nttp_partial_bytecode_holder<D, T>();
-    std::string            out;
-    detail::bc_executor<T> exec(rbc, value, value, nullptr, out);
-    auto r = detail::ct_hybrid_executor<D, T>::run_into(value, out, exec);
-    if (!r) return std::unexpected(r.error());
-    return out;
+    return detail::render_nttp_hybrid<D, T>(value);
   } else
     return detail::bc_execute(detail::nttp_partial_bytecode_holder<D, T>(), value);
 }
@@ -322,9 +323,7 @@ template <auto Tmpl, auto... Entries, typename T>
     detail::ct_executor<D, T>::run_into(value, out);
     return {};
   } else if constexpr (detail::ct_is_hybrid_eligible(D::ct_bc)) {
-    auto const&            rbc = detail::nttp_partial_bytecode_holder<D, T>();
-    detail::bc_executor<T> exec(rbc, value, value, nullptr, out);
-    return detail::ct_hybrid_executor<D, T>::run_into(value, out, exec);
+    return detail::render_nttp_hybrid_into<D, T>(value, out);
   } else
     return detail::bc_execute_into(detail::nttp_partial_bytecode_holder<D, T>(), value, out);
 }
