@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `perf(filters): VM/NTTP の upper / lower フィルタに AOT と同じ SIMD 実装を適用する（#94）` — AVX2（32B ループ + SSE2 16B テール）/ SSE2 / NEON の ASCII 大文字小文字変換を `include/injamm/detail/simd_case.hpp` に共通ヘルパとして切り出し、`filters.hpp` の `apply_string_filter` が `if !consteval` の実行時のみ SIMD 版を使うようにした（constexpr 評価は従来のスカラー処理を維持）。`codegen_helpers.hpp` の重複実装も共通ヘルパ呼び出しに統合し、`INJAMM_CODEGEN_DISABLE_SIMD` 時のスカラーフォールバックは維持。長さ 0〜70 の ASCII 混在・全 256 バイト境界・非 ASCII 混在の VM 回帰テスト、長文字列の constexpr/NTTP テスト、no-simd の upper/lower テストを追加。
+
 - `fix: VM の #if 否定とフィルタ併用 (!x | filter) が NTTP と結果不一致だった問題を修正する（#96）` — VM の `compile_if` が `!x | filter` を否定前の文字列ごと変数キーとして解決していたため、フィルタ結果を否定せず常に真寄りになっていた。`!` を除去したキーで `resolve_filtered` → フィルタ列を発行し、`emit_if_filtered` の `operand3` に否定フラグ（0/1）を追加して実行時・AOT 生成コード・v7 `.bc` 検証のいずれもフィルタ適用結果の否定で分岐するようにした（NTTP と同一規則）。VM / AOT live の `!age | eq(25)`（else あり・なし）と `!name | upper` のパリティ回帰テストを追加。`SYNTAX.md` 6.4 / 6.5 に否定＋フィルタの仕様を追記。
 
 - `perf(codegen): 制御通知が不要なセクションで control_slot 初期化・分岐チェック・エラー伝播を省略する（#93）` — `util/injamm_codegen.cpp` にセクションごとの制御通知要否（break / continue / 実行時エラー）の静的解析を追加し、不要な `_loop_control` 宣言・反復ごとのゼロ初期化・`break_requested`/`continue_requested`/`failed` 分岐を生成しないようにした。エラー要否は `resolve_filtered`（format / 未解決 `loop.*`）、`filter_int`（mod/div）、`emit_var_size`、`call_partial` を partial 本体まで再帰解析して判定し、エラーを返し得ない partial 呼び出しは expected チェックを省略する。partial 本体の break/continue と `emit_at_section` / `emit_at_inverted` の入れ子も正しく伝播・スタック管理する。逆セクションの不要なエラー伝播と reflectable セクションの不要な `_stop` 変数も省略。既存の AOT live パリティテストで検証し、CLI 生成パターン回帰テスト（安全ループ・break/continue/エラー・partial・`emit_at_section`/`emit_at_inverted`）を追加。`examples/codegen_bench` の生成ヘッダを再生成。

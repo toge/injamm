@@ -1275,6 +1275,51 @@ TEST_CASE("filter: lower", "[filter]") {
   REQUIRE(*result == "hello world");
 }
 
+TEST_CASE("filter: upper/lower SIMD boundary lengths", "[filter]") {
+  std::string chars;
+  for (int i = 0; i < 80; ++i) chars.push_back(static_cast<char>(' ' + (i % 95)));
+  auto up = injamm::engine<BcUser>("{{{name | upper}}}");
+  auto lo = injamm::engine<BcUser>("{{{name | lower}}}");
+  for (std::size_t len = 0; len <= 70; ++len) {
+    BcUser      data{chars.substr(0, len), 0};
+    std::string exp_up = data.name;
+    std::string exp_lo = data.name;
+    for (auto& c : exp_up)
+      if (c >= 'a' && c <= 'z') c -= 32;
+    for (auto& c : exp_lo)
+      if (c >= 'A' && c <= 'Z') c += 32;
+    auto ru = up.render(data);
+    REQUIRE(ru);
+    REQUIRE(*ru == exp_up);
+    auto rl = lo.render(data);
+    REQUIRE(rl);
+    REQUIRE(*rl == exp_lo);
+  }
+}
+
+TEST_CASE("filter: upper/lower SIMD non-ASCII and boundary bytes", "[filter]") {
+  std::string all;
+  for (int i = 0; i < 256; ++i) all.push_back(static_cast<char>(i));
+  std::string mixed = all + "\xE3\x83\x86\xE3\x82\xB9\xE3\x83\x88 \xC1\xE1 @[`{~\x7F";
+  auto up = injamm::engine<BcUser>("{{{name | upper}}}");
+  auto lo = injamm::engine<BcUser>("{{{name | lower}}}");
+  for (std::size_t len : {0uz, 1uz, 15uz, 16uz, 17uz, 31uz, 32uz, 33uz, 47uz, 48uz, 49uz, 63uz, 64uz, 65uz, mixed.size()}) {
+    BcUser      data{mixed.substr(0, len), 0};
+    std::string exp_up = data.name;
+    std::string exp_lo = data.name;
+    for (auto& c : exp_up)
+      if (static_cast<unsigned char>(c) >= 'a' && static_cast<unsigned char>(c) <= 'z') c = static_cast<char>(c - 32);
+    for (auto& c : exp_lo)
+      if (static_cast<unsigned char>(c) >= 'A' && static_cast<unsigned char>(c) <= 'Z') c = static_cast<char>(c + 32);
+    auto ru = up.render(data);
+    REQUIRE(ru);
+    REQUIRE(*ru == exp_up);
+    auto rl = lo.render(data);
+    REQUIRE(rl);
+    REQUIRE(*rl == exp_lo);
+  }
+}
+
 TEST_CASE("filter: capitalize", "[filter]") {
   BcUser data{"hello world", 30};
   auto   bc     = injamm::engine<BcUser>("{{name | capitalize}}");

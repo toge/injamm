@@ -59,6 +59,15 @@ int main() {
     check(out == "&lt;a b=&#x27;c&#x27;&gt;&amp;&quot;&lt;/a&gt;", "no-simd escape");
   }
 
+  // no-simd 時の upper / lower スカラーフォールバック（非 ASCII と境界長を含む）
+  {
+    std::string s = "abcdefghijklmnopqrstuvwxyz0123456789-ABCDEFGHIJKLMNOPQRSTUVWXYZ!~\x80\xC1\xE1";
+    filter_to_upper(s);
+    check(s == "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-ABCDEFGHIJKLMNOPQRSTUVWXYZ!~\x80\xC1\xE1", "no-simd upper");
+    filter_to_lower(s);
+    check(s == "abcdefghijklmnopqrstuvwxyz0123456789-abcdefghijklmnopqrstuvwxyz!~\x80\xC1\xE1", "no-simd lower");
+  }
+
   // LLONG_MIN の mod / div / bin
   {
     std::string s = "-9223372036854775808";

@@ -1,6 +1,7 @@
 #pragma once
 #include "config.hpp"
 #include "detail/append_guard.hpp"
+#include "detail/simd_case.hpp"
 
 #include "bytecode.hpp"
 #include "compare_ops.hpp"
@@ -48,15 +49,23 @@ namespace injamm::detail {
 [[nodiscard]] constexpr std::expected<void, error_ctx> apply_string_filter(std::string& str, string_filter_entry const& entry) {
   switch (entry.filter) {
   case string_filter::upper:
-    for (auto& c : str) {
-      if (c >= 'a' && c <= 'z')
-        c -= 32;
+    if !consteval {
+      simd_to_upper(str);
+    } else {
+      for (auto& c : str) {
+        if (c >= 'a' && c <= 'z')
+          c -= 32;
+      }
     }
     break;
   case string_filter::lower:
-    for (auto& c : str) {
-      if (c >= 'A' && c <= 'Z')
-        c += 32;
+    if !consteval {
+      simd_to_lower(str);
+    } else {
+      for (auto& c : str) {
+        if (c >= 'A' && c <= 'Z')
+          c += 32;
+      }
     }
     break;
   case string_filter::capitalize:
