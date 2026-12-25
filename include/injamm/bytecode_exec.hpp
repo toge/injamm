@@ -1290,8 +1290,8 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
           bc_executor<elem_t, RootT, Sink> child_exec(ex.bc_, ex.root_value_, &ls, ex.out_, shared);
           for (ls.index = 0; ls.index < sz; ++ls.index) {
             ls.continue_flag = false;
-            auto const& elem = field[ls.index];
-            ls.binding_elem  = &elem;
+            elem_t const& elem = field[ls.index];
+            ls.binding_elem    = &elem;
             child_exec.set_value(elem);
             auto r2 = simple_body ? child_exec.execute_section_simple_range(pc + 1, body_end - 1)
                                   : child_exec.execute_impl(pc + 1, body_end - 1);
@@ -1303,6 +1303,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
         }
         auto w = fold_section_ops(ref);
         auto count = kept_count(ref, sz);
+        if (count == 0) return {};
         bc_loop_state ls;
         ls.parent = ex.loop_;
         ls.count = count;
@@ -1317,8 +1318,8 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
           for (ls.index = 0; ls.index < count; ++ls.index) {
             ls.continue_flag = false;
             while (!kept(ref, src, sz)) { if (w.bwd) --src; else ++src; }
-            auto const& elem = field[src];
-            ls.binding_elem  = &elem;
+            elem_t const& elem = field[src];
+            ls.binding_elem    = &elem;
             child_exec.set_value(elem);
             join_scratch.clear();
             auto r2 = simple_body ? child_exec.execute_section_simple_range(pc + 1, body_end - 1)
@@ -1341,8 +1342,8 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
           for (ls.index = 0; ls.index < count; ++ls.index) {
             ls.continue_flag = false;
             while (!kept(ref, src, sz)) { if (w.bwd) --src; else ++src; }
-            auto const& elem = field[src];
-            ls.binding_elem  = &elem;
+            elem_t const& elem = field[src];
+            ls.binding_elem    = &elem;
             child_exec.set_value(elem);
             auto r2 = simple_body ? child_exec.execute_section_simple_range(pc + 1, body_end - 1)
                                   : child_exec.execute_impl(pc + 1, body_end - 1);
@@ -3212,6 +3213,7 @@ public:
 
   /** @brief 現在値参照を差し替える（セクションループで子 executor を再利用するため） */
   void set_value(T const& value) noexcept { value_ptr_ = &value; }
+  void set_value(T const&&) = delete;
 
   /** @brief 現在値参照 */
   T const& value() const noexcept { return *value_ptr_; }
