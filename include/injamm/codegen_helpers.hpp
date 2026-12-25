@@ -1206,6 +1206,7 @@ inline constexpr bool codegen_string_section_v =
 template <class T>
 concept codegen_vector_like =
     !std::is_arithmetic_v<T> && !std::same_as<T, std::string> && !std::same_as<T, std::string_view> &&
+    !injamm::detail::single_pass_range<T> &&
     requires(T const& v) {
       typename T::value_type;
       { v.size() } -> std::convertible_to<std::size_t>;
@@ -1216,7 +1217,9 @@ concept codegen_vector_like =
 
 /** @brief VM ct_is_map_like と同一のコンテナ判定 */
 template <class T>
-concept codegen_map_like = requires(T const& v) {
+concept codegen_map_like =
+    !injamm::detail::single_pass_range<T> &&
+    requires(T const& v) {
   typename T::key_type;
   typename T::mapped_type;
   typename T::value_type;
@@ -1229,6 +1232,7 @@ concept codegen_map_like = requires(T const& v) {
 template <class T>
 concept codegen_set_like =
     !std::is_arithmetic_v<T> && !std::same_as<T, std::string> && !std::same_as<T, std::string_view> &&
+    !injamm::detail::single_pass_range<T> &&
     requires(T const& v) {
       typename T::value_type;
       { v.size() } -> std::convertible_to<std::size_t>;
@@ -1261,7 +1265,13 @@ constexpr bool value_empty(V const& v) {
   } else if constexpr (std::is_enum_v<U>) {
     return static_cast<std::underlying_type_t<U>>(v) == 0;
   } else if constexpr (injamm::detail::forward_iterable<U>) {
-    return v.begin() == v.end();
+    if constexpr (requires { v.empty(); }) {
+      return v.empty();
+    } else if constexpr (requires { v.size(); }) {
+      return v.size() == 0;
+    } else {
+      return !(v.begin() != v.end());
+    }
 #if INJAMM_CODEGEN_HAS_GLAZE
   } else if constexpr (injamm::detail::ct_glz_reflectable<U>) {
     // VM と同一: 構造体は空とみなさない（本体は実行されない）
@@ -1293,7 +1303,7 @@ constexpr std::size_t value_size(V const& v) {
   } else if constexpr (codegen_c_string_pointer_v<V>) {
     return v ? std::string_view{v}.size() : 0;
 #if INJAMM_CODEGEN_HAS_GLAZE
-  } else if constexpr (injamm::detail::ct_glz_reflectable<V>) {
+  } else if constexpr (injamm::detail::ct_glz_reflectable<V> && !injamm::detail::forward_iterable<V>) {
     (void)v;
     return 0;
 #endif
@@ -1303,7 +1313,9 @@ constexpr std::size_t value_size(V const& v) {
     /** size() を持たない iterable（std::forward_list 等）は begin()/end() で走査して数える
      *  （VM handle_emit_var_size の forward_iterable フォールバックと同一規則） */
     std::size_t n = 0;
-    for (auto it = v.begin(), end = v.end(); it != end; ++it) ++n;
+    auto it = v.begin();
+    auto end = v.end();
+    for (; it != end; ++it) ++n;
     return n;
   } else {
     (void)v;

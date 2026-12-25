@@ -90,7 +90,7 @@ struct bc_loop_state {
   /**< 現在要素を key に従って出力する型消去リゾルバ（末尾はサブパスの field_index ヒント） */
   std::optional<bool> (*binding_truthy)(void const*, std::string_view) = nullptr;
   /**< 現在要素（のサブパス）の真偽を評価する型消去リゾルバ（未発見時は nullopt） */
-  std::optional<std::uint64_t> (*binding_size)(void const*, std::string_view, std::string_view, std::uint32_t) = nullptr;
+  std::expected<std::optional<std::uint64_t>, error_ctx> (*binding_size)(void const*, std::string_view, std::string_view, std::uint32_t) = nullptr;
   /**< 現在要素（のサブパス）のコンテナ/文字列サイズを返す型消去リゾルバ（未発見時は nullopt） */
   std::expected<bool, error_ctx> (*binding_filter_resolve)(
       std::string&, std::string_view, void const*, std::string_view, std::uint32_t, bool, bool, std::string_view) = nullptr;
@@ -678,12 +678,13 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
    * @details special kind のコンパイル時分類により this / loop.* / loop.parent.* を
    *          整数比較のみで判定する。通常キーはフィールド走査＋ループ束縛フォールバック。
    */
-  static bool eval_var_truthy(bc_executor const& ex, bc_var_ref const& ref) {
+  static std::expected<bool, error_ctx> eval_var_truthy(bc_executor const& ex, bc_var_ref const& ref, std::size_t pc = 0) {
     /** .size 参照（{{#if items.size}}）: base のサイズが非ゼロなら真 */
     if (ref.is_size_ref) {
       std::uint64_t sz = 0;
-      auto r = resolve_size_ref_value(ex, ref, [&](std::uint64_t v) { sz = v; });
-      return r && *r && sz != 0;
+      auto r = resolve_size_ref_value(ex, ref, [&](std::uint64_t v) { sz = v; }, pc);
+      if (!r) return std::unexpected(r.error());
+      return *r && sz != 0;
     }
 
     /** 明示 root.X はルート型のみを走査し、特殊ループ値・値側・束縛へフォールバックしない */
@@ -700,6 +701,11 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
         else if constexpr (is_std_optional_v<FT>) { result = field.has_value(); }
         else if constexpr (ct_is_map_like<FT>) { result = !field.empty(); }
         else if constexpr (ct_is_set_like<FT>) { result = !field.empty(); }
+        else if constexpr (single_pass_range<FT>) {
+          if constexpr (requires { field.empty(); }) { result = !field.empty(); }
+          else if constexpr (requires { field.size(); }) { result = (field.size() != 0); }
+          else { result = (field.begin() != field.end()); }
+        }
         found = true;
       };
       (void)for_each_root_field_ref(ex, ref, eval_root);
@@ -752,6 +758,11 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
       else if constexpr (is_std_optional_v<FT>) { result = field.has_value(); }
       else if constexpr (ct_is_map_like<FT>) { result = !field.empty(); }
       else if constexpr (ct_is_set_like<FT>) { result = !field.empty(); }
+      else if constexpr (single_pass_range<FT>) {
+        if constexpr (requires { field.empty(); }) { result = !field.empty(); }
+        else if constexpr (requires { field.size(); }) { result = (field.size() != 0); }
+        else { result = (field.begin() != field.end()); }
+      }
       found = true;
     };
     /** 明示 root.X はルート型のみを走査し、値側・束縛へフォールバックしない */
@@ -844,42 +855,60 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
       else if constexpr (std::is_enum_v<FT>) return (static_cast<std::underlying_type_t<FT>>(f) != 0);
       else if constexpr (is_std_optional_v<FT>) return f.has_value();
       else if constexpr (ct_is_map_like<FT> || ct_is_set_like<FT>) return !f.empty();
-      else if constexpr (forward_iterable<FT>) return !(f.begin() == f.end());
+      else if constexpr (forward_iterable<FT>) {
+        if constexpr (requires { f.empty(); }) return !f.empty();
+        else if constexpr (requires { f.size(); }) return f.size() != 0;
+        else return f.begin() != f.end();
+      }
       else return true;
     };
+    if (sub.empty()) return eval_one(e);
     if constexpr (ct_glz_reflectable<ElemT>) {
-      if (!sub.empty()) {
-        std::optional<bool> res;
-        (void)for_each_field(e, sub, UINT32_MAX, sub.find('.') != std::string_view::npos, [&](auto const& f) {
-          res = eval_one(f);
-        });
-        return res;
-      }
-      return true;
+      std::optional<bool> res;
+      (void)for_each_field(e, sub, UINT32_MAX, sub.find('.') != std::string_view::npos, [&](auto const& f) {
+        res = eval_one(f);
+      });
+      return res;
     } else {
-      if (!sub.empty()) return std::nullopt;
-      return eval_one(e);
+      return std::nullopt;
     }
   }
 
   /** @brief ループ内束縛の型消去リゾルバ: 現在要素（のサブパス）のサイズを返す（.size 束縛参照用、未発見時は nullopt） */
   template <class ElemT>
-  static std::optional<std::uint64_t> resolve_binding_size(void const* elem, std::string_view key, std::string_view binding_name, std::uint32_t sub_field_index) {
+  static std::expected<std::optional<std::uint64_t>, error_ctx> resolve_binding_size(void const* elem, std::string_view key, std::string_view binding_name, std::uint32_t sub_field_index) {
     std::string_view sub = (key == binding_name)
                                ? std::string_view{}
                                : std::string_view{key.data() + binding_name.size() + 1,
                                                   key.size() - binding_name.size() - 1};
     auto const& e = *static_cast<ElemT const*>(elem);
+    auto reject_single_pass = [](auto const& field) -> std::optional<error_ctx> {
+      using FT = std::remove_cvref_t<decltype(field)>;
+      if constexpr (single_pass_range<FT> && !requires { field.size(); }) {
+        return error_ctx{.ec = error_code::type_mismatch,
+                         .custom_error_message = "single-pass range without size() does not support .size"};
+      } else {
+        return std::nullopt;
+      }
+    };
     if (sub.empty()) {
-      return size_of_field(e);
+      if (auto err = reject_single_pass(e)) return std::unexpected(*err);
+      return std::optional<std::uint64_t>{size_of_field(e)};
     }
     if constexpr (ct_glz_reflectable<ElemT>) {
       std::optional<std::uint64_t> sz;
-      (void)for_each_field(e, sub, sub_field_index, sub.find('.') != std::string_view::npos,
-        [&](auto const& f) { sz = size_of_field(f); });
+      std::optional<error_ctx> unsupported;
+      (void)for_each_field(e, sub, sub_field_index, sub.find('.') != std::string_view::npos, [&](auto const& f) {
+        if (auto err = reject_single_pass(f)) {
+          unsupported = err;
+        } else {
+          sz = size_of_field(f);
+        }
+      });
+      if (unsupported) return std::unexpected(*unsupported);
       return sz;
     }
-    return std::nullopt;
+    return std::optional<std::uint64_t>{};
   }
 
   /** @brief フィルタ入力用に任意のフィールド値を文字列へシリアライズする共通ヘルパ */
@@ -1074,6 +1103,21 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
     return w;
   }
 
+  /** @brief 単一パスレンジで扱えない（逆順・末尾基準の）セクションフィルタを含むか */
+  static bool section_requires_reverse(bc_var_ref const& ref) noexcept {
+    for (std::uint8_t i = 0; i < ref.section_op_count; ++i) {
+      switch (ref.section_ops[i].kind) {
+        case section_filter_op_kind::reverse:
+        case section_filter_op_kind::take_last:
+        case section_filter_op_kind::skip_last:
+          return true;
+        default:
+          break;
+      }
+    }
+    return false;
+  }
+
   /** @brief ops を左から右に畳み込んだとき abs_idx の要素が最終的に残るか判定する
    *  @details 各 op は「現在シーケンス内の位置 i と長さ len」を変換する。
    *           適用順に畳み込むため stride(1,1)|skip(1) は stride 結果の先頭 1 を捨てる
@@ -1122,6 +1166,50 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
       }
     }
     return true;
+  }
+
+  /** @brief 単一パスレンジの前方ストリーミングで abs_idx を採用するかと、以降も採用し得るかを判定する
+   *  @details reverse / take_last / skip_last は呼び出し前に拒否済み。take の上限到達や
+   *  stride(0, ...) のように以降の abs_idx が二度と kept にならない場合は exhausted=true。 */
+  struct kept_stream_result {
+    bool keep = false;
+    bool exhausted = false;
+  };
+  static kept_stream_result kept_stream(bc_var_ref const& ref, std::uint32_t abs_idx) noexcept {
+    std::uint32_t i = abs_idx;
+    bool keep = true;
+    for (std::uint8_t k = 0; k < ref.section_op_count; ++k) {
+      auto const& op = ref.section_ops[k];
+      auto n = op.arg < 0 ? 0u : static_cast<std::uint32_t>(op.arg);
+      switch (op.kind) {
+        case section_filter_op_kind::take:
+          if (i >= n) return {.keep = false, .exhausted = true};
+          break;
+        case section_filter_op_kind::skip:
+          if (i < n) {
+            keep = false;
+            i = 0;
+          } else {
+            i -= n;
+          }
+          break;
+        case section_filter_op_kind::stride: {
+          auto t     = static_cast<std::uint32_t>(std::max(op.arg, 0));
+          auto s     = static_cast<std::uint32_t>(std::max(op.arg2, 0));
+          auto block = t + s;
+          if (t == 0 || block == 0) return {.keep = false, .exhausted = true};
+          auto in_block = i % block;
+          if (in_block >= t) keep = false;
+          i = (i / block) * t + std::min(in_block, t);
+          break;
+        }
+        case section_filter_op_kind::join:
+          break;
+        default:
+          break;
+      }
+    }
+    return {.keep = keep, .exhausted = false};
   }
 
   /** @brief ウィンドウ内で kept() を満たす要素数 */
@@ -1424,6 +1512,17 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
         }
       } else if constexpr (forward_iterable<FT>) {
         using elem_t = typename FT::value_type;
+        constexpr bool single_pass = single_pass_range<FT>;
+        /** reverse / take_last / skip_last は末尾要素や再走査が必要なため、
+         *  単一パスレンジでは begin() を消費する前にエラーを返す。 */
+        if constexpr (single_pass) {
+          if (section_requires_reverse(ref)) {
+            return std::unexpected(error_ctx{
+                .position = pc,
+                .ec = error_code::type_mismatch,
+                .custom_error_message = "single-pass range does not support reverse/take_last/skip_last"});
+          }
+        }
         bc_loop_state ls;
         ls.parent = ex.loop_;
         ls.count = 0;
@@ -1432,20 +1531,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
         auto end_field = field.end();
         if (!(it != end_field)) return {};
         is_falsy = false;
-        /** size() を持たないコンテナ（std::forward_list 等）も AOT と同じウィンドウ計算が
-         * できるよう、begin()/end() で事前走査して要素数を数える（仮サイズ 999999 を使わない）。 */
-        auto const sz = [&]() -> std::uint32_t {
-          if constexpr (requires { field.size(); }) {
-            return static_cast<std::uint32_t>(field.size());
-          } else {
-            std::uint32_t n = 0;
-            for (auto cit = field.begin(); cit != field.end(); ++cit) ++n;
-            return n;
-          }
-        }();
         auto w = fold_section_ops(ref);
-        auto count = kept_count(ref, sz);
-        ls.count = count;
         /** join あり: 本体出力を一時バッファに受けて「描画出力の間だけ」区切りを挟む（vector_like 分岐と同一規則） */
         std::string join_scratch;
         bool rendered_any = false;
@@ -1468,49 +1554,105 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
           bc_executor<elem_t, RootT, Sink> child_exec(ex.bc_, elem, ex.root_value_, &ls, ex.out_, ex.filtered_shared_ ? ex.filtered_shared_ : &ex.filtered_scratch_);
           return child_exec.execute_impl(pc + 1, body_end - 1);
         };
-        if (w.bwd) {
-          /** 後方走査: 双方向イテレータが無いコンテナ（std::forward_list 等）は
-           *  move-only 要素をコピーしないようイテレータを実体化してから逆順に訪問する。 */
-          std::vector<decltype(it)> temp;
-          temp.reserve(sz);
-          for (auto cit = field.begin(); cit != field.end(); ++cit) temp.push_back(cit);
-          std::uint32_t emitted = 0;
-          std::uint32_t visited = 0; /**< continue しても loop.index が重複しないよう訪問ごとに進める */
-          auto pos = sz;
-          for (; pos > 0 && emitted < count;) {
-            --pos;
-            if (!kept(ref, pos, sz)) continue;
-            auto const& elem = *temp[pos];
-            ls.index = visited++;
-            ls.continue_flag = false;
-            bind_loop_elem(ls, ref.key, &elem);
-            auto r2 = run_elem(elem);
-            if (!r2) return r2;
-            if (ls.continue_flag) { ls.continue_flag = false; continue; }
-            if (ls.break_flag) break;
-            ++emitted;
+        if constexpr (single_pass) {
+          // 単一パス: 事前走査・逆順用のイテレータ実体化は行わず前方へ流す。
+          // take/skip/stride/join は先頭基準で畳み込めるが、総数は不明なため
+          // loop.size / loop.is_last は確定できない（旧ストリーミング経路と同じ近似）。
+          if constexpr (requires { field.size(); }) {
+            ls.count = kept_count(ref, static_cast<std::uint32_t>(field.size()));
+          } else {
+            ls.count = 999999u;
           }
-          ls.count = emitted;
-        } else {
-          // forward
           std::uint32_t emitted = 0;
-          std::uint32_t pos = 0;
           std::uint32_t visited = 0; /**< continue しても loop.index が重複しないよう訪問ごとに進める */
-          for (; it != end_field; ++it) {
-            if (pos >= sz) break;
-            if (!kept(ref, pos, sz)) { ++pos; continue; }
-            ++pos;
+          std::uint32_t pos = 0;
+          while (it != end_field) {
+            auto const kr = kept_stream(ref, pos);
+            if (!kr.keep) {
+              if (kr.exhausted) break;
+              ++pos;
+              if (kept_stream(ref, pos).exhausted) break;
+              ++it;
+              continue;
+            }
             auto const& elem = *it;
             ls.index = visited++;
             ls.continue_flag = false;
             bind_loop_elem(ls, ref.key, &elem);
             auto r2 = run_elem(elem);
             if (!r2) return r2;
-            if (ls.continue_flag) { ls.continue_flag = false; continue; }
+            ++pos;
+            bool const exhausted = kept_stream(ref, pos).exhausted;
+            if (ls.continue_flag) {
+              ls.continue_flag = false;
+              if (exhausted) break;
+              ++it;
+              continue;
+            }
             if (ls.break_flag) break;
             ++emitted;
+            if (exhausted) break;
+            ++it;
           }
           ls.count = emitted;
+        } else {
+          /** size() を持たないコンテナ（std::forward_list 等）も AOT と同じウィンドウ計算が
+           * できるよう、begin()/end() で事前走査して要素数を数える（仮サイズ 999999 を使わない）。 */
+          auto const sz = [&]() -> std::uint32_t {
+            if constexpr (requires { field.size(); }) {
+              return static_cast<std::uint32_t>(field.size());
+            } else {
+              std::uint32_t n = 0;
+              for (auto cit = field.begin(); cit != field.end(); ++cit) ++n;
+              return n;
+            }
+          }();
+          auto count = kept_count(ref, sz);
+          ls.count = count;
+          if (w.bwd) {
+            /** 後方走査: 双方向イテレータが無いコンテナ（std::forward_list 等）は
+             *  move-only 要素をコピーしないようイテレータを実体化してから逆順に訪問する。 */
+            std::vector<decltype(it)> temp;
+            temp.reserve(sz);
+            for (auto cit = field.begin(); cit != field.end(); ++cit) temp.push_back(cit);
+            std::uint32_t emitted = 0;
+            std::uint32_t visited = 0; /**< continue しても loop.index が重複しないよう訪問ごとに進める */
+            auto pos = sz;
+            for (; pos > 0 && emitted < count;) {
+              --pos;
+              if (!kept(ref, pos, sz)) continue;
+              auto const& elem = *temp[pos];
+              ls.index = visited++;
+              ls.continue_flag = false;
+              bind_loop_elem(ls, ref.key, &elem);
+              auto r2 = run_elem(elem);
+              if (!r2) return r2;
+              if (ls.continue_flag) { ls.continue_flag = false; continue; }
+              if (ls.break_flag) break;
+              ++emitted;
+            }
+            ls.count = emitted;
+          } else {
+            // forward
+            std::uint32_t emitted = 0;
+            std::uint32_t pos = 0;
+            std::uint32_t visited = 0; /**< continue しても loop.index が重複しないよう訪問ごとに進める */
+            for (; it != end_field; ++it) {
+              if (pos >= sz) break;
+              if (!kept(ref, pos, sz)) { ++pos; continue; }
+              ++pos;
+              auto const& elem = *it;
+              ls.index = visited++;
+              ls.continue_flag = false;
+              bind_loop_elem(ls, ref.key, &elem);
+              auto r2 = run_elem(elem);
+              if (!r2) return r2;
+              if (ls.continue_flag) { ls.continue_flag = false; continue; }
+              if (ls.break_flag) break;
+              ++emitted;
+            }
+            ls.count = emitted;
+          }
         }
       } else if constexpr (ct_glz_reflectable<FT>) {
         is_falsy = false;
@@ -1670,7 +1812,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
     if (ref.is_size_ref) {
       /** .size セクション（{{#items.size}}）: サイズが非ゼロなら本体を親コンテキストのまま 1 回描画 */
       std::uint64_t sz = 0;
-      auto rs = resolve_size_ref_value(ex, ref, [&](std::uint64_t v) { sz = v; });
+      auto rs = resolve_size_ref_value(ex, ref, [&](std::uint64_t v) { sz = v; }, pc);
       if (!rs) return std::unexpected(rs.error());
       if (*rs && sz != 0) {
         auto r2 = ex.execute_impl(pc + 1, body_end - 1);
@@ -1688,9 +1830,10 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
        *  親ループが実在するときは {{#if loop.parent.*}} と同じ親ループ真偽で本体を
        *  1 回だけ実行する。親が無い（VM emit と同じ）場合は実在フィールド走査へフォールバック */
       if (ex.loop_ && ex.loop_->parent) {
-        bool truthy = eval_var_truthy(ex, ref);
-        is_falsy = !truthy;
-        if (truthy) {
+        auto truthy_r = eval_var_truthy(ex, ref, pc);
+        if (!truthy_r) return std::unexpected(truthy_r.error());
+        is_falsy = !*truthy_r;
+        if (*truthy_r) {
           auto r2 = ex.execute_impl(pc + 1, body_end - 1);
           if (!r2) return r2;
         }
@@ -1755,7 +1898,11 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
       else if constexpr (std::same_as<FT, std::string> || std::same_as<FT, std::string_view> || char_pointer_v<FT>) { empty = to_sv(field).empty(); }
       else if constexpr (std::is_arithmetic_v<FT>) { empty = (field == 0); }
       else if constexpr (std::is_enum_v<FT>) { empty = (static_cast<std::underlying_type_t<FT>>(field) == 0); }
-      else if constexpr (forward_iterable<FT>) { empty = (field.begin() == field.end()); }
+      else if constexpr (forward_iterable<FT>) {
+        if constexpr (requires { field.empty(); }) { empty = field.empty(); }
+        else if constexpr (requires { field.size(); }) { empty = (field.size() == 0); }
+        else { empty = !(field.begin() != field.end()); }
+      }
       else if constexpr (ct_glz_reflectable<FT>) { empty = false; }
     };
     auto body_end = instr.operand;
@@ -1764,13 +1911,15 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
     if (ref.is_size_ref) {
       /** .size 逆セクション（{{^items.size}}）: サイズが 0 のとき本体を 1 回描画 */
       std::uint64_t sz = 0;
-      auto rs = resolve_size_ref_value(ex, ref, [&](std::uint64_t v) { sz = v; });
+      auto rs = resolve_size_ref_value(ex, ref, [&](std::uint64_t v) { sz = v; }, pc);
       if (!rs) return std::unexpected(rs.error());
       empty = !(*rs && sz != 0);
     } else if (!ref.is_explicit_root && ref.is_loop_parent && ref.special != special_var_kind::lp_unknown && ex.loop_ && ex.loop_->parent) {
       /** loop.parent.* メタデータ逆セクション: 親ループ真偽の逆で本体を 1 回だけ実行する。
        *  親が無い場合は実在フィールド走査へフォールバックする（下の通常経路） */
-      empty = !eval_var_truthy(ex, ref);
+      auto truthy_r = eval_var_truthy(ex, ref, pc);
+      if (!truthy_r) return std::unexpected(truthy_r.error());
+      empty = !*truthy_r;
     } else if (ref.root_fallback == root_fb_proven && ref.is_explicit_root) {
       /** 明示 root.X はルート型のみを走査する（値側・束縛へフォールバックしない） */
       (void)for_each_field_ref(ex.root_value_, ref, eval_empty);
@@ -1887,7 +2036,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
     bool size_resolved = literal_resolved;
     if (var_ref.is_size_ref) {
       std::uint64_t sz = 0;
-      auto rs = resolve_size_ref_value(ex, var_ref, [&](std::uint64_t v) { sz = v; });
+      auto rs = resolve_size_ref_value(ex, var_ref, [&](std::uint64_t v) { sz = v; }, pc);
       if (!rs) return std::unexpected(rs.error());
       if (!*rs) return std::unexpected(error_ctx{.position = pc, .ec = error_code::unknown_key});
       std::array<char, 24> buf;
@@ -2107,7 +2256,9 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
       return static_cast<std::uint64_t>(to_sv(field).size());
     } else if constexpr (forward_iterable<FTv>) {
       std::uint64_t n = 0;
-      for (auto it = field.begin(), end = field.end(); it != end; ++it) ++n;
+      auto it = field.begin();
+      auto end = field.end();
+      for (; it != end; ++it) ++n;
       return n;
     } else if constexpr (is_std_optional_v<FTv>) {
       return field.has_value() ? 1u : 0u;
@@ -2120,17 +2271,34 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
    *  @param fn サイズ値（std::uint64_t）を受け取るコールバック
    *  @return 解決した場合は true、走査エラーは error を伝播する */
   template <class F>
-  static std::expected<bool, error_ctx> resolve_size_ref_value(bc_executor const& ex, bc_var_ref const& ref, F&& fn) {
-    auto visit = [&](auto const& field) { fn(size_of_field(field)); };
+  static std::expected<bool, error_ctx> resolve_size_ref_value(bc_executor const& ex, bc_var_ref const& ref, F&& fn, std::size_t pc = 0) {
+    std::optional<error_ctx> unsupported;
+    auto visit = [&](auto const& field) {
+      using FT = std::remove_cvref_t<decltype(field)>;
+      if constexpr (single_pass_range<FT> && !requires { field.size(); }) {
+        if (!unsupported) {
+          unsupported = error_ctx{.position = pc,
+                                  .ec = error_code::type_mismatch,
+                                  .custom_error_message = "single-pass range without size() does not support .size"};
+        }
+      } else {
+        fn(size_of_field(field));
+      }
+    };
     if (ref.root_fallback == root_fb_proven && for_each_root_field_ref(ex, ref, visit)) {
+      if (unsupported) return std::unexpected(*unsupported);
       return true;
     }
     /** 明示 root.X.size はルート型のみを走査する（値側・束縛へフォールバックしない） */
     if (ref.root_fallback == root_fb_proven && ref.is_explicit_root) return false;
     bool found = false;
-    auto visit_found = [&](auto const& field) { found = true; fn(size_of_field(field)); };
+    auto visit_found = [&](auto const& field) {
+      found = true;
+      visit(field);
+    };
     auto r = for_each_field_ref(ex.value_, ref, visit_found);
     if (!r && r.error().ec != error_code::unknown_key) return std::unexpected(r.error());
+    if (unsupported) return std::unexpected(*unsupported);
     if (!found) {
       /** 束縛パス（例: {{#outer}}{{inner.size}} → outer.inner、または {{#items}}{{items.children.size}}）は
        *  束縛要素のサブフィールド サイズを解決する。自己参照（{{#fl}}{{fl.size}}）は
@@ -2141,8 +2309,12 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
         bool const is_sub  = (ref.key.starts_with(lp->binding_name) && ref.key.size() > lp->binding_name.size() &&
                               ref.key[lp->binding_name.size()] == '.');
         if ((is_self && ref.binding_first) || is_sub) {
-          if (auto sz = lp->binding_size(lp->binding_elem, ref.key, lp->binding_name, ref.field_index); sz.has_value()) {
-            fn(*sz);
+          auto bsz = lp->binding_size(lp->binding_elem, ref.key, lp->binding_name, ref.field_index);
+          if (!bsz) {
+            return std::unexpected(error_ctx{.position = pc, .ec = bsz.error().ec, .custom_error_message = bsz.error().custom_error_message});
+          }
+          if (bsz->has_value()) {
+            fn(**bsz);
             found = true;
           }
         }
@@ -2150,6 +2322,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
     }
     if (!found && ref.root_fallback != root_fb_none) {
       if (for_each_root_field_ref(ex, ref, visit)) {
+        if (unsupported) return std::unexpected(*unsupported);
         found = true;
       }
     }
@@ -2159,7 +2332,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
   INJAMM_ALWAYS_INLINE static std::expected<void, error_ctx> handle_emit_var_size(bc_executor& ex, std::size_t& pc, std::string&) {
     auto const& ref = ex.bc_.var_refs[ex.bc_.instructions[pc].operand];
     std::uint64_t sz = 0;
-    auto r = resolve_size_ref_value(ex, ref, [&](std::uint64_t v) { sz = v; });
+    auto r = resolve_size_ref_value(ex, ref, [&](std::uint64_t v) { sz = v; }, pc);
     if (!r) return std::unexpected(r.error());
     if (!*r) return std::unexpected(error_ctx{.position = pc, .ec = error_code::unknown_key});
     std::array<char, 24> buf;
@@ -2336,7 +2509,9 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
   INJAMM_ALWAYS_INLINE static std::expected<void, error_ctx> handle_emit_if(bc_executor& ex, std::size_t& pc, std::string&) {
     auto const& instr = ex.bc_.instructions[pc];
     auto const& ref   = ex.bc_.var_refs[instr.operand2];
-    bool cond = eval_var_truthy(ex, ref);
+    auto cond_r = eval_var_truthy(ex, ref, pc);
+    if (!cond_r) return std::unexpected(cond_r.error());
+    bool cond = *cond_r;
     if (!cond) { pc = instr.operand; } else { ++pc; }
     return {};
   }
@@ -2504,22 +2679,26 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
           /** root.X.size はルート値の X サイズ（値側走査を skip） */
           if (ref.compare_rhs_root) {
             base_ref.root_fallback = root_fb_proven;
+            base_ref.is_explicit_root = true;
           } else if (base_key.starts_with("root.") && base_key.size() > 5) {
             base_key = base_key.substr(5);
             base_ref.root_fallback = root_fb_proven;
+            base_ref.is_explicit_root = true;
           } else {
             base_ref.root_fallback = root_fb_unproven;
           }
           base_ref.key.assign(base_key.data(), base_key.size());
-          base_ref.has_dot = base_ref.key.find('.') != std::string::npos;
-          auto visit_sz = [&](auto const& f) { rhs_found = true; rhs_num = static_cast<long long>(size_of_field(f)); rhs_num_ok = true; rhs_active = true; };
-          if (base_ref.root_fallback != root_fb_proven) {
-            (void)for_each_field_ref(ex.value_, base_ref, visit_sz);
+          base_ref.has_dot = base_ref.key.find('.') != std::string_view::npos;
+          std::uint64_t rhs_sz = 0;
+          auto rs = resolve_size_ref_value(ex, base_ref, [&](std::uint64_t v) { rhs_sz = v; }, pc);
+          if (!rs) return std::unexpected(rs.error());
+          if (*rs) {
+            rhs_found = true;
+            rhs_num = static_cast<long long>(rhs_sz);
+            rhs_num_ok = true;
+            rhs_active = true;
+            break;
           }
-          if (!rhs_found) {
-            (void)for_each_field_ref(ex.root_value_, base_ref, visit_sz);
-          }
-          if (rhs_found) break;
         }
         /** 明示 root.X の RHS は値側・束縛を走査せずルートのみ */
         if (!ref.compare_rhs_root) {
@@ -2746,8 +2925,9 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
     } else if (ref.is_size_ref) {
       /** .size 左辺（{{#if items.size == 2}}）: サイズ値との数値比較 */
       std::uint64_t sz = 0;
-      auto r = resolve_size_ref_value(ex, ref, [&](std::uint64_t v) { sz = v; });
-      if (r && *r) {
+      auto r = resolve_size_ref_value(ex, ref, [&](std::uint64_t v) { sz = v; }, pc);
+      if (!r) return std::unexpected(r.error());
+      if (*r) {
         if (rhs_is_float) {
           cond = compare_values<double>(instr.op, static_cast<double>(sz), rhs_dbl);
         } else if (rhs_num_ok) {
@@ -2882,12 +3062,16 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
     auto const& instr = ex.bc_.instructions[pc];
     auto const& lhs_ref = ex.bc_.var_refs[instr.operand2];
     bool cond = false;
-    bool lhs = eval_var_truthy(ex, lhs_ref);
+    auto lhs_r = eval_var_truthy(ex, lhs_ref, pc);
+    if (!lhs_r) return std::unexpected(lhs_r.error());
+    bool lhs = *lhs_r;
     if (instr.op == bc_opcode::emit_if_not) {
       cond = !lhs;
     } else {
       auto const& rhs_ref = ex.bc_.var_refs[instr.operand3];
-      bool rhs_val = eval_var_truthy(ex, rhs_ref);
+      auto rhs_r = eval_var_truthy(ex, rhs_ref, pc);
+      if (!rhs_r) return std::unexpected(rhs_r.error());
+      bool rhs_val = *rhs_r;
       cond = (instr.op == bc_opcode::emit_if_or) ? (lhs || rhs_val) : (lhs && rhs_val);
     }
     if (!cond) { pc = instr.operand; } else { ++pc; }
