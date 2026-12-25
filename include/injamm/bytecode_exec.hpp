@@ -701,7 +701,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
         else if constexpr (is_std_optional_v<FT>) { result = field.has_value(); }
         else if constexpr (ct_is_map_like<FT>) { result = !field.empty(); }
         else if constexpr (ct_is_set_like<FT>) { result = !field.empty(); }
-        else if constexpr (forward_iterable<FT>) {
+        else if constexpr (single_pass_range<FT>) {
           if constexpr (requires { field.empty(); }) { result = !field.empty(); }
           else if constexpr (requires { field.size(); }) { result = (field.size() != 0); }
           else { result = (field.begin() != field.end()); }
@@ -758,7 +758,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
       else if constexpr (is_std_optional_v<FT>) { result = field.has_value(); }
       else if constexpr (ct_is_map_like<FT>) { result = !field.empty(); }
       else if constexpr (ct_is_set_like<FT>) { result = !field.empty(); }
-      else if constexpr (forward_iterable<FT>) {
+      else if constexpr (single_pass_range<FT>) {
         if constexpr (requires { field.empty(); }) { result = !field.empty(); }
         else if constexpr (requires { field.size(); }) { result = (field.size() != 0); }
         else { result = (field.begin() != field.end()); }

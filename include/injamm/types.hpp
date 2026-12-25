@@ -290,7 +290,7 @@ namespace detail {
   inline constexpr bool is_single_pass_range_v = false;
 
   template <class T>
-  concept single_pass_range = is_single_pass_range_v<std::remove_cvref_t<T>>;
+  concept single_pass_range = forward_iterable<T> && is_single_pass_range_v<std::remove_cvref_t<T>>;
 
   /** @brief pad / zerofill / left / right / center の最大幅（DoS 対策） */
   inline constexpr int max_string_pad_width = 100000;
