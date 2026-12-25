@@ -151,6 +151,33 @@ struct glz::meta<CtOptionalData> {
   static constexpr auto value = glz::object("opt_str", &CtOptionalData::opt_str);
 };
 
+/** @brief 中途に optional を含むネストパスのフォールバック検証用 */
+struct CtOptionalNested {
+  std::optional<CtFounder> founder;
+};
+
+template <>
+struct glz::meta<CtOptionalNested> {
+  static constexpr auto value = glz::object("founder", &CtOptionalNested::founder);
+};
+
+/** @brief forward_iterable かつ glz::meta 反射可能なルート型のパリティ検証用 */
+struct CtIterMetaRoot {
+  struct Inner {
+    std::string city;
+  };
+  Inner            inner{"IterCity"};
+  std::vector<int> data;
+  using value_type = int;
+  auto begin() const { return data.begin(); }
+  auto end() const { return data.end(); }
+};
+
+template <>
+struct glz::meta<CtIterMetaRoot> {
+  static constexpr auto value = glz::object("inner", &CtIterMetaRoot::inner);
+};
+
 /** @brief セクション＋後続コンテンツの結合テスト用データ型 */
 struct CtSectionWithPostData {
   std::vector<CtUser> users;
@@ -975,6 +1002,90 @@ TEST_CASE("ct_nested_path_deep", "[injamm][ct]") {
   auto      r = injamm::render<tmpl>(data);
   REQUIRE(r.has_value());
   REQUIRE(*r == "NYC");
+}
+
+TEST_CASE("ct_nested_path_unknown_and_escape", "[injamm][ct]") {
+  CtCompany data{.name = "Acme", .founder = CtFounder{.name = "<John>", .address = {"NYC", "USA"}}};
+  {
+    auto constexpr tmpl = injamm::fixed_string("{{founder.unknown}}");
+    auto r = injamm::render<tmpl>(data);
+    REQUIRE(r.has_value());
+    REQUIRE(*r == "");
+  }
+  {
+    auto constexpr tmpl = injamm::fixed_string("{{founder.name}}|{{{founder.name}}}");
+    auto r = injamm::render<tmpl>(data);
+    REQUIRE(r.has_value());
+    REQUIRE(*r == "&lt;John&gt;|<John>");
+  }
+  {
+    auto constexpr tmpl = injamm::fixed_string("{{founder.}}");
+    auto r = injamm::render<tmpl>(data);
+    REQUIRE(r.has_value());
+    REQUIRE(*r == "");
+  }
+  {
+    auto constexpr tmpl = injamm::fixed_string("{{.name}}");
+    auto r = injamm::render<tmpl>(data);
+    REQUIRE(r.has_value());
+    REQUIRE(*r == "");
+  }
+  {
+    auto constexpr tmpl = injamm::fixed_string("{{founder..name}}");
+    auto r = injamm::render<tmpl>(data);
+    REQUIRE(r.has_value());
+    REQUIRE(*r == "");
+  }
+}
+
+TEST_CASE("ct_nested_path_static_route_selection", "[injamm][ct]") {
+  using injamm::detail::ct_can_emit_nested_static;
+  using injamm::detail::nttp_render_data;
+  using injamm::fixed_string;
+  using DCompanyDeep = nttp_render_data<fixed_string("{{founder.address.city}}"), false, false, CtCompany>;
+  static_assert(ct_can_emit_nested_static<CtCompany, DCompanyDeep, 0, 0>());
+  using DCompanyUnknown = nttp_render_data<fixed_string("{{founder.unknown}}"), false, false, CtCompany>;
+  static_assert(!ct_can_emit_nested_static<CtCompany, DCompanyUnknown, 0, 0>());
+  using DOuterVec = nttp_render_data<fixed_string("{{items.0.inner}}"), false, false, CtOuter>;
+  static_assert(!ct_can_emit_nested_static<CtOuter, DOuterVec, 0, 0>());
+  using DOptionalNested = nttp_render_data<fixed_string("{{founder.name}}"), false, false, CtOptionalNested>;
+  static_assert(!ct_can_emit_nested_static<CtOptionalNested, DOptionalNested, 0, 0>());
+  using DIterRoot = nttp_render_data<fixed_string("{{inner.city}}"), false, false, CtIterMetaRoot>;
+  static_assert(ct_can_emit_nested_static<CtIterMetaRoot, DIterRoot, 0, 0>());
+}
+
+TEST_CASE("ct_nested_path_optional_and_bound_context", "[injamm][ct]") {
+  {
+    CtOptionalNested present{std::optional<CtFounder>{CtFounder{"John", {"NYC", "USA"}}}};
+    auto constexpr tmpl = injamm::fixed_string("{{founder.name}}");
+    auto r = injamm::render<tmpl>(present);
+    REQUIRE(r.has_value());
+    REQUIRE(*r == "");  // 中間 optional<struct> は動的探索も辿らない
+    CtOptionalNested empty{};
+    auto r2 = injamm::render<tmpl>(empty);
+    REQUIRE(r2.has_value());
+    REQUIRE(*r2 == "");
+  }
+  {
+    CtCompany company{.name = "Acme", .founder = CtFounder{"John", {"NYC", "USA"}}};
+    auto constexpr tmpl = injamm::fixed_string("{{company.founder.name}}");
+    auto r = injamm::render<tmpl>(injamm::bind<"company">(company));
+    REQUIRE(r.has_value());
+    REQUIRE(*r == "John");
+  }
+  {
+    CtIterMetaRoot data;
+    data.data = {1, 2, 3};
+    // forward_iterable なルート型は VM と同じくドットパスを空出力にする
+    auto constexpr tmpl = injamm::fixed_string("{{inner.city}}");
+    injamm::engine<CtIterMetaRoot> eng("{{inner.city}}");
+    auto vm_r = eng.render(data);
+    REQUIRE(vm_r.has_value());
+    REQUIRE(*vm_r == "");
+    auto r = injamm::render<tmpl>(data);
+    REQUIRE(r.has_value());
+    REQUIRE(*r == "");
+  }
 }
 
 TEST_CASE("ct_struct_field_json_via_var", "[injamm][ct][struct_var]") {

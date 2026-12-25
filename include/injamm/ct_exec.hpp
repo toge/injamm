@@ -8,7 +8,8 @@
  *
  *  **1. フルアンロール（ct_executor）**:
  *     単純テンプレート（emit_litvar / emit_literal / emit_var / halt のみ、
- *     ドットパス・セクション・フィルタなし）では全命令をコンパイル時に展開する。
+ *     セクション・フィルタなし。ドットパスは静的解決または動的探索で展開）では
+ *     全命令をコンパイル時に展開する。
  *
  *  **2. ハイブリッドアンロール（ct_hybrid_executor）**:
  *     テンプレートが「直線コード + セクション/条件分岐」の組み合わせの場合、
@@ -149,15 +150,82 @@ constexpr bool ct_key_has_dot(Key const& key) {
   return false;
 }
 
+/** @brief 構造体型 V のフィールド名 segment をコンパイル時に検索する（見つからなければ UINT32_MAX） */
+template <class V>
+consteval std::uint32_t ct_find_field_index(std::string_view segment) {
+  if constexpr (!ct_glz_reflectable<V>) {
+    return UINT32_MAX;
+  } else {
+    constexpr auto count = static_cast<std::size_t>(glz::reflect<V>::size);
+    for (std::size_t i = 0; i < count; ++i) {
+      if (std::string_view{glz::reflect<V>::keys[i]} == segment) return static_cast<std::uint32_t>(i);
+    }
+    return UINT32_MAX;
+  }
+}
+
+/** @brief ネストパスの現在セグメントの解決結果（index 未解決は UINT32_MAX、dot は残りパス内の位置） */
+struct ct_nested_step {
+  std::uint32_t index = UINT32_MAX;
+  std::size_t   dot   = std::string_view::npos;
+};
+
+/** @brief キー Offset 以降のセグメントを型 V で解決する（静的解決・出力展開の共通評価） */
+template <class V, class Data, std::uint32_t VarRefIdx, std::size_t Offset>
+consteval ct_nested_step ct_nested_path_step() {
+  auto const&      ref = Data::ct_bc.var_refs[VarRefIdx];
+  std::string_view key{ref.key.data, ref.key.size};
+  if (Offset > key.size()) return {};
+  auto const sub = key.substr(Offset);
+  auto const dot = constexpr_find(sub, '.');
+  return {ct_find_field_index<V>(sub.substr(0, dot)), dot};
+}
+
+/** @brief ネストパスを全階層とも構造体型のフィールドとして静的に辿れるか判定する */
+template <class V, class Data, std::uint32_t VarRefIdx, std::size_t Offset>
+consteval bool ct_can_emit_nested_static() {
+  if constexpr (!ct_glz_reflectable<V>) {
+    return false;
+  } else {
+    constexpr auto step = ct_nested_path_step<V, Data, VarRefIdx, Offset>();
+    if constexpr (step.index == UINT32_MAX) {
+      return false;
+    } else if constexpr (step.dot == std::string_view::npos) {
+      return true;
+    } else {
+      using FT = glz_field_t<V, static_cast<std::size_t>(step.index)>;
+      return ct_can_emit_nested_static<FT, Data, VarRefIdx, Offset + step.dot + 1>();
+    }
+  }
+}
+
+/** @brief 静的に解決済みのネストパスを glz_get_field の再帰で直接アクセスして出力する */
+template <class Exec, class V, class Data, std::uint32_t VarRefIdx, std::size_t Offset>
+void ct_emit_nested_static(V const& v, std::string& out, bool raw) {
+  constexpr auto step  = ct_nested_path_step<V, Data, VarRefIdx, Offset>();
+  decltype(auto) field = glz_get_field<static_cast<std::size_t>(step.index)>(v);
+  if constexpr (step.dot == std::string_view::npos) {
+    bc_executor<Exec>::emit_value_static(out, field, raw);
+  } else {
+    using FT = std::remove_cvref_t<decltype(field)>;
+    ct_emit_nested_static<Exec, FT, Data, VarRefIdx, Offset + step.dot + 1>(field, out, raw);
+  }
+}
+
 /** @brief 変数値を出力する（フィールドインデックスはコンパイル時定数） */
 template <typename Data, typename T, std::uint32_t VarRefIdx>
 void ct_emit_var(T const& value, std::string& out, bool raw) {
   constexpr auto&  ref     = Data::ct_bc.var_refs[VarRefIdx];
   constexpr bool   has_dot = ct_key_has_dot(Data::ct_bc.var_refs[VarRefIdx].key);
   if constexpr (has_dot) {
-    std::string_view key{ref.key.data, ref.key.size};
-    (void)bc_executor<T>::ct_for_each_field(value, key,
-      [&](auto const& field) { bc_executor<T>::emit_value_static(out, field, raw); });
+    /** forward_iterable なルート型は VM (for_each_field) がドットパスを解決せず空出力にする */
+    if constexpr (!forward_iterable<T> && ct_can_emit_nested_static<T, Data, VarRefIdx, 0>()) {
+      ct_emit_nested_static<T, T, Data, VarRefIdx, 0>(value, out, raw);
+    } else {
+      std::string_view key{ref.key.data, ref.key.size};
+      (void)bc_executor<T>::ct_for_each_field(value, key,
+        [&](auto const& field) { bc_executor<T>::emit_value_static(out, field, raw); });
+    }
   } else {
     constexpr std::size_t field_index = static_cast<std::size_t>(ref.field_index);
     auto const&           field       = glz_get_field<field_index>(value);
