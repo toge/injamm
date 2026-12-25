@@ -30,32 +30,64 @@ namespace injamm {
 
 namespace detail {
 
+/** @brief 直線アンロール経路を使用できるか（partialdef・特殊ルート型は VM に委譲） */
+template <typename D, typename T>
+consteval bool ct_can_unroll_nttp() {
+  return D::ct_bc.error.ec == error_code::none && D::parsed.partial_count == 0 && ct_is_unrollable(D::ct_bc) &&
+         !forward_iterable<T> && !runtime_field_accessible<T>;
+}
+
+/** @brief ハイブリッド経路を使用できるか（単純ベクタセクションを 1 つ以上含む場合のみ） */
+template <typename D, typename T>
+consteval bool ct_can_hybrid_nttp() {
+  return D::ct_bc.error.ec == error_code::none && D::parsed.partial_count == 0 && ct_is_hybrid_eligible(D::ct_bc) &&
+         ct_hybrid_has_unrollable_vec_section<D, T>();
+}
+
 /** @brief ハイブリッド実行（全ブロックがアンロール可能なら bc_executor を構築しない） */
 template <typename D, typename T>
 [[nodiscard]] expected<std::string> render_nttp_hybrid(T const& value) {
+#if INJAMM_HAS_EXCEPTIONS
+  try {
+#endif
   if constexpr (!ct_hybrid_needs_vm<D, T>()) {
     return ct_hybrid_executor<D, T>::run_no_vm(value);
   } else {
     auto const&            rbc = nttp_partial_bytecode_holder<D, T>();
+    if (rbc.error.ec != error_code::none) return std::unexpected(rbc.error);
     std::string            out;
     bc_executor<T>         exec(rbc, value, value, nullptr, out);
     auto                   r = ct_hybrid_executor<D, T>::run_into(value, out, exec);
     if (!r) return std::unexpected(r.error());
     return out;
   }
+#if INJAMM_HAS_EXCEPTIONS
+  } catch (...) { /* TRAP BOUNDARY (approved): OOM => expected */
+    return std::unexpected(error_ctx{.ec = error_code::out_of_memory});
+  }
+#endif
 }
 
 /** @brief ハイブリッド実行（バッファ再利用版） */
 template <typename D, typename T>
 [[nodiscard]] expected<void> render_nttp_hybrid_into(T const& value, std::string& out) {
+#if INJAMM_HAS_EXCEPTIONS
+  try {
+#endif
   if constexpr (!ct_hybrid_needs_vm<D, T>()) {
     ct_hybrid_executor<D, T>::run_into_no_vm(value, out);
     return {};
   } else {
     auto const&    rbc = nttp_partial_bytecode_holder<D, T>();
+    if (rbc.error.ec != error_code::none) return std::unexpected(rbc.error);
     bc_executor<T> exec(rbc, value, value, nullptr, out);
     return ct_hybrid_executor<D, T>::run_into(value, out, exec);
   }
+#if INJAMM_HAS_EXCEPTIONS
+  } catch (...) { /* TRAP BOUNDARY (approved): OOM => expected */
+    return std::unexpected(error_ctx{.ec = error_code::out_of_memory});
+  }
+#endif
 }
 
 }  // namespace detail
@@ -78,9 +110,9 @@ template <fixed_string Tmpl, std::same_as<bool> auto TrimBlocks = false, std::sa
   using D = detail::nttp_render_data<Tmpl, TrimBlocks != 0, LstripBlocks != 0, T>;
   if constexpr (D::ct_bc.error.ec != error_code::none)
     return std::unexpected(D::ct_bc.error);
-  if constexpr (detail::ct_is_unrollable(D::ct_bc))
+  if constexpr (detail::ct_can_unroll_nttp<D, T>())
     return detail::ct_executor<D, T>::run(value);
-  else if constexpr (detail::ct_is_hybrid_eligible(D::ct_bc)) {
+  else if constexpr (detail::ct_can_hybrid_nttp<D, T>()) {
     return detail::render_nttp_hybrid<D, T>(value);
   } else
     return detail::bc_execute(detail::nttp_partial_bytecode_holder<D, T>(), value);
@@ -105,9 +137,9 @@ template <fixed_string Tmpl, typename Reg, bool TrimBlocks = false, bool LstripB
   using D = detail::nttp_render_data<Tmpl, TrimBlocks != 0, LstripBlocks != 0, T, Reg>;
   if constexpr (D::ct_bc.error.ec != error_code::none)
     return std::unexpected(D::ct_bc.error);
-  if constexpr (detail::ct_is_unrollable(D::ct_bc))
+  if constexpr (detail::ct_can_unroll_nttp<D, T>())
     return detail::ct_executor<D, T>::run(value);
-  else if constexpr (detail::ct_is_hybrid_eligible(D::ct_bc)) {
+  else if constexpr (detail::ct_can_hybrid_nttp<D, T>()) {
     return detail::render_nttp_hybrid<D, T>(value);
   } else
     return detail::bc_execute(detail::nttp_partial_bytecode_holder<D, T>(), value);
@@ -132,10 +164,10 @@ template <fixed_string Tmpl, std::same_as<bool> auto TrimBlocks = false, std::sa
   using D = detail::nttp_render_data<Tmpl, TrimBlocks != 0, LstripBlocks != 0, T>;
   if constexpr (D::ct_bc.error.ec != error_code::none)
     return std::unexpected(D::ct_bc.error);
-  if constexpr (detail::ct_is_unrollable(D::ct_bc)) {
+  if constexpr (detail::ct_can_unroll_nttp<D, T>()) {
     detail::ct_executor<D, T>::run_into(value, out);
     return {};
-  } else if constexpr (detail::ct_is_hybrid_eligible(D::ct_bc)) {
+  } else if constexpr (detail::ct_can_hybrid_nttp<D, T>()) {
     return detail::render_nttp_hybrid_into<D, T>(value, out);
   } else
     return detail::bc_execute_into(detail::nttp_partial_bytecode_holder<D, T>(), value, out);
@@ -246,9 +278,9 @@ template <auto Tmpl, std::same_as<bool> auto TrimBlocks = false, std::same_as<bo
   using D = detail::nttp_render_data<Tmpl, TrimBlocks != 0, LstripBlocks != 0, T>;
   if constexpr (D::ct_bc.error.ec != error_code::none)
     return std::unexpected(D::ct_bc.error);
-  if constexpr (detail::ct_is_unrollable(D::ct_bc))
+  if constexpr (detail::ct_can_unroll_nttp<D, T>())
     return detail::ct_executor<D, T>::run(value);
-  else if constexpr (detail::ct_is_hybrid_eligible(D::ct_bc)) {
+  else if constexpr (detail::ct_can_hybrid_nttp<D, T>()) {
     return detail::render_nttp_hybrid<D, T>(value);
   } else
     return detail::bc_execute(detail::nttp_partial_bytecode_holder<D, T>(), value);
@@ -260,9 +292,9 @@ template <auto Tmpl, typename Reg, std::same_as<bool> auto TrimBlocks = false, s
   using D = detail::nttp_render_data<Tmpl, TrimBlocks != 0, LstripBlocks != 0, T, Reg>;
   if constexpr (D::ct_bc.error.ec != error_code::none)
     return std::unexpected(D::ct_bc.error);
-  if constexpr (detail::ct_is_unrollable(D::ct_bc))
+  if constexpr (detail::ct_can_unroll_nttp<D, T>())
     return detail::ct_executor<D, T>::run(value);
-  else if constexpr (detail::ct_is_hybrid_eligible(D::ct_bc)) {
+  else if constexpr (detail::ct_can_hybrid_nttp<D, T>()) {
     return detail::render_nttp_hybrid<D, T>(value);
   } else
     return detail::bc_execute(detail::nttp_partial_bytecode_holder<D, T>(), value);
@@ -274,10 +306,10 @@ template <auto Tmpl, std::same_as<bool> auto TrimBlocks = false, std::same_as<bo
   using D = detail::nttp_render_data<Tmpl, TrimBlocks != 0, LstripBlocks != 0, T>;
   if constexpr (D::ct_bc.error.ec != error_code::none)
     return std::unexpected(D::ct_bc.error);
-  if constexpr (detail::ct_is_unrollable(D::ct_bc)) {
+  if constexpr (detail::ct_can_unroll_nttp<D, T>()) {
     detail::ct_executor<D, T>::run_into(value, out);
     return {};
-  } else if constexpr (detail::ct_is_hybrid_eligible(D::ct_bc)) {
+  } else if constexpr (detail::ct_can_hybrid_nttp<D, T>()) {
     return detail::render_nttp_hybrid_into<D, T>(value, out);
   } else
     return detail::bc_execute_into(detail::nttp_partial_bytecode_holder<D, T>(), value, out);
@@ -302,9 +334,9 @@ template <auto Tmpl, auto... Entries, typename T>
   using D = detail::nttp_atvar_data<Tmpl, T, Entries...>;
   if constexpr (D::ct_bc.error.ec != error_code::none)
     return std::unexpected(D::ct_bc.error);
-  if constexpr (detail::ct_is_unrollable(D::ct_bc))
+  if constexpr (detail::ct_can_unroll_nttp<D, T>())
     return detail::ct_executor<D, T>::run(value);
-  else if constexpr (detail::ct_is_hybrid_eligible(D::ct_bc)) {
+  else if constexpr (detail::ct_can_hybrid_nttp<D, T>()) {
     return detail::render_nttp_hybrid<D, T>(value);
   } else
     return detail::bc_execute(detail::nttp_partial_bytecode_holder<D, T>(), value);
@@ -319,10 +351,10 @@ template <auto Tmpl, auto... Entries, typename T>
   using D = detail::nttp_atvar_data<Tmpl, T, Entries...>;
   if constexpr (D::ct_bc.error.ec != error_code::none)
     return std::unexpected(D::ct_bc.error);
-  if constexpr (detail::ct_is_unrollable(D::ct_bc)) {
+  if constexpr (detail::ct_can_unroll_nttp<D, T>()) {
     detail::ct_executor<D, T>::run_into(value, out);
     return {};
-  } else if constexpr (detail::ct_is_hybrid_eligible(D::ct_bc)) {
+  } else if constexpr (detail::ct_can_hybrid_nttp<D, T>()) {
     return detail::render_nttp_hybrid_into<D, T>(value, out);
   } else
     return detail::bc_execute_into(detail::nttp_partial_bytecode_holder<D, T>(), value, out);
@@ -545,7 +577,7 @@ template <auto Tmpl, fixed_string PartialName, std::same_as<bool> auto TrimBlock
   constexpr auto body_start = closure.count > 0 ? D::parsed.partial_body_starts[closure.order[closure.count - 1]] : closure.nested_body_start;
   constexpr auto body_end   = closure.count > 0 ? D::parsed.partial_body_ends[closure.order[closure.count - 1]] : closure.nested_body_end;
   using BodyD = detail::nttp_partial_body_data<Tmpl, body_start, body_end, TrimBlocks != 0, LstripBlocks != 0, T>;
-  if constexpr (detail::ct_is_unrollable(BodyD::ct_bc))
+  if constexpr (detail::ct_can_unroll_nttp<BodyD, T>())
     return detail::ct_executor<BodyD, T>::run(value);
   else {
     auto& bc = detail::nttp_selected_partial_holder<D, PartialName, T>();
@@ -587,7 +619,7 @@ template <auto Tmpl, auto PartialName, std::same_as<bool> auto TrimBlocks = fals
   constexpr auto body_start = closure.count > 0 ? D::parsed.partial_body_starts[closure.order[closure.count - 1]] : closure.nested_body_start;
   constexpr auto body_end   = closure.count > 0 ? D::parsed.partial_body_ends[closure.order[closure.count - 1]] : closure.nested_body_end;
   using BodyD = detail::nttp_partial_body_data<Tmpl, body_start, body_end, TrimBlocks != 0, LstripBlocks != 0, T>;
-  if constexpr (detail::ct_is_unrollable(BodyD::ct_bc))
+  if constexpr (detail::ct_can_unroll_nttp<BodyD, T>())
     return detail::ct_executor<BodyD, T>::run(value);
   else {
     auto& bc = detail::nttp_selected_partial_holder<D, PartialName, T>();

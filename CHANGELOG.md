@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `perf(nttp): ct_span_end / ct_is_hybrid_eligible を修正し、単純ベクタセクションをコンパイル時アンロールする（#105）` — `ct_span_end` の深さデクリメント順を修正し、`ct_is_hybrid_eligible` が直線命令と「直列ボディの単純な `emit_section`（else・セクション演算・ネスト・フィルタなし）」のみのテンプレートを受理してブロック本体を走査スキップするようにした。`ct_hybrid_step` で対象フィールドがベクタ型かつ要素型の各フィールドを `glz::reflect` からコンパイル時解決できるセクションを直接ループ展開し、全ブロックがアンロール可能な場合は `bc_executor` を構築しない `run_no_vm` / `run_into_no_vm` を使用する。`examples/benchmark.cpp` 計測で `struct_context` 46.2→16.3 µs/call、`bind_context` 44.3→16.4 µs/call（約 2.8 倍）。ベクタセクションの直列展開・`{{this}}`・エスケープ/raw・ルートフォールバックの回帰テストを追加。
+- `perf(nttp): ct_span_end / ct_is_hybrid_eligible を修正し、単純ベクタセクションをコンパイル時アンロールする（#105）` — `ct_span_end` の深さデクリメント順を修正し、`ct_is_hybrid_eligible` が直線命令と「直列ボディの単純な `emit_section`（else・セクション演算・ネスト・フィルタなし）」のみのテンプレートを受理してブロック本体を走査スキップするようにした。直線変数の参照検証は `emit_var*` / `emit_litvar*` 共通化し、未使用の壊れた partialdef や `forward_iterable` / `runtime_field_accessible` な型は VM にフォールバックする。`ct_hybrid_step` で対象フィールドがベクタ型かつ要素型の各フィールドを `glz::reflect` からコンパイル時解決できるセクションを直接ループ展開し、全ブロックがアンロール可能な場合は `bc_executor` を構築しない `run_no_vm` / `run_into_no_vm` を使用（OOM 捕捉も VM と揃える）。`examples/benchmark.cpp` 計測で `struct_context` 46.2→16.0 µs/call、`bind_context` 44.3→15.9 µs/call（約 2.8 倍）。ベクタセクションの直列展開・`{{this}}`・エスケープ/raw・ルートフォールバック・エラー伝播・除外条件の回帰テストを追加。
 
 - `perf(nttp): コンパイル時にネストしたドットパスを静的解決して直接フィールドアクセスする（#100）` — `ct_exec.hpp` の `ct_emit_var` で、ドット区切りパスを全階層とも `glz::reflect` のキーからコンパイル時解決できる場合は `glz_get_field<I>` の再帰による直接アクセスへ展開するようにした。途中に非反射型・未知のキー・ベクタインデックス等を含む場合は従来の `ct_for_each_field` 動的探索へフォールバックする。`examples/benchmark.cpp` の計測で NTTP `nested_2level` 52.8→34〜36 ns/call、`nested_3level` 22.2→11.0 ns/call に改善。未知キー空出力・エスケープ/raw の NTTP 回帰テストを追加。
 

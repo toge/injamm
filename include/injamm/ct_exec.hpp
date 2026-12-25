@@ -211,14 +211,21 @@ void ct_emit_nested_static(V const& v, std::string& out, bool raw) {
   }
 }
 
-/** @brief 変数値を出力する（フィールドインデックスはコンパイル時定数） */
+/** @brief 変数値を出力する（フィールドインデックスはコンパイル時定数）
+ *  @details forward_iterable なルート型は VM (for_each_field) がドットパス・単一キーとも
+ *           何も出力しないため早期リターンする。 */
 template <typename Data, typename T, std::uint32_t VarRefIdx>
 void ct_emit_var(T const& value, std::string& out, bool raw) {
+  if constexpr (forward_iterable<T>) {
+    (void)value;
+    (void)out;
+    (void)raw;
+    return;
+  }
   constexpr auto&  ref     = Data::ct_bc.var_refs[VarRefIdx];
   constexpr bool   has_dot = ct_key_has_dot(Data::ct_bc.var_refs[VarRefIdx].key);
   if constexpr (has_dot) {
-    /** forward_iterable なルート型は VM (for_each_field) がドットパスを解決せず空出力にする */
-    if constexpr (!forward_iterable<T> && ct_can_emit_nested_static<T, Data, VarRefIdx, 0>()) {
+    if constexpr (ct_can_emit_nested_static<T, Data, VarRefIdx, 0>()) {
       ct_emit_nested_static<T, T, Data, VarRefIdx, 0>(value, out, raw);
     } else {
       std::string_view key{ref.key.data, ref.key.size};
@@ -315,7 +322,7 @@ constexpr bool ct_is_vec_body_op(bc_opcode op) noexcept {
   }
 }
 
-/** セクション参照・本体内変数参照が単一セグメントの通常フィールド解決だけで済むか */
+/** @brief セクション参照・本体内変数参照が単一セグメントの通常フィールド解決だけで済むか */
 template <std::size_t N, std::size_t PoolN, std::size_t LitN>
 constexpr bool ct_is_simple_section_ref(ct_bytecode<N, PoolN, LitN> const& bc, std::uint32_t ref_idx) {
   if (ref_idx >= bc.var_ref_count) return false;
@@ -330,17 +337,47 @@ constexpr bool ct_is_simple_section_ref(ct_bytecode<N, PoolN, LitN> const& bc, s
   return true;
 }
 
+/** @brief トップレベルの直線変数命令（emit_var* / emit_litvar*）の参照が VM 直線展開可能か */
+template <std::size_t N, std::size_t PoolN, std::size_t LitN>
+constexpr bool ct_is_hybrid_straight_var_valid(ct_bytecode<N, PoolN, LitN> const& bc, bc_instruction const& instr) {
+  auto const op = instr.op;
+  std::uint32_t ref_idx;
+  if (op == bc_opcode::emit_litvar || op == bc_opcode::emit_litvar_raw) {
+    if (instr.operand >= bc.literal_count) return false;
+    ref_idx = instr.operand2;
+  } else {
+    ref_idx = instr.operand;
+  }
+  if (ref_idx >= bc.var_ref_count) return false;
+  auto const& ref = bc.var_refs[ref_idx];
+  if (ref.key.size == 0) return false;
+  bool has_dot = false;
+  for (std::size_t k = 0; k < ref.key.size; ++k)
+    if (ref.key.data[k] == '.') {
+      has_dot = true;
+      break;
+    }
+  if (has_dot) {
+    std::string_view sv{ref.key.data, ref.key.size};
+    if (sv.starts_with("loop.") || sv == "root" || sv.starts_with("root.")) return false;
+  } else {
+    if (ref.field_index == UINT32_MAX) return false;
+  }
+  if (ref.section_op_count != 0 || ref.root_fallback != root_fb_none || ref.is_explicit_root || ref.is_size_ref) return false;
+  return true;
+}
+
 /** テンプレートが単純ベクタセクションのコンパイル時アンロール対象ブロックか判定する（型非依存） */
 template <std::size_t N, std::size_t PoolN, std::size_t LitN>
-constexpr bool ct_is_simple_vec_section_block(ct_bytecode<N, PoolN, LitN> const& bc, std::size_t start) {
+constexpr bool ct_is_simple_vec_section_block(ct_bytecode<N, PoolN, LitN> const& bc, std::size_t start, std::size_t end) {
   auto const& instr = bc.instructions[start];
   if (instr.op != bc_opcode::emit_section || instr.operand3 != 0) return false;
   if (!ct_is_simple_section_ref(bc, instr.operand2)) return false;
-  auto const end = ct_span_end(bc, start);
   if (end <= start + 1 || end > bc.instr_count) return false;
   if (bc.instructions[end - 1].op != bc_opcode::emit_end) return false;
   for (std::size_t j = start + 1; j + 1 < end; ++j) {
     auto const& bi = bc.instructions[j];
+    if (!ct_is_vec_body_op(bi.op)) return false;
     if (bi.op == bc_opcode::emit_literal) {
       if (bi.operand >= bc.literal_count) return false;
     } else if (bi.op == bc_opcode::emit_this) {
@@ -368,33 +405,12 @@ constexpr bool ct_is_hybrid_eligible(ct_bytecode<N, PoolN, LitN> const& bc) {
   for (std::size_t i = 0; i < bc.instr_count; ++i) {
     auto op = bc.instructions[i].op;
     if (ct_is_straight_op(op)) {
-      if (op != bc_opcode::emit_literal && op != bc_opcode::emit_litvar && op != bc_opcode::emit_litvar_raw &&
-          op != bc_opcode::halt) {
-        auto var_ref_idx = (op == bc_opcode::emit_var || op == bc_opcode::emit_var_raw) ? bc.instructions[i].operand : bc.instructions[i].operand2;
-        if (var_ref_idx >= bc.var_ref_count) return false;
-        auto const& ref = bc.var_refs[var_ref_idx];
-        if (ref.key.size == 0) return false;
-        bool has_dot = false;
-        for (std::size_t k = 0; k < ref.key.size; ++k)
-          if (ref.key.data[k] == '.') {
-            has_dot = true;
-            break;
-          }
-        if (has_dot) {
-          std::string_view sv{ref.key.data, ref.key.size};
-          if (sv.starts_with("loop.") || sv == "root" || sv.starts_with("root.")) return false;
-        } else {
-          if (ref.field_index == UINT32_MAX) return false;
-        }
-        if (ref.section_op_count != 0) return false;
-      } else if (op == bc_opcode::emit_litvar || op == bc_opcode::emit_litvar_raw) {
-        if (bc.instructions[i].operand2 >= bc.var_ref_count) return false;
-        auto const& ref = bc.var_refs[bc.instructions[i].operand2];
-        if (ref.key.size == 0 || ref.section_op_count != 0 || ref.root_fallback != root_fb_none) return false;
-      }
+      if (op == bc_opcode::emit_literal || op == bc_opcode::halt) continue;
+      if (!ct_is_hybrid_straight_var_valid(bc, bc.instructions[i])) return false;
     } else if (op == bc_opcode::emit_section) {
-      if (!ct_is_simple_vec_section_block(bc, i)) return false;
-      i = ct_span_end(bc, i) - 1;
+      auto const end = ct_span_end(bc, i);
+      if (!ct_is_simple_vec_section_block(bc, i, end)) return false;
+      i = end - 1;
     } else {
       return false;
     }
@@ -428,7 +444,7 @@ consteval bool ct_vec_body_resolvable() {
       auto const ref_idx = (in.op == bc_opcode::emit_var || in.op == bc_opcode::emit_var_raw) ? in.operand : in.operand2;
       if (!ct_is_simple_section_ref(bc, ref_idx)) return false;
       auto const& ref = bc.var_refs[ref_idx];
-      if constexpr (!ct_glz_reflectable<ElemT> || forward_iterable<ElemT>) {
+      if constexpr (!ct_glz_reflectable<ElemT> || forward_iterable<ElemT> || runtime_field_accessible<ElemT>) {
         return false;
       } else {
         std::string_view key{ref.key.data, ref.key.size};
@@ -451,7 +467,7 @@ consteval bool ct_is_unrollable_vec_section() {
   if (instr.op != bc_opcode::emit_section || instr.operand3 != 0) return false;
   if (instr.operand2 >= bc.var_ref_count) return false;
   if (!ct_is_simple_section_ref(bc, instr.operand2)) return false;
-  if constexpr (!ct_glz_reflectable<T> || forward_iterable<T>) {
+  if constexpr (!ct_glz_reflectable<T> || forward_iterable<T> || runtime_field_accessible<T>) {
     return false;
   } else {
     constexpr auto count = static_cast<std::size_t>(glz::reflect<T>::size);
@@ -472,6 +488,15 @@ consteval bool ct_is_unrollable_vec_section() {
   }
 }
 
+/** @brief 直線命令が続く区間を consteval でスキップして次の非直線命令位置を返す */
+template <typename Data, std::size_t I>
+consteval std::size_t ct_skip_straight() {
+  constexpr auto& bc = Data::ct_bc;
+  std::size_t     j  = I;
+  while (j < bc.instr_count && ct_is_straight_op(bc.instructions[j].op)) ++j;
+  return j;
+}
+
 /** @brief ハイブリッド実行時に VM 実行器が必要か（全ブロックがアンロール可能なら不要） */
 template <typename Data, typename T, std::size_t I>
 consteval bool ct_hybrid_needs_vm_impl() {
@@ -479,14 +504,17 @@ consteval bool ct_hybrid_needs_vm_impl() {
   if constexpr (I >= bc.instr_count) {
     return false;
   } else {
-    constexpr auto op = bc.instructions[I].op;
-    if constexpr (ct_is_straight_op(op)) {
-      return ct_hybrid_needs_vm_impl<Data, T, I + 1>();
-    } else if constexpr (op == bc_opcode::emit_section) {
-      if constexpr (!ct_is_unrollable_vec_section<Data, T, I>()) return true;
-      else return ct_hybrid_needs_vm_impl<Data, T, ct_span_end(bc, I)>();
+    constexpr std::size_t J = ct_skip_straight<Data, I>();
+    if constexpr (J >= bc.instr_count) {
+      return false;
     } else {
-      return true;
+      constexpr auto op = bc.instructions[J].op;
+      if constexpr (op == bc_opcode::emit_section) {
+        if constexpr (!ct_is_unrollable_vec_section<Data, T, J>()) return true;
+        else return ct_hybrid_needs_vm_impl<Data, T, ct_span_end(bc, J)>();
+      } else {
+        return true;
+      }
     }
   }
 }
@@ -494,6 +522,33 @@ consteval bool ct_hybrid_needs_vm_impl() {
 template <typename Data, typename T>
 consteval bool ct_hybrid_needs_vm() {
   return ct_hybrid_needs_vm_impl<Data, T, 0>();
+}
+
+/** @brief ハイブリッド対象テンプレートにアンロール可能なベクタセクションが 1 つ以上あるか */
+template <typename Data, typename T, std::size_t I>
+consteval bool ct_hybrid_has_unrollable_impl() {
+  constexpr auto& bc = Data::ct_bc;
+  if constexpr (I >= bc.instr_count) {
+    return false;
+  } else {
+    constexpr std::size_t J = ct_skip_straight<Data, I>();
+    if constexpr (J >= bc.instr_count) {
+      return false;
+    } else {
+      constexpr auto op = bc.instructions[J].op;
+      if constexpr (op == bc_opcode::emit_section) {
+        if constexpr (ct_is_unrollable_vec_section<Data, T, J>()) return true;
+        else return ct_hybrid_has_unrollable_impl<Data, T, ct_span_end(bc, J)>();
+      } else {
+        return false;
+      }
+    }
+  }
+}
+
+template <typename Data, typename T>
+consteval bool ct_hybrid_has_unrollable_vec_section() {
+  return ct_hybrid_has_unrollable_impl<Data, T, 0>();
 }
 
 /** @brief ベクタセクション本体の 1 要素あたり予約バイト数概算 */
@@ -509,41 +564,52 @@ consteval std::size_t ct_vec_body_estimate(std::size_t pc) {
       total += bc.lit_entries[in.operand].size;
     }
     if (in.op == bc_opcode::emit_var || in.op == bc_opcode::emit_var_raw || in.op == bc_opcode::emit_litvar ||
-        in.op == bc_opcode::emit_litvar_raw) {
+        in.op == bc_opcode::emit_litvar_raw || in.op == bc_opcode::emit_this) {
       total += 12;
     }
   }
   return total;
 }
 
-/** @brief ベクタセクション本体を要素ごとにコンパイル時展開する */
-template <typename Data, typename Exec, typename ElemT, std::size_t I, std::size_t End>
-void ct_emit_vec_body(ElemT const& elem, std::string& out) {
-  if constexpr (I < End) {
-    static constexpr auto&     instr = Data::ct_bc.instructions[I];
-    static constexpr bc_opcode op    = instr.op;
-    if constexpr (op == bc_opcode::emit_literal) {
-      out.append(ct_literal<Data, instr.operand>());
-    } else if constexpr (op == bc_opcode::emit_this) {
-      bc_executor<Exec>::emit_value_static(out, elem, instr.operand != 0);
-    } else if constexpr (op == bc_opcode::emit_var || op == bc_opcode::emit_var_raw) {
-      static constexpr auto&        ref = Data::ct_bc.var_refs[instr.operand];
-      constexpr std::string_view    key{ref.key.data, ref.key.size};
-      constexpr std::size_t         idx = static_cast<std::size_t>(ct_find_field_index<ElemT>(key));
-      decltype(auto)                field = glz_get_field<idx>(elem);
-      bc_executor<Exec>::emit_value_static(out, field, op == bc_opcode::emit_var_raw);
-    } else if constexpr (op == bc_opcode::emit_litvar || op == bc_opcode::emit_litvar_raw) {
-      out.append(ct_literal<Data, instr.operand>());
-      static constexpr auto&        ref = Data::ct_bc.var_refs[instr.operand2];
-      constexpr std::string_view    key{ref.key.data, ref.key.size};
-      constexpr std::size_t         idx = static_cast<std::size_t>(ct_find_field_index<ElemT>(key));
-      decltype(auto)                field = glz_get_field<idx>(elem);
-      bc_executor<Exec>::emit_value_static(out, field, op == bc_opcode::emit_litvar_raw);
-    } else {
-      static_assert(ct_exec_dependent_false<ElemT>, "ct_emit_vec_body: unsupported opcode");
-    }
-    ct_emit_vec_body<Data, Exec, ElemT, I + 1, End>(elem, out);
+/** @brief ベクタセクション本体命令 I の変数参照を要素型 ElemT で解決したフィールドインデックス */
+template <typename Data, typename ElemT, std::size_t I>
+consteval std::size_t ct_vec_body_var_index() {
+  constexpr auto& bc    = Data::ct_bc;
+  constexpr auto& instr = bc.instructions[I];
+  constexpr auto  ref_idx = (instr.op == bc_opcode::emit_var || instr.op == bc_opcode::emit_var_raw) ? instr.operand : instr.operand2;
+  return static_cast<std::size_t>(ct_find_field_index<ElemT>(
+    std::string_view{bc.var_refs[ref_idx].key.data, bc.var_refs[ref_idx].key.size}));
+}
+
+/** @brief ベクタセクション本体の単一命令をコンパイル時展開する */
+template <typename Data, typename Exec, typename ElemT, std::size_t I>
+void ct_emit_vec_body_one(ElemT const& elem, std::string& out) {
+  static constexpr auto&     instr = Data::ct_bc.instructions[I];
+  static constexpr bc_opcode op    = instr.op;
+  if constexpr (op == bc_opcode::emit_literal) {
+    out.append(ct_literal<Data, instr.operand>());
+  } else if constexpr (op == bc_opcode::emit_this) {
+    bc_executor<Exec>::emit_value_static(out, elem, instr.operand != 0);
+  } else if constexpr (op == bc_opcode::emit_var || op == bc_opcode::emit_var_raw) {
+    constexpr std::size_t idx   = ct_vec_body_var_index<Data, ElemT, I>();
+    decltype(auto)        field = glz_get_field<idx>(elem);
+    bc_executor<Exec>::emit_value_static(out, field, op == bc_opcode::emit_var_raw);
+  } else if constexpr (op == bc_opcode::emit_litvar || op == bc_opcode::emit_litvar_raw) {
+    out.append(ct_literal<Data, instr.operand>());
+    constexpr std::size_t idx   = ct_vec_body_var_index<Data, ElemT, I>();
+    decltype(auto)        field = glz_get_field<idx>(elem);
+    bc_executor<Exec>::emit_value_static(out, field, op == bc_opcode::emit_litvar_raw);
+  } else {
+    static_assert(ct_exec_dependent_false<ElemT>, "ct_emit_vec_body_one: unsupported opcode");
   }
+}
+
+/** @brief ベクタセクション本体を要素ごとにコンパイル時展開する（再帰深度 1） */
+template <typename Data, typename Exec, typename ElemT, std::size_t Begin, std::size_t Count>
+void ct_emit_vec_body(ElemT const& elem, std::string& out) {
+  [&]<std::size_t... J>(std::index_sequence<J...>) {
+    (ct_emit_vec_body_one<Data, Exec, ElemT, Begin + J>(elem, out), ...);
+  }(std::make_index_sequence<Count>{});
 }
 
 /** @brief ベクタセクションを直接ループ展開して出力する */
@@ -556,12 +622,20 @@ void ct_emit_vec_section(T const& value, std::string& out) {
   using FieldT                      = std::remove_cvref_t<decltype(field)>;
   using ElemT                       = std::remove_cvref_t<typename FieldT::value_type>;
   constexpr std::size_t span_end   = ct_span_end(Data::ct_bc, PC);
+  constexpr std::size_t begin      = PC + 1;
+  constexpr std::size_t body_count = span_end - 1 - begin;
   constexpr std::size_t per        = ct_vec_body_estimate<Data>(PC);
   if constexpr (per > 0) {
-    if (!field.empty() && field.size() <= (out.max_size() - out.size()) / per)
-      out.reserve(out.size() + field.size() * per);
+    auto const count = field.size();
+    if (count != 0) {
+      auto const cur = out.size();
+      if (count <= (out.max_size() - cur) / per) {
+        auto const need = cur + count * per;
+        if (need > out.capacity()) out.reserve(need);
+      }
+    }
   }
-  for (auto const& elem : field) ct_emit_vec_body<Data, T, ElemT, PC + 1, span_end - 1>(elem, out);
+  for (auto const& elem : field) ct_emit_vec_body<Data, T, ElemT, begin, body_count>(elem, out);
 }
 
 /** @brief ハイブリッド実行の 1 ステップ

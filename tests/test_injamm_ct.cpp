@@ -168,6 +168,7 @@ struct CtIterMetaRoot {
   };
   Inner            inner{"IterCity"};
   std::vector<int> data;
+  std::vector<CtUser> users;
   using value_type = int;
   auto begin() const { return data.begin(); }
   auto end() const { return data.end(); }
@@ -175,7 +176,38 @@ struct CtIterMetaRoot {
 
 template <>
 struct glz::meta<CtIterMetaRoot> {
-  static constexpr auto value = glz::object("inner", &CtIterMetaRoot::inner);
+  static constexpr auto value = glz::object("inner", &CtIterMetaRoot::inner, "users", &CtIterMetaRoot::users);
+};
+
+/** @brief runtime_field_accessible かつ ct_glz_reflectable なルート型のパリティ検証用 */
+struct CtRuntimeLookup {
+  std::string field{"STRUCT"};
+  std::string_view find(std::string_view) const { return "FIND"; }
+};
+
+template <>
+struct glz::meta<CtRuntimeLookup> {
+  static constexpr auto value = glz::object("field", &CtRuntimeLookup::field);
+};
+
+/** @brief runtime_field_accessible なベクタ要素型 */
+struct CtRuntimeElem {
+  std::string name{"STRUCT"};
+  std::string_view find(std::string_view) const { return "FIND"; }
+};
+
+template <>
+struct glz::meta<CtRuntimeElem> {
+  static constexpr auto value = glz::object("name", &CtRuntimeElem::name);
+};
+
+struct CtRuntimeElemList {
+  std::vector<CtRuntimeElem> items;
+};
+
+template <>
+struct glz::meta<CtRuntimeElemList> {
+  static constexpr auto value = glz::object("items", &CtRuntimeElemList::items);
 };
 
 /** @brief セクション＋後続コンテンツの結合テスト用データ型 */
@@ -1029,6 +1061,150 @@ TEST_CASE("ct_vec_section_unrolled_hybrid", "[injamm][ct]") {
     auto r = injamm::render<tmpl>(d);
     REQUIRE(r.has_value());
     REQUIRE(*r == "RR");
+  }
+}
+
+TEST_CASE("ct_span_end_boundaries", "[injamm][ct]") {
+  using injamm::detail::ct_span_end;
+  using injamm::detail::nttp_render_data;
+  using injamm::fixed_string;
+  using DSimple = nttp_render_data<fixed_string("{{#users}}{{name}}{{/users}}"), false, false, CtUsersData>;
+  static_assert(ct_span_end(DSimple::ct_bc, 0) == 3);
+  using DEmpty = nttp_render_data<fixed_string("{{#users}}{{/users}}"), false, false, CtUsersData>;
+  static_assert(ct_span_end(DEmpty::ct_bc, 0) == 2);
+  using DNested = nttp_render_data<fixed_string("{{#users}}{{#if name}}{{name}}{{/if}}{{/users}}"), false, false, CtUsersData>;
+  static_assert(ct_span_end(DNested::ct_bc, 0) == DNested::ct_bc.instr_count - 1);
+  using DTwo = nttp_render_data<fixed_string("{{#users}}{{name}}{{/users}}{{#users}}{{name}}{{/users}}"), false, false, CtUsersData>;
+  static_assert(ct_span_end(DTwo::ct_bc, 0) == 3);
+  static_assert(ct_span_end(DTwo::ct_bc, 3) == DTwo::ct_bc.instr_count - 1);
+}
+
+TEST_CASE("ct_hybrid_exclusions_and_no_vm_paths", "[injamm][ct]") {
+  using injamm::detail::ct_can_hybrid_nttp;
+  using injamm::detail::ct_is_hybrid_eligible;
+  using injamm::detail::ct_is_unrollable_vec_section;
+  using injamm::detail::nttp_render_data;
+  using injamm::fixed_string;
+  {
+    CtUsersData d{{{"A", 1}, {"B", 2}}};
+    auto constexpr tmpl = fixed_string("prefix {{#users}}{{name}},{{/users}}");
+    std::string out = "garbage";
+    auto r = injamm::render<tmpl>(d, out);
+    REQUIRE(r.has_value());
+    REQUIRE(out == "prefix A,B,");
+    std::vector<CtUser> users = {{"C", 3}};
+    auto rb = injamm::render<fixed_string("{{#users}}{{name}}{{/users}}")>(injamm::bind<"users">(users));
+    REQUIRE(rb.has_value());
+    REQUIRE(*rb == "C");
+  }
+  {
+    auto constexpr tmpl = fixed_string("{{#if age}}x{{/if}}");
+    using D = nttp_render_data<tmpl, false, false, CtUser>;
+    static_assert(!ct_is_hybrid_eligible(D::ct_bc));
+    static_assert(!ct_can_hybrid_nttp<D, CtUser>());
+  }
+  {
+    auto constexpr tmpl = fixed_string("{{^name}}x{{/name}}");
+    using D = nttp_render_data<tmpl, false, false, CtUser>;
+    static_assert(!ct_is_hybrid_eligible(D::ct_bc));
+  }
+  {
+    auto constexpr tmpl = fixed_string("{{#users}}{{name}}{{else}}none{{/users}}");
+    using D = nttp_render_data<tmpl, false, false, CtUsersData>;
+    static_assert(!ct_is_hybrid_eligible(D::ct_bc));
+  }
+  {
+    auto constexpr tmpl = fixed_string("{{#users | reverse}}{{name}}{{/users}}");
+    using D = nttp_render_data<tmpl, false, false, CtUsersData>;
+    static_assert(!ct_is_hybrid_eligible(D::ct_bc));
+  }
+  {
+    auto constexpr tmpl = fixed_string("{{#users}}{{name | upper}}{{/users}}");
+    using D = nttp_render_data<tmpl, false, false, CtUsersData>;
+    static_assert(!ct_is_hybrid_eligible(D::ct_bc));
+  }
+  {
+    auto constexpr tmpl = fixed_string("{{#users}}{{#if name}}x{{/if}}{{/users}}");
+    using D = nttp_render_data<tmpl, false, false, CtUsersData>;
+    static_assert(!ct_is_hybrid_eligible(D::ct_bc));
+  }
+  {
+    auto constexpr tmpl = fixed_string("{{#age}}x{{/age}}");
+    using D = nttp_render_data<tmpl, false, false, CtUser>;
+    static_assert(ct_is_hybrid_eligible(D::ct_bc));
+    static_assert(!ct_is_unrollable_vec_section<D, CtUser, 0>());
+    static_assert(!ct_can_hybrid_nttp<D, CtUser>());
+  }
+  {
+    auto constexpr tmpl = fixed_string("{{#users}}{{unknown}}{{/users}}");
+    using D = nttp_render_data<tmpl, false, false, CtUsersData>;
+    static_assert(ct_is_hybrid_eligible(D::ct_bc));
+    static_assert(!ct_is_unrollable_vec_section<D, CtUsersData, 0>());
+    static_assert(!ct_can_hybrid_nttp<D, CtUsersData>());
+    CtUsersData d{{{"A", 1}}};
+    auto r = injamm::render<tmpl>(d);
+    REQUIRE_FALSE(r.has_value());
+    REQUIRE(r.error().ec == injamm::error_code::unknown_key);
+  }
+}
+
+TEST_CASE("ct_hybrid_error_and_type_fallback_parity", "[injamm][ct]") {
+  {
+    auto constexpr tmpl = injamm::fixed_string("prefix {{unknown}}{{#users}}{{name}}{{/users}}");
+    CtUsersData d{{{"A", 1}}};
+    auto r = injamm::render<tmpl>(d);
+    REQUIRE_FALSE(r.has_value());
+    REQUIRE(r.error().ec == injamm::error_code::unknown_key);
+  }
+  {
+    auto constexpr tmpl = injamm::fixed_string("{{#partialdef bad}}{{#if}}{{/partialdef}}{{#users}}{{name}}{{/users}}");
+    CtUsersData d{{{"A", 1}}};
+    auto r = injamm::render<tmpl>(d);
+    REQUIRE_FALSE(r.has_value());
+    REQUIRE(r.error().ec == injamm::error_code::unexpected_end);
+  }
+  {
+    // forward_iterable ルート + 直線変数 + セクション: VM と同じく空出力
+    CtIterMetaRoot d;
+    d.inner.city = "X";
+    d.data       = {1, 2};
+    d.users      = {{"A", 1}};
+    auto constexpr tmpl = injamm::fixed_string("{{inner.city}}{{#users}}{{name}}{{/users}}");
+    injamm::engine<CtIterMetaRoot> eng("{{inner.city}}{{#users}}{{name}}{{/users}}");
+    auto vm_r = eng.render(d);
+    REQUIRE(vm_r.has_value());
+    REQUIRE(*vm_r == "");
+    auto r = injamm::render<tmpl>(d);
+    REQUIRE(r.has_value());
+    REQUIRE(*r == "");
+  }
+  {
+    // runtime_field_accessible かつ reflectable なルートは VM の find を使う
+    CtRuntimeLookup d;
+    auto constexpr tmpl = injamm::fixed_string("{{field}}");
+    auto r = injamm::render<tmpl>(d);
+    REQUIRE(r.has_value());
+    REQUIRE(*r == "FIND");
+  }
+  {
+    // runtime_field_accessible な要素型はアンロールせず VM にフォールバック
+    CtRuntimeElemList d{{CtRuntimeElem{}, CtRuntimeElem{}}};
+    auto constexpr tmpl = injamm::fixed_string("{{#items}}{{name}},{{/items}}");
+    auto r = injamm::render<tmpl>(d);
+    REQUIRE(r.has_value());
+    REQUIRE(*r == "FIND,FIND,");
+  }
+  {
+    // 文字列エスケープ/raw とバッファ再利用
+    CtStringPair d;
+    d.items = {"<a>", "b"};
+    auto r = injamm::render<injamm::fixed_string("{{#items}}{{this}}{{/items}}")>(d);
+    REQUIRE(r.has_value());
+    REQUIRE(*r == "&lt;a&gt;b");
+    std::string out = "garbage";
+    auto r2 = injamm::render<injamm::fixed_string("{{#items}}{{{this}}},{{/items}}")>(d, out);
+    REQUIRE(r2.has_value());
+    REQUIRE(out == "<a>,b,");
   }
 }
 
