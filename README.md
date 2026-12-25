@@ -575,6 +575,8 @@ auto r3 = injamm::render<"{{title}}: {{status}}">(Task{"fix bug", Status::Active
 
 複数フィルタは左から右に畳み込まれます（各フィルタは直前のフィルタ結果に対して適用）。
 
+`begin()` を 1 回しか呼べない単一パス前方レンジ（`injamm::detail::is_single_pass_range_v<T> = true` を特殊化した型）は、再走査せず取得済みイテレータで前方ストリーミングします（VM `engine<T>` の `forward_iterable` 分岐のみ対応。NTTP / AOT は非対応）。`take` / `skip` / `stride` / `join` は利用できますが、末尾要素や逆順走査が必要な `reverse` / `take_last` / `skip_last` は `type_mismatch` エラーになります。`size()` を持たない場合は `.size` 参照も `type_mismatch` エラーになり、総数が不明なためループ内の `loop.size` / `loop.is_last` は確定しません。
+
 ### フィルターのチェーン
 
 複数のフィルターを組み合わせ可能。左から右に順に適用されます。

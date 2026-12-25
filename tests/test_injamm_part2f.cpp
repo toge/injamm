@@ -192,6 +192,10 @@ TEST_CASE("forward_list reverse take_last", "[section][filter]") {
   auto out2 = injamm::engine<FlIntData>("{{#fl | take_last(2)}}{{this}}{{/fl}}").render(d);
   REQUIRE(out2);
   CHECK(*out2 == "23");
+
+  auto out3 = injamm::engine<FlIntData>("{{#if fl}}Y{{else}}N{{/if}}").render(d);
+  REQUIRE(out3);
+  CHECK(*out3 == "N");
 }
 
 TEST_CASE("forward_list size placeholder", "[injamm][size]") {

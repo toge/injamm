@@ -17,6 +17,7 @@ concept ct_is_vector_like =
     !std::is_arithmetic_v<T> &&
     !std::same_as<T, std::string> &&
     !std::same_as<T, std::string_view> &&
+    !single_pass_range<T> &&
     requires(T const& v) {
       typename T::value_type;
       { v.size() } -> std::convertible_to<std::size_t>;
@@ -26,7 +27,9 @@ concept ct_is_vector_like =
     };
 
 template <class T>
-concept ct_is_map_like = requires {
+concept ct_is_map_like =
+    !single_pass_range<T> &&
+    requires {
   typename T::key_type;
   typename T::mapped_type;
   typename T::value_type;
@@ -40,6 +43,7 @@ concept ct_is_set_like =
     !std::is_arithmetic_v<T> &&
     !std::same_as<T, std::string> &&
     !std::same_as<T, std::string_view> &&
+    !single_pass_range<T> &&
     requires(T const& v) {
       typename T::value_type;
       { v.size() } -> std::convertible_to<std::size_t>;
