@@ -7,8 +7,9 @@
  * @details 2 つの高速パスを提供する:
  *
  *  **1. フルアンロール（ct_executor）**:
- *     単純テンプレート（emit_litvar / emit_literal / emit_var / halt のみ、
- *     セクション・フィルタなし。ドットパスは静的解決または動的探索で展開）では
+ *     単純テンプレート（emit_litvar / emit_literal / emit_var / halt と、
+ *     単一 upper/lower の resolve_filtered→filter_string→emit_filtered 列のみ、
+ *     セクションなし。ドットパスは静的解決または動的探索で展開）では
  *     全命令をコンパイル時に展開する。
  *
  *  **2. ハイブリッドアンロール（ct_hybrid_executor）**:
@@ -132,25 +133,38 @@ consteval auto ct_string_field_mask() noexcept {
   }
 }
 
+/** @brief テンプレートが単一 upper/lower フィルタチェーン（resolve_filtered）を含むか */
+template <std::size_t N, std::size_t PoolN, std::size_t LitN>
+constexpr bool ct_has_filter_chain(ct_bytecode<N, PoolN, LitN> const& bc) noexcept {
+  for (std::size_t i = 0; i < bc.instr_count; ++i)
+    if (bc.instructions[i].op == bc_opcode::resolve_filtered) return true;
+  return false;
+}
+
 /** @brief テンプレート内の全フィルタチェーンが std::string / std::string_view フィールドの単一 upper/lower で 1 パス実行可能か */
 template <typename Data, typename T>
 consteval bool ct_all_filters_one_pass() noexcept {
-  constexpr auto& bc = Data::ct_bc;
-  for (std::size_t i = 0; i < bc.instr_count; ++i) {
-    if (bc.instructions[i].op != bc_opcode::resolve_filtered) continue;
-    if constexpr (!ct_glz_reflectable<T>) {
-      return false;
-    } else {
-      auto const& r = bc.instructions[i];
-      if (r.operand2 >= bc.var_ref_count) return false;
-      auto const& ref = bc.var_refs[r.operand2];
-      constexpr auto mask = ct_string_field_mask<T>();
-      if (ref.field_index >= mask.size() || !mask[ref.field_index]) return false;
-      std::string_view key{ref.key.data, ref.key.size};
-      if (std::string_view{glz::reflect<T>::keys[ref.field_index]} != key) return false;
+  if constexpr (!ct_has_filter_chain(Data::ct_bc)) {
+    return true;
+  } else {
+    constexpr auto& bc = Data::ct_bc;
+    constexpr auto  mask = ct_string_field_mask<T>();
+    for (std::size_t i = 0; i < bc.instr_count; ++i) {
+      if (bc.instructions[i].op != bc_opcode::resolve_filtered) continue;
+      if (!ct_is_unrollable_filter_chain(bc, i)) return false;
+      if constexpr (!ct_glz_reflectable<T>) {
+        return false;
+      } else {
+        auto const& r = bc.instructions[i];
+        if (r.operand2 >= bc.var_ref_count) return false;
+        auto const& ref = bc.var_refs[r.operand2];
+        if (ref.field_index >= mask.size() || !mask[ref.field_index]) return false;
+        std::string_view key{ref.key.data, ref.key.size};
+        if (std::string_view{glz::reflect<T>::keys[ref.field_index]} != key) return false;
+      }
     }
+    return true;
   }
-  return true;
 }
 
 /** @brief ブロック開始命令（セクション/条件分岐）。span 区間の委譲対象。 */
@@ -356,9 +370,8 @@ inline void ct_append_escaped_entity(std::string& out, char c) {
 }
 
 /** @brief 大文字/小文字変換した文字列を std::string::resize_and_overwrite で直接追記する */
-template <bool Upper, class Field>
-inline void ct_append_case_raw(std::string& out, Field const& field) {
-  std::string_view const sv = field;
+template <bool Upper>
+inline void ct_append_case_raw(std::string& out, std::string_view sv) {
   if (sv.empty()) return;
   auto const base = out.size();
   out.resize_and_overwrite(base + sv.size(), [&](char* p, std::size_t) -> std::size_t {
@@ -392,9 +405,8 @@ inline void ct_append_case_escaped_chunks(std::string& out, std::string_view sv)
 }
 
 /** @brief 大文字/小文字変換 + HTML エスケープを 1 パスで追記する（エンティティは小文字のまま） */
-template <bool Upper, class Field>
-inline void ct_append_case_escaped(std::string& out, Field const& field) {
-  std::string_view const sv = field;
+template <bool Upper>
+inline void ct_append_case_escaped(std::string& out, std::string_view sv) {
   if (sv.size() <= 64) {
     ct_append_case_escaped_chunks<Upper>(out, sv);
     return;
@@ -428,8 +440,9 @@ void ct_emit_filtered_chain(T const& value, std::string& out) {
   constexpr std::size_t      fi  = ref.field_index;
   constexpr bool             upper = static_cast<string_filter>(f.operand2) == string_filter::upper;
   decltype(auto)             field = glz_get_field<fi>(value);
-  if constexpr (e.op == bc_opcode::emit_filtered_raw) ct_append_case_raw<upper>(out, field);
-  else ct_append_case_escaped<upper>(out, field);
+  std::string_view const     sv    = field;
+  if constexpr (e.op == bc_opcode::emit_filtered_raw) ct_append_case_raw<upper>(out, sv);
+  else ct_append_case_escaped<upper>(out, sv);
 }
 
 /** @brief 単一の直線命令をコンパイル時に展開する。戻り true = halt に到達 */
@@ -860,9 +873,7 @@ struct ct_hybrid_step {
       static constexpr bc_opcode op    = instr.op;
       if constexpr (ct_is_unrollable_filter_chain(Data::ct_bc, PC)) {
         ct_emit_filtered_chain<Data, T, PC>(value, out);
-        return ct_hybrid_step<Data, T, PC + 3, END, NoVm>::run(value, out, std::forward<ExecRef>(exec));
-      } else if constexpr (ct_is_filter_chain_tail_op(op)) {
-        return ct_hybrid_step<Data, T, PC + 1, END, NoVm>::run(value, out, std::forward<ExecRef>(exec));
+        return ct_hybrid_step<Data, T, ct_filter_chain_end(Data::ct_bc, PC), END, NoVm>::run(value, out, std::forward<ExecRef>(exec));
       } else if constexpr (ct_is_straight_op(op)) {
         if (ct_emit_straight<Data, T, PC>(value, out))
           return {};

@@ -1108,6 +1108,60 @@ TEST_CASE("ct_single_cased_filter_one_pass", "[injamm][ct][filter]") {
     REQUIRE(*rsec == *vm);
     REQUIRE(*rsec == "ab");
   }
+  {
+    // 非空 out + >64B escaped / バッファ再利用、raw `&`、UTF-8/NUL の VM パリティ
+    CtCasedData data;
+    data.name.clear();
+    for (int i = 0; i < 65; ++i) data.name.push_back('a');
+    data.name[0]  = '<';
+    data.name[63] = '&';
+    data.name[64] = '>';
+    auto constexpr tmpl = fixed_string("PRE{{name | upper}}POST");
+    auto r = injamm::render<tmpl>(data);
+    injamm::engine<CtCasedData> eng("PRE{{name | upper}}POST");
+    auto vm = eng.render(data);
+    REQUIRE(r.has_value());
+    REQUIRE(vm.has_value());
+    REQUIRE(*r == *vm);
+    std::string out = "garbage";
+    auto r2 = injamm::render<tmpl>(data, out);
+    REQUIRE(r2.has_value());
+    REQUIRE(out == *vm);
+    data.name = std::string("a\0\xC3\xA9<Z", 6);
+    auto rraw = injamm::render<fixed_string("{{&name | upper}}")>(data);
+    injamm::engine<CtCasedData> eng_raw("{{&name | upper}}");
+    auto vmraw = eng_raw.render(data);
+    REQUIRE(rraw.has_value());
+    REQUIRE(vmraw.has_value());
+    REQUIRE(*rraw == *vmraw);
+    for (std::size_t len : {63ul, 64ul, 65ul}) {
+      data.name.assign(len, 'q');
+      data.name[len - 1] = '<';
+      auto rb = injamm::render<fixed_string("{{name | upper}}|{{{name | lower}}}")>(data);
+      injamm::engine<CtCasedData> engb("{{name | upper}}|{{{name | lower}}}");
+      auto vb = engb.render(data);
+      REQUIRE(rb.has_value());
+      REQUIRE(vb.has_value());
+      REQUIRE(*rb == *vb);
+    }
+  }
+  {
+    // ハイブリッドで VM 併用（非ベクタセクション + 単純ベクタセクション + フィルタ）
+    auto constexpr tmpl = fixed_string("{{#age}}x{{/age}}{{#items}}{{this}}{{/items}}{{name | upper}}");
+    using D             = nttp_render_data<tmpl, false, false, CtCasedData>;
+    static_assert(injamm::detail::ct_is_hybrid_eligible(D::ct_bc));
+    static_assert(injamm::detail::ct_hybrid_has_unrollable_vec_section<D, CtCasedData>());
+    static_assert(injamm::detail::ct_hybrid_needs_vm<D, CtCasedData>());
+    static_assert(ct_all_filters_one_pass<D, CtCasedData>());
+    CtCasedData data;
+    auto r = injamm::render<tmpl>(data);
+    injamm::engine<CtCasedData> eng("{{#age}}x{{/age}}{{#items}}{{this}}{{/items}}{{name | upper}}");
+    auto vm = eng.render(data);
+    REQUIRE(r.has_value());
+    REQUIRE(vm.has_value());
+    REQUIRE(*r == *vm);
+    REQUIRE(*r == "xx&lt;yZAB&lt;C&gt;&amp;D&#x27;E");
+  }
 }
 
 TEST_CASE("ct_vec_section_unrolled_hybrid", "[injamm][ct]") {
