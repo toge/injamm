@@ -33,15 +33,21 @@ namespace detail {
 /** @brief 直線アンロール経路を使用できるか（partialdef・特殊ルート型は VM に委譲） */
 template <typename D, typename T>
 consteval bool ct_can_unroll_nttp() {
-  return D::ct_bc.error.ec == error_code::none && D::parsed.partial_count == 0 && ct_is_unrollable(D::ct_bc) &&
-         !forward_iterable<T> && !runtime_field_accessible<T>;
+  if constexpr (D::ct_bc.error.ec != error_code::none || D::parsed.partial_count != 0 || !ct_is_unrollable(D::ct_bc) ||
+                forward_iterable<T> || runtime_field_accessible<T>)
+    return false;
+  else
+    return ct_all_filters_one_pass<D, T>();
 }
 
 /** @brief ハイブリッド経路を使用できるか（単純ベクタセクションを 1 つ以上含む場合のみ） */
 template <typename D, typename T>
 consteval bool ct_can_hybrid_nttp() {
-  return D::ct_bc.error.ec == error_code::none && D::parsed.partial_count == 0 && ct_is_hybrid_eligible(D::ct_bc) &&
-         ct_hybrid_has_unrollable_vec_section<D, T>();
+  if constexpr (D::ct_bc.error.ec != error_code::none || D::parsed.partial_count != 0 || !ct_is_hybrid_eligible(D::ct_bc) ||
+                !ct_hybrid_has_unrollable_vec_section<D, T>())
+    return false;
+  else
+    return ct_all_filters_one_pass<D, T>();
 }
 
 /** @brief ハイブリッド実行（全ブロックがアンロール可能なら bc_executor を構築しない） */
@@ -67,8 +73,7 @@ template <typename D, typename T>
 [[nodiscard]] expected<void> render_nttp_hybrid_into(T const& value, std::string& out) {
   return run_with_oom_guard<expected<void>>([&]() -> expected<void> {
     if constexpr (!ct_hybrid_needs_vm<D, T>()) {
-      ct_hybrid_executor<D, T>::run_into_no_vm(value, out);
-      return {};
+      return ct_hybrid_executor<D, T>::run_into_no_vm(value, out);
     } else {
       auto const&    rbc = nttp_partial_bytecode_holder<D, T>();
       if (rbc.error.ec != error_code::none) return std::unexpected(rbc.error);
@@ -153,8 +158,7 @@ template <fixed_string Tmpl, std::same_as<bool> auto TrimBlocks = false, std::sa
   if constexpr (D::ct_bc.error.ec != error_code::none)
     return std::unexpected(D::ct_bc.error);
   if constexpr (detail::ct_can_unroll_nttp<D, T>()) {
-    detail::ct_executor<D, T>::run_into(value, out);
-    return {};
+    return detail::ct_executor<D, T>::run_into(value, out);
   } else if constexpr (detail::ct_can_hybrid_nttp<D, T>()) {
     return detail::render_nttp_hybrid_into<D, T>(value, out);
   } else
@@ -295,8 +299,7 @@ template <auto Tmpl, std::same_as<bool> auto TrimBlocks = false, std::same_as<bo
   if constexpr (D::ct_bc.error.ec != error_code::none)
     return std::unexpected(D::ct_bc.error);
   if constexpr (detail::ct_can_unroll_nttp<D, T>()) {
-    detail::ct_executor<D, T>::run_into(value, out);
-    return {};
+    return detail::ct_executor<D, T>::run_into(value, out);
   } else if constexpr (detail::ct_can_hybrid_nttp<D, T>()) {
     return detail::render_nttp_hybrid_into<D, T>(value, out);
   } else
@@ -340,8 +343,7 @@ template <auto Tmpl, auto... Entries, typename T>
   if constexpr (D::ct_bc.error.ec != error_code::none)
     return std::unexpected(D::ct_bc.error);
   if constexpr (detail::ct_can_unroll_nttp<D, T>()) {
-    detail::ct_executor<D, T>::run_into(value, out);
-    return {};
+    return detail::ct_executor<D, T>::run_into(value, out);
   } else if constexpr (detail::ct_can_hybrid_nttp<D, T>()) {
     return detail::render_nttp_hybrid_into<D, T>(value, out);
   } else
