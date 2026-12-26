@@ -24,6 +24,12 @@ void check(bool ok, char const* what) {
     ++failures;
   }
 }
+
+struct TestSink {
+  std::string s;
+  void        append(std::string_view v) { s.append(v); }
+  void        append(char const* p, std::size_t n) { s.append(p, n); }
+};
 } // namespace
 
 int main() {
@@ -364,6 +370,24 @@ int main() {
     out = "X";
     codegen_append_cased<true, false>(out, empty);
     check(out == "X", "cased no-simd empty optional");
+    std::string dense;
+    for (int i = 0; i < 128; ++i) dense += "aB<>&\"'";
+    std::string exp_dense;
+    for (int i = 0; i < 128; ++i) exp_dense += "AB&lt;&gt;&amp;&quot;&#x27;";
+    out.clear();
+    codegen_append_cased<true, false>(out, dense);
+    check(out == exp_dense, "cased no-simd dense escapes");
+    TestSink sink;
+    sink.s = "P";
+    codegen_append_cased<true, false>(sink, std::string_view{"a<>&"});
+    check(sink.s == "PA&lt;&gt;&amp;", "cased no-simd custom sink");
+    out.clear();
+    codegen_append_cased<true, true>(out, true);
+    check(out == "TRUE", "cased no-simd bool fallback");
+    char const* cstr = nullptr;
+    out = "Z";
+    codegen_append_cased<true, false>(out, cstr);
+    check(out == "Z", "cased no-simd null cstr");
   }
 
   if (failures == 0) {
