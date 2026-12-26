@@ -1582,6 +1582,9 @@ int main(int argc, char** argv) {
   failures += run_ok_bytecode_pattern_case(cli, "at_inverted break keeps enclosing loop control",
                                            make_at_section_break_fixture(true),
                                            "if (_loop_control1.break_requested) break;");
+  failures += run_ok_forbidden_case(cli, "{{name | upper | lower}}",
+                                    "upper|lower chain simplified to single fused cased output",
+                                    "codegen_append_cased<false, false>", "filter_to_lower(_filtered)");
 
   if (failures == 0) {
     std::cout << "codegen bad .bc rejected\n";

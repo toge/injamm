@@ -41,14 +41,16 @@ struct float_filter_entry {
  * @param int_filters / float_filters 整数・実数フィルタ配列
  * @param order フィルタ適用順のタグ列（0=string / 1=int / 2=float）
  */
+inline constexpr std::size_t max_filter_chain_len = 12;
+
 inline constexpr void optimize_filter_chain_arrays(
     string_filter_entry* filters, std::uint8_t& filter_count,
     int_filter_entry* int_filters, std::uint8_t& int_filter_count,
     float_filter_entry* float_filters, std::uint8_t& float_filter_count,
     std::uint8_t* order, std::uint8_t& order_count) {
-  constexpr std::size_t kMaxChain = 12;
-  if (order_count == 0) return;
-  if (filter_count + int_filter_count + float_filter_count > kMaxChain) return;
+  constexpr std::size_t kMaxChain = max_filter_chain_len;
+  std::size_t const     total     = static_cast<std::size_t>(filter_count) + int_filter_count + float_filter_count;
+  if (order_count == 0 || static_cast<std::size_t>(order_count) != total || total > kMaxChain) return;
 
   struct opt_entry {
     std::uint8_t         tag = 0;
@@ -131,11 +133,43 @@ inline constexpr void optimize_filter_chain_arrays(
         break;
       }
       if (is_case_filter(b.filter) && commutes_with_case(a)) {
-        /** left(10)|upper は upper|left(10) へ（空文字小文字変換を前方へ寄せて集約可能にする） */
-        auto tmp  = seq[i];
-        seq[i]    = seq[i + 1];
+        /** left(10)|upper は upper|left(10) へ（大文字小文字変換を前方へ寄せて集約可能にする） */
+        auto tmp   = seq[i];
+        seq[i]     = seq[i + 1];
         seq[i + 1] = tmp;
-        changed   = true;
+        changed    = true;
+        break;
+      }
+    }
+  }
+
+  /** 第2段: 簡約で残った大文字小文字変換を縮退系フィルタ（truncate/substr/引数なし trim 系/repeat(0以下)）
+   *  の後ろへ戻す。長文入力で切り詰め前に全文変換する計算量増を防ぐ。 */
+  auto shrinks_input = [](string_filter_entry const& e) noexcept {
+    switch (e.filter) {
+    case string_filter::truncate:
+    case string_filter::substr:
+      return true;
+    case string_filter::trim:
+    case string_filter::ltrim:
+    case string_filter::rtrim:
+      return e.str_arg1.empty();
+    case string_filter::repeat:
+      return e.arg1 < 1;
+    default:
+      return false;
+    }
+  };
+  changed = true;
+  while (changed && n >= 2) {
+    changed = false;
+    for (std::size_t i = 0; i + 1 < n; ++i) {
+      if (seq[i].tag != 0 || seq[i + 1].tag != 0) continue;
+      if (is_case_filter(seq[i].s.filter) && shrinks_input(seq[i + 1].s)) {
+        auto tmp   = seq[i];
+        seq[i]     = seq[i + 1];
+        seq[i + 1] = tmp;
+        changed    = true;
         break;
       }
     }
@@ -153,12 +187,13 @@ inline constexpr void optimize_filter_chain_arrays(
 /** @brief std::vector 版のフィルタチェーン最適化（VM コンパイラ用） */
 inline void optimize_filter_chain(std::vector<string_filter_entry>& filters, std::vector<int_filter_entry>& int_filters,
                                   std::vector<float_filter_entry>& float_filters, std::vector<std::uint8_t>& order) {
+  constexpr std::size_t kMaxChain = max_filter_chain_len;
   if (order.empty()) return;
-  if (filters.size() + int_filters.size() + float_filters.size() > 12 || order.size() > 12) return;
-  std::array<string_filter_entry, 12> fb{};
-  std::array<int_filter_entry, 12>    ib{};
-  std::array<float_filter_entry, 12>  fl{};
-  std::array<std::uint8_t, 12>        ob{};
+  if (filters.size() + int_filters.size() + float_filters.size() > kMaxChain || order.size() > kMaxChain) return;
+  std::array<string_filter_entry, kMaxChain> fb{};
+  std::array<int_filter_entry, kMaxChain>    ib{};
+  std::array<float_filter_entry, kMaxChain>  fl{};
+  std::array<std::uint8_t, kMaxChain>        ob{};
   for (std::size_t k = 0; k < filters.size(); ++k) fb[k] = filters[k];
   for (std::size_t k = 0; k < int_filters.size(); ++k) ib[k] = int_filters[k];
   for (std::size_t k = 0; k < float_filters.size(); ++k) fl[k] = float_filters[k];

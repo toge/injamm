@@ -1095,6 +1095,10 @@ TEST_CASE("ct_single_cased_filter_one_pass", "[injamm][ct][filter]") {
     using MData = nttp_render_data<fixed_string("{{name | upper | lower}}"), false, false, CtCasedData>;
     static_assert(ct_is_unrollable(MData::ct_bc));
     static_assert(ct_all_filters_one_pass<MData, CtCasedData>());
+    using LData = nttp_render_data<fixed_string("{{name | left(10) | upper}}"), false, false, CtCasedData>;
+    static_assert(!ct_is_unrollable(LData::ct_bc));
+    using TData = nttp_render_data<fixed_string("{{name | trim | upper}}"), false, false, CtCasedData>;
+    static_assert(!ct_is_unrollable(TData::ct_bc));
     CtCasedData data;
     auto rm = injamm::render<fixed_string("{{name | upper | lower}}")>(data);
     REQUIRE(rm.has_value());

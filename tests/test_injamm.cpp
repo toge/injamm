@@ -4577,6 +4577,85 @@ TEST_CASE("filter chain optimization: case/trim simplification and reorder", "[f
   check_vm("{{name | repeat(2) | upper}}", " AAB \t AAB \t");
   check_vm("{{name | substr(1, 3) | lower}}", "aab");
   check_vm("{{name | truncate(5) | upper}}", " A...");
+  check_vm("{{{name | upper | lower}}}", " aab \t");
+  check_vm("{{&name | ltrim | rtrim}}", "aAb");
+  {
+    // 非可換: trim("a") を lower の後ろへ動かすと結果が変わる（trim 先行なら "Ab"→"ab"）
+    auto r = injamm::engine<BcUser>("{{name | trim(\"a\") | lower}}").render(BcUser{"aAb", 12});
+    REQUIRE(r.has_value());
+    REQUIRE(*r == "ab");
+  }
+  {
+    // 引数付き trim の統合（同じ文字集合のみ trim、異なる集合は維持）
+    auto r = injamm::engine<BcUser>("{{name | ltrim(\" \") | rtrim(\" \")}}").render(BcUser{"  hi  ", 12});
+    REQUIRE(r.has_value());
+    REQUIRE(*r == "hi");
+    auto asm_str = injamm::engine<BcUser>("{{name | ltrim(\"a\") | rtrim(\"a\")}}").disassemble();
+    REQUIRE(asm_str.contains("filter_string        trim"));
+    REQUIRE_FALSE(asm_str.contains("filter_string        ltrim"));
+    REQUIRE_FALSE(asm_str.contains("filter_string        rtrim"));
+    auto r2 = injamm::engine<BcUser>("{{name | ltrim(\"a\") | rtrim(\"b\")}}").render(BcUser{"aXb", 12});
+    REQUIRE(r2.has_value());
+    REQUIRE(*r2 == "X");
+    auto asm2 = injamm::engine<BcUser>("{{name | ltrim(\"a\") | rtrim(\"b\")}}").disassemble();
+    REQUIRE(asm2.contains("filter_string        ltrim"));
+    REQUIRE(asm2.contains("filter_string        rtrim"));
+  }
+  {
+    // 3 段簡約（ltrim | upper | rtrim → trim + upper）と縮退系の後置
+    auto enc = injamm::engine<BcUser>("{{name | ltrim | upper | rtrim}}");
+    auto r   = enc.render(BcUser{"  hi  ", 12});
+    REQUIRE(r.has_value());
+    REQUIRE(*r == "HI");
+    auto asm_str = enc.disassemble();
+    REQUIRE(asm_str.contains("filter_string        trim"));
+    REQUIRE(asm_str.contains("filter_string        upper"));
+    REQUIRE_FALSE(asm_str.contains("filter_string        ltrim"));
+    REQUIRE_FALSE(asm_str.contains("filter_string        rtrim"));
+    auto pos_trim  = asm_str.find("filter_string        trim");
+    auto pos_upper = asm_str.find("filter_string        upper");
+    REQUIRE(pos_trim < pos_upper);
+    auto tenc = injamm::engine<BcUser>("{{name | truncate(5) | upper}}");
+    auto tasm = tenc.disassemble();
+    auto p_tr = tasm.find("filter_string        truncate");
+    auto p_up = tasm.find("filter_string        upper");
+    REQUIRE(p_tr != std::string::npos);
+    REQUIRE(p_up != std::string::npos);
+    REQUIRE(p_tr < p_up);
+  }
+  {
+    // int フィルタを挟む混在チェーンは順序を維持し filter_order 整合を保つ
+    auto enc = injamm::engine<BcUser>("{{name | upper | add(5) | lower}}");
+    auto r   = enc.render(BcUser{"12", 12});
+    REQUIRE(r.has_value());
+    REQUIRE(*r == "17");
+    auto asm_str = enc.disassemble();
+    auto p_up = asm_str.find("filter_string        upper");
+    auto p_add = asm_str.find("filter_int           add");
+    auto p_lo = asm_str.find("filter_string        lower");
+    REQUIRE(p_up != std::string::npos);
+    REQUIRE(p_add != std::string::npos);
+    REQUIRE(p_lo != std::string::npos);
+    REQUIRE(p_up < p_add);
+    REQUIRE(p_add < p_lo);
+  }
+  {
+    // if 条件内のフィルタチェーンと .bc ラウンドトリップ
+    auto if_r = injamm::engine<BcUser>("{{#if name | upper | lower}}Y{{else}}N{{/if}}").render(BcUser{"abc", 12});
+    REQUIRE(if_r.has_value());
+    REQUIRE(*if_r == "Y");
+    auto ct_r = injamm::render<injamm::fixed_string("{{#if name | upper | lower}}Y{{else}}N{{/if}}")>(BcUser{"abc", 12});
+    REQUIRE(ct_r.has_value());
+    REQUIRE(*ct_r == "Y");
+    auto eng = injamm::engine<BcUser>("{{name | upper | lower}}");
+    std::vector<std::uint8_t> bytes;
+    REQUIRE(injamm::save_bytecode(eng.get_bytecode(), bytes) == injamm::error_code::none);
+    auto loaded = injamm::load_bytecode<BcUser>(std::span<std::uint8_t const>{bytes});
+    REQUIRE(loaded.has_value());
+    auto r = injamm::engine<BcUser>(std::move(*loaded)).render(BcUser{" AbC ", 12});
+    REQUIRE(r.has_value());
+    REQUIRE(*r == " abc ");
+  }
 
   {
     auto asm_str = injamm::engine<BcUser>("{{name | upper | lower}}").disassemble();
