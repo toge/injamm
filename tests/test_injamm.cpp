@@ -4828,9 +4828,11 @@ TEST_CASE("filter chain optimization: fused trim_left/numify_precision", "[filte
     expect_bad_load([&](injamm::detail::bytecode& bc) {
       auto i = trim_left_idx(bc);
       REQUIRE(i < bc.instructions.size());
-      bc.literals.push_back("y");
-      bc.literal_total_size += 1;
-      bc.instructions[i].operand3 = static_cast<std::uint32_t>(bc.literals.size() - 1);
+      for (auto& ref : bc.var_refs) {
+        for (auto& f : ref.filters) {
+          if (f.filter == injamm::detail::string_filter::trim_left) f.str_arg1 = "z";
+        }
+      }
     });
     expect_bad_load([&](injamm::detail::bytecode& bc) {
       auto i = trim_left_idx(bc);
