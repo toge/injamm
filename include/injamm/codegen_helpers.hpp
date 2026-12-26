@@ -3,6 +3,7 @@
 #define INJAMM_CODEGEN_HELPERS_HPP
 
 #include <array>
+#include <bit>
 #include <charconv>
 #include <cmath>
 #include <concepts>
@@ -1587,6 +1588,220 @@ inline void filter_to_lower(std::string& s) {
     if (c >= 'A' && c <= 'Z') c += 32;
 }
 #endif
+
+template <bool Upper>
+inline char codegen_case_char(char c) noexcept {
+  if constexpr (Upper) {
+    if (c >= 'a' && c <= 'z') return static_cast<char>(c - 32);
+  } else {
+    if (c >= 'A' && c <= 'Z') return static_cast<char>(c + 32);
+  }
+  return c;
+}
+
+inline bool codegen_is_html_escape_char(char c) noexcept {
+  return c == '&' || c == '<' || c == '>' || c == '"' || c == '\'';
+}
+
+template <class Buffer>
+inline void codegen_append_html_escape_char(Buffer& out, char c) {
+  switch (c) {
+  case '&':  out.append("&amp;", 5); break;
+  case '<':  out.append("&lt;", 4); break;
+  case '>':  out.append("&gt;", 4); break;
+  case '"':  out.append("&quot;", 6); break;
+  case '\'': out.append("&#x27;", 6); break;
+  default:   out.append(&c, 1); break;
+  }
+}
+
+#if !defined(INJAMM_CODEGEN_DISABLE_SIMD) && (defined(__AVX2__) || defined(__SSE2__))
+template <bool Upper>
+inline __m128i codegen_case_vec128(__m128i v) noexcept {
+  __m128i const lo = _mm_set1_epi8(Upper ? 'a' : 'A');
+  __m128i const hi = _mm_set1_epi8(Upper ? 'z' : 'Z');
+  __m128i const ge = _mm_cmpeq_epi8(_mm_max_epu8(v, lo), v);
+  __m128i const le = _mm_cmpeq_epi8(_mm_min_epu8(v, hi), v);
+  __m128i const m  = _mm_and_si128(ge, le);
+  if constexpr (Upper) return _mm_sub_epi8(v, _mm_and_si128(m, _mm_set1_epi8(0x20)));
+  else return _mm_add_epi8(v, _mm_and_si128(m, _mm_set1_epi8(0x20)));
+}
+
+inline __m128i codegen_html_mask128(__m128i v) noexcept {
+  __m128i m = _mm_cmpeq_epi8(v, _mm_set1_epi8('<'));
+  m         = _mm_or_si128(m, _mm_cmpeq_epi8(v, _mm_set1_epi8('>')));
+  m         = _mm_or_si128(m, _mm_cmpeq_epi8(v, _mm_set1_epi8('&')));
+  m         = _mm_or_si128(m, _mm_cmpeq_epi8(v, _mm_set1_epi8('"')));
+  m         = _mm_or_si128(m, _mm_cmpeq_epi8(v, _mm_set1_epi8('\'')));
+  return m;
+}
+#endif
+
+#if !defined(INJAMM_CODEGEN_DISABLE_SIMD) && defined(__AVX2__)
+template <bool Upper>
+inline __m256i codegen_case_vec256(__m256i v) noexcept {
+  __m256i const lo = _mm256_set1_epi8(Upper ? 'a' : 'A');
+  __m256i const hi = _mm256_set1_epi8(Upper ? 'z' : 'Z');
+  __m256i const ge = _mm256_cmpeq_epi8(_mm256_max_epu8(v, lo), v);
+  __m256i const le = _mm256_cmpeq_epi8(_mm256_min_epu8(v, hi), v);
+  __m256i const m  = _mm256_and_si256(ge, le);
+  if constexpr (Upper) return _mm256_sub_epi8(v, _mm256_and_si256(m, _mm256_set1_epi8(0x20)));
+  else return _mm256_add_epi8(v, _mm256_and_si256(m, _mm256_set1_epi8(0x20)));
+}
+
+inline __m256i codegen_html_mask256(__m256i v) noexcept {
+  __m256i m = _mm256_cmpeq_epi8(v, _mm256_set1_epi8('<'));
+  m         = _mm256_or_si256(m, _mm256_cmpeq_epi8(v, _mm256_set1_epi8('>')));
+  m         = _mm256_or_si256(m, _mm256_cmpeq_epi8(v, _mm256_set1_epi8('&')));
+  m         = _mm256_or_si256(m, _mm256_cmpeq_epi8(v, _mm256_set1_epi8('"')));
+  m         = _mm256_or_si256(m, _mm256_cmpeq_epi8(v, _mm256_set1_epi8('\'')));
+  return m;
+}
+#endif
+
+template <bool Upper>
+inline void codegen_copy_cased(char const* src, char* dst, std::size_t n) noexcept {
+  std::size_t i = 0;
+#if !defined(INJAMM_CODEGEN_DISABLE_SIMD) && defined(__AVX2__)
+  for (; i + 32 <= n; i += 32) {
+    __m256i const v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(src + i));
+    _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + i), codegen_case_vec256<Upper>(v));
+  }
+  if (i + 16 <= n) {
+    __m128i const v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src + i));
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + i), codegen_case_vec128<Upper>(v));
+    i += 16;
+  }
+#elif !defined(INJAMM_CODEGEN_DISABLE_SIMD) && defined(__SSE2__)
+  for (; i + 16 <= n; i += 16) {
+    __m128i const v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src + i));
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + i), codegen_case_vec128<Upper>(v));
+  }
+#endif
+  // 末尾スカラーループは自動ベクタ化させない（境界外書き込みの誤最適化・警告を防ぐ）
+  for (; i < n; ++i) {
+    volatile char* const dst_v = dst + i;
+    *dst_v                     = codegen_case_char<Upper>(src[i]);
+  }
+}
+
+/** @brief src を変換コピーしつつ最初の HTML エスケープ対象位置を返す（無ければ n）
+ *  @details 最初のエスケープを検出した時点で即座に返す（dst[0..返値-1] は変換済み）。 */
+template <bool Upper>
+inline std::size_t codegen_copy_cased_until_escape(char const* src, char* dst, std::size_t n) noexcept {
+  std::size_t i = 0;
+#if !defined(INJAMM_CODEGEN_DISABLE_SIMD) && defined(__AVX2__)
+  for (; i + 32 <= n; i += 32) {
+    __m256i const v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(src + i));
+    _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + i), codegen_case_vec256<Upper>(v));
+    unsigned const mask = static_cast<unsigned>(_mm256_movemask_epi8(codegen_html_mask256(v)));
+    if (mask != 0) return i + static_cast<std::size_t>(std::countr_zero(mask));
+  }
+  if (i + 16 <= n) {
+    __m128i const v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src + i));
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + i), codegen_case_vec128<Upper>(v));
+    unsigned const mask = static_cast<unsigned>(_mm_movemask_epi8(codegen_html_mask128(v)));
+    if (mask != 0) return i + static_cast<std::size_t>(std::countr_zero(mask));
+    i += 16;
+  }
+#elif !defined(INJAMM_CODEGEN_DISABLE_SIMD) && defined(__SSE2__)
+  for (; i + 16 <= n; i += 16) {
+    __m128i const v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src + i));
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + i), codegen_case_vec128<Upper>(v));
+    unsigned const mask = static_cast<unsigned>(_mm_movemask_epi8(codegen_html_mask128(v)));
+    if (mask != 0) return i + static_cast<std::size_t>(std::countr_zero(mask));
+  }
+#endif
+  for (; i < n; ++i) {
+    char const            c     = codegen_case_char<Upper>(src[i]);
+    volatile char* const  dst_v = dst + i;
+    *dst_v                      = c;
+    if (codegen_is_html_escape_char(c)) return i;
+  }
+  return n;
+}
+
+template <bool Upper, class Buffer>
+inline void codegen_append_cased_escaped_chunks(Buffer& out, std::string_view sv) {
+  char        buf[256];
+  std::size_t pos = 0;
+  while (pos < sv.size()) {
+    std::size_t const remaining = sv.size() - pos;
+    std::size_t const chunk     = remaining < 256 ? remaining : 256;
+    std::size_t const esc       = codegen_copy_cased_until_escape<Upper>(sv.data() + pos, buf, chunk);
+    if (esc > 0) out.append(buf, esc);
+    if (esc == chunk) {
+      pos += chunk;
+      continue;
+    }
+    codegen_append_html_escape_char(out, sv[pos + esc]);
+    pos += esc + 1;
+  }
+}
+
+template <bool Upper, bool Raw, class Buffer>
+inline void codegen_append_cased_view(Buffer& out, std::string_view sv) {
+  if constexpr (Raw) {
+    if constexpr (std::same_as<Buffer, std::string>) {
+      if (sv.size() > 256) {
+        auto const base = out.size();
+        out.resize_and_overwrite(base + sv.size(), [&](char* p, std::size_t) -> std::size_t {
+          codegen_copy_cased<Upper>(sv.data(), p + base, sv.size());
+          return base + sv.size();
+        });
+        return;
+      }
+    }
+    char        buf[256];
+    std::size_t pos = 0;
+    while (pos < sv.size()) {
+      std::size_t const remaining = sv.size() - pos;
+      std::size_t const chunk     = remaining < 256 ? remaining : 256;
+      codegen_copy_cased<Upper>(sv.data() + pos, buf, chunk);
+      out.append(buf, chunk);
+      pos += chunk;
+    }
+    return;
+  }
+  if constexpr (std::same_as<Buffer, std::string>) {
+    if (sv.size() > 256) {
+      auto const  base = out.size();
+      std::size_t esc  = sv.size();
+      out.resize_and_overwrite(base + sv.size(), [&](char* p, std::size_t) -> std::size_t {
+        esc = codegen_copy_cased_until_escape<Upper>(sv.data(), p + base, sv.size());
+        return base + esc;
+      });
+      if (esc == sv.size()) return;
+      codegen_append_html_escape_char(out, sv[esc]);
+      if (esc + 1 < sv.size()) codegen_append_cased_escaped_chunks<Upper>(out, sv.substr(esc + 1));
+      return;
+    }
+  }
+  codegen_append_cased_escaped_chunks<Upper>(out, sv);
+}
+
+/** @brief 値を ASCII で大文字/小文字化（+ HTML エスケープ）して out へ直接追記する
+ *  @details AOT の `resolve_filtered + filter_string(upper/lower) + emit_filtered[_raw]` 用。
+ *           文字列系は中間バッファなしの 1 パスで処理し、それ以外 / optional は従来と
+ *           バイト単位で一致するフォールバックへ委譲する。 */
+template <bool Upper, bool Raw, class Buffer, class V>
+inline void codegen_append_cased(Buffer& out, V const& v) {
+  using U = std::remove_cvref_t<V>;
+  if constexpr (codegen_unsupported_string_v<U>) {
+    static_assert(!codegen_unsupported_string_v<U>, "raw char arrays and volatile C strings are not supported by codegen output");
+  } else if constexpr (std::same_as<U, std::string> || std::same_as<U, std::string_view> || codegen_c_string_pointer_v<U>) {
+    std::string_view sv;
+    if constexpr (std::same_as<U, std::string> || std::same_as<U, std::string_view>) sv = v;
+    else sv = v ? std::string_view{v} : std::string_view{};
+    codegen_append_cased_view<Upper, Raw>(out, sv);
+  } else if constexpr (injamm::detail::is_std_optional_v<U>) {
+    if (v.has_value()) codegen_append_cased<Upper, Raw>(out, *v);
+  } else {
+    std::string tmp;
+    codegen_load_filtered(tmp, v);
+    codegen_append_cased_view<Upper, Raw>(out, tmp);
+  }
+}
 
 inline void filter_capitalize(std::string& s) {
   if (!s.empty()) s[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(s[0])));

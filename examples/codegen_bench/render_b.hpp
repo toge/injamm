@@ -177,14 +177,10 @@ render_b([[maybe_unused]] const T& data, Sink& out) {
   if constexpr (std::is_same_v<Sink, std::string>) {
     out.clear();
   }
-  std::string _filtered;
-  _filtered.reserve(64);
   [[maybe_unused]] cgns_render_b::control_slot _root_control;
 
   auto _body1 = [&]([[maybe_unused]] const auto& _item1, [[maybe_unused]] const codegen_loop_context& _loop1, [[maybe_unused]] const codegen_loop_context& _loopp1, [[maybe_unused]] cgns_render_b::control_slot& _control1) {
-    codegen_load_filtered(_filtered, cgns_render_b::cg_get_6E616D65(_item1, data));
-    filter_to_upper(_filtered);
-    html_escape_append(out, _filtered);
+    codegen_append_cased<true, false>(out, cgns_render_b::cg_get_6E616D65(_item1, data));
   };
   if constexpr (codegen_unsupported_string_v<decltype(cgns_render_b::cg_path_6974656D73(data))>) {
     static_assert(!codegen_unsupported_string_v<decltype(cgns_render_b::cg_path_6974656D73(data))>, "raw char arrays and volatile C strings are not supported in codegen sections");

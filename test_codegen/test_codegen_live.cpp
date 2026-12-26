@@ -84,6 +84,8 @@
 #include "case_inverted_forward_list.hpp"
 #include "case_filter_truncate_neg.hpp"
 #include "case_filter_mod_zero.hpp"
+#include "case_cased_upper.hpp"
+#include "case_cased_lower_raw.hpp"
 #include "case_if_filter_negated.hpp"
 #include "case_filter_div_zero.hpp"
 #include "case_filter_format_invalid.hpp"
@@ -675,6 +677,21 @@ int main() {
   }
   live_check("filter truncate negative", "{{name | truncate(-1)}}", d, d2,
     [](auto const& data) { return generated::case_filter_truncate_neg(data); });
+  {
+    CaseData cd = d;
+    cd.name     = "aB<>&\"'z";
+    live_expect_check("cased upper escape", "{{name | upper}}", "AB&lt;&gt;&amp;&quot;&#x27;Z", cd,
+      [](auto const& data) { return generated::case_cased_upper(data); });
+    live_expect_check("cased lower raw", "{{{name | lower}}}", "ab<>&\"'z", cd,
+      [](auto const& data) { return generated::case_cased_lower_raw(data); });
+    std::string long_name;
+    for (std::size_t k = 0; k < 300; ++k) long_name.push_back(k == 256 ? '<' : static_cast<char>('a' + (k % 26)));
+    cd.name = long_name;
+    live_check("cased upper long escape", "{{name | upper}}", cd, cd,
+      [](auto const& data) { return generated::case_cased_upper(data); });
+    live_check("cased lower long raw", "{{{name | lower}}}", cd, cd,
+      [](auto const& data) { return generated::case_cased_lower_raw(data); });
+  }
   {
     CaseData neg_true = d;
     neg_true.qty = 2;
