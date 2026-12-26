@@ -201,6 +201,7 @@ if(BUILD_TEST)
       tests/test_injamm_part2d.cpp
       tests/test_injamm_part2e.cpp
       tests/test_injamm_part2f.cpp
+      tests/test_injamm_proxy_vec.cpp
       tests/test_injamm_single_pass.cpp
       tests/test_injamm_ja.cpp
       tests/test_injamm_tla_counterexample.cpp
