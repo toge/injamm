@@ -27,6 +27,7 @@
 #include "glz_dispatch.hpp"
 #include "types.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -54,6 +55,102 @@ constexpr bool ct_is_straight_op(bc_opcode op) noexcept {
     default:
       return false;
   }
+}
+
+/** @brief 単一 upper/lower フィルタチェーンの末尾命令（先頭は resolve_filtered） */
+constexpr bool ct_is_filter_chain_tail_op(bc_opcode op) noexcept {
+  return op == bc_opcode::filter_string || op == bc_opcode::emit_filtered || op == bc_opcode::emit_filtered_raw;
+}
+
+/** @brief 直線変数参照がコンパイル時アンロール可能か（単一セグメント or 非特殊ドットパス） */
+template <std::size_t N, std::size_t PoolN, std::size_t LitN>
+constexpr bool ct_is_unrollable_var_ref(ct_bytecode<N, PoolN, LitN> const& bc, std::uint32_t ref_idx) {
+  if (ref_idx >= bc.var_ref_count) return false;
+  auto const& ref = bc.var_refs[ref_idx];
+  if (ref.key.size == 0) return false;
+  bool has_dot = false;
+  for (std::size_t k = 0; k < ref.key.size; ++k)
+    if (ref.key.data[k] == '.') {
+      has_dot = true;
+      break;
+    }
+  if (has_dot) {
+    std::string_view sv{ref.key.data, ref.key.size};
+    if (sv.starts_with("loop.") || sv == "root" || sv.starts_with("root.")) return false;
+  } else {
+    if (ref.field_index == UINT32_MAX) return false;
+  }
+  if (ref.section_op_count != 0) return false;
+  return true;
+}
+
+/** @brief 単一 upper/lower フィルタ 3 命令列の終端（不正なら start を返す）
+ *  @details resolve_filtered(単一) → filter_string(upper|lower) → emit_filtered[_raw] を対象とし、
+ *           非ドット・非 .size・非引用リテラル・非特殊・section_op_count == 0 の解決済みフィールドに限定する。 */
+template <std::size_t N, std::size_t PoolN, std::size_t LitN>
+constexpr std::size_t ct_filter_chain_end(ct_bytecode<N, PoolN, LitN> const& bc, std::size_t start) noexcept {
+  if (start + 2 >= bc.instr_count) return start;
+  auto const& r = bc.instructions[start];
+  if (r.op != bc_opcode::resolve_filtered || r.operand != 1) return start;
+  if (r.operand2 >= bc.var_ref_count) return start;
+  auto const& ref = bc.var_refs[r.operand2];
+  if (ref.key.size == 0 || ref.field_index == UINT32_MAX) return start;
+  if (ref.section_op_count != 0 || ref.is_size_ref || ref.is_explicit_root || ref.root_fallback != root_fb_none)
+    return start;
+  for (std::size_t k = 0; k < ref.key.size; ++k)
+    if (ref.key.data[k] == '.') return start;
+  std::string_view key{ref.key.data, ref.key.size};
+  if (classify_special_var(key) != special_var_kind::none) return start;
+  if (parse_string_literal(key).has_value()) return start;
+  auto const& f = bc.instructions[start + 1];
+  if (f.op != bc_opcode::filter_string) return start;
+  auto const kind = static_cast<string_filter>(f.operand2);
+  if (kind != string_filter::upper && kind != string_filter::lower) return start;
+  auto const& e = bc.instructions[start + 2];
+  if (e.op != bc_opcode::emit_filtered && e.op != bc_opcode::emit_filtered_raw) return start;
+  return start + 3;
+}
+
+/** @brief start がコンパイル時アンロール可能な単一 upper/lower フィルタチェーン先頭か */
+template <std::size_t N, std::size_t PoolN, std::size_t LitN>
+constexpr bool ct_is_unrollable_filter_chain(ct_bytecode<N, PoolN, LitN> const& bc, std::size_t start) noexcept {
+  return ct_filter_chain_end(bc, start) != start;
+}
+
+/** @brief 型 T の各フィールドが std::string / std::string_view か（フィールドごとのコンパイル時マスク） */
+template <class T>
+consteval auto ct_string_field_mask() noexcept {
+  if constexpr (!ct_glz_reflectable<T>) {
+    return std::array<bool, 0>{};
+  } else {
+    constexpr auto           count = static_cast<std::size_t>(glz::reflect<T>::size);
+    std::array<bool, count>  mask{};
+    [&]<std::size_t... I>(std::index_sequence<I...>) {
+      ((mask[I] = std::same_as<glz_field_t<T, I>, std::string> || std::same_as<glz_field_t<T, I>, std::string_view>), ...);
+    }(std::make_index_sequence<count>{});
+    return mask;
+  }
+}
+
+/** @brief テンプレート内の全フィルタチェーンが std::string / std::string_view フィールドの単一 upper/lower で 1 パス実行可能か */
+template <typename Data, typename T>
+consteval bool ct_all_filters_one_pass() noexcept {
+  constexpr auto& bc = Data::ct_bc;
+  for (std::size_t i = 0; i < bc.instr_count; ++i) {
+    if (bc.instructions[i].op != bc_opcode::resolve_filtered) continue;
+    if constexpr (!ct_glz_reflectable<T>) {
+      return false;
+    } else {
+      auto const& r = bc.instructions[i];
+      if (r.operand2 >= bc.var_ref_count) return false;
+      auto const& ref = bc.var_refs[r.operand2];
+      constexpr auto mask = ct_string_field_mask<T>();
+      if (ref.field_index >= mask.size() || !mask[ref.field_index]) return false;
+      std::string_view key{ref.key.data, ref.key.size};
+      if (std::string_view{glz::reflect<T>::keys[ref.field_index]} != key) return false;
+    }
+  }
+  return true;
 }
 
 /** @brief ブロック開始命令（セクション/条件分岐）。span 区間の委譲対象。 */
@@ -114,21 +211,15 @@ template <std::size_t N, std::size_t PoolN, std::size_t LitN>
 constexpr bool ct_is_unrollable(ct_bytecode<N, PoolN, LitN> const& bc) {
   for (std::size_t i = 0; i < bc.instr_count; ++i) {
     auto const& instr = bc.instructions[i];
-    if (!ct_is_straight_op(instr.op))
-      return false;
+    if (instr.op == bc_opcode::resolve_filtered) {
+      if (!ct_is_unrollable_filter_chain(bc, i)) return false;
+      i = ct_filter_chain_end(bc, i) - 1;
+      continue;
+    }
+    if (!ct_is_straight_op(instr.op)) return false;
     if (instr.op != bc_opcode::emit_literal && instr.op != bc_opcode::halt) {
       auto var_ref_idx = (instr.op == bc_opcode::emit_var || instr.op == bc_opcode::emit_var_raw) ? instr.operand : instr.operand2;
-      auto const& ref = bc.var_refs[var_ref_idx];
-      if (ref.key.size == 0) return false;
-      bool has_dot = false;
-      for (std::size_t k = 0; k < ref.key.size; ++k) if (ref.key.data[k] == '.') { has_dot = true; break; }
-      if (has_dot) {
-        std::string_view sv{ref.key.data, ref.key.size};
-        if (sv.starts_with("loop.") || sv == "root" || sv.starts_with("root.")) return false;
-      } else {
-        if (ref.field_index == UINT32_MAX) return false;
-      }
-      if (ref.section_op_count != 0) return false;
+      if (!ct_is_unrollable_var_ref(bc, var_ref_idx)) return false;
     }
   }
   return true;
@@ -239,6 +330,108 @@ void ct_emit_var(T const& value, std::string& out, bool raw) {
   }
 }
 
+template <bool Upper>
+constexpr char ct_case_char(char c) noexcept {
+  if constexpr (Upper) {
+    if (c >= 'a' && c <= 'z') return static_cast<char>(c - 32);
+  } else {
+    if (c >= 'A' && c <= 'Z') return static_cast<char>(c + 32);
+  }
+  return c;
+}
+
+constexpr bool ct_is_html_escape_char(char c) noexcept {
+  return c == '&' || c == '<' || c == '>' || c == '"' || c == '\'';
+}
+
+inline void ct_append_escaped_entity(std::string& out, char c) {
+  switch (c) {
+  case '&':  out.append("&amp;", 5); break;
+  case '<':  out.append("&lt;", 4); break;
+  case '>':  out.append("&gt;", 4); break;
+  case '"':  out.append("&quot;", 6); break;
+  case '\'': out.append("&#x27;", 6); break;
+  default:   out.append(&c, 1); break;
+  }
+}
+
+/** @brief 大文字/小文字変換した文字列を std::string::resize_and_overwrite で直接追記する */
+template <bool Upper, class Field>
+inline void ct_append_case_raw(std::string& out, Field const& field) {
+  std::string_view const sv = field;
+  if (sv.empty()) return;
+  auto const base = out.size();
+  out.resize_and_overwrite(base + sv.size(), [&](char* p, std::size_t) -> std::size_t {
+    char* const dst = p + base;
+    for (std::size_t i = 0; i < sv.size(); ++i) dst[i] = ct_case_char<Upper>(sv[i]);
+    return base + sv.size();
+  });
+}
+
+template <bool Upper>
+inline void ct_append_case_escaped_chunks(std::string& out, std::string_view sv) {
+  char        buf[64];
+  std::size_t used = 0;
+  for (char const ch : sv) {
+    char const c = ct_case_char<Upper>(ch);
+    if (ct_is_html_escape_char(c)) {
+      if (used > 0) {
+        out.append(buf, used);
+        used = 0;
+      }
+      ct_append_escaped_entity(out, c);
+    } else {
+      buf[used++] = c;
+      if (used == 64) {
+        out.append(buf, 64);
+        used = 0;
+      }
+    }
+  }
+  if (used > 0) out.append(buf, used);
+}
+
+/** @brief 大文字/小文字変換 + HTML エスケープを 1 パスで追記する（エンティティは小文字のまま） */
+template <bool Upper, class Field>
+inline void ct_append_case_escaped(std::string& out, Field const& field) {
+  std::string_view const sv = field;
+  if (sv.size() <= 64) {
+    ct_append_case_escaped_chunks<Upper>(out, sv);
+    return;
+  }
+  auto const base = out.size();
+  std::size_t esc = sv.size();
+  out.resize_and_overwrite(base + sv.size(), [&](char* p, std::size_t) -> std::size_t {
+    char* const dst = p + base;
+    for (std::size_t i = 0; i < sv.size(); ++i) {
+      char const c = ct_case_char<Upper>(sv[i]);
+      dst[i]       = c;
+      if (ct_is_html_escape_char(c)) {
+        esc = i;
+        return base + i;
+      }
+    }
+    return base + sv.size();
+  });
+  if (esc == sv.size()) return;
+  ct_append_escaped_entity(out, ct_case_char<Upper>(sv[esc]));
+  if (esc + 1 < sv.size()) ct_append_case_escaped_chunks<Upper>(out, sv.substr(esc + 1));
+}
+
+/** @brief コンパイル時アンロール用: 単一 upper/lower フィルタチェーンを 1 パスで出力する */
+template <typename Data, typename T, std::size_t PC>
+void ct_emit_filtered_chain(T const& value, std::string& out) {
+  static constexpr auto&     r = Data::ct_bc.instructions[PC];
+  static constexpr auto&     f = Data::ct_bc.instructions[PC + 1];
+  static constexpr auto&     e = Data::ct_bc.instructions[PC + 2];
+  static constexpr auto&     ref = Data::ct_bc.var_refs[r.operand2];
+  constexpr std::size_t      fi  = ref.field_index;
+  constexpr bool             upper = static_cast<string_filter>(f.operand2) == string_filter::upper;
+  decltype(auto)             field = glz_get_field<fi>(value);
+  if constexpr (e.op == bc_opcode::emit_filtered_raw) ct_append_case_raw<upper>(out, field);
+  else ct_append_case_escaped<upper>(out, field);
+}
+
 /** @brief 単一の直線命令をコンパイル時に展開する。戻り true = halt に到達 */
 template <typename Data, typename T, std::size_t I>
 constexpr bool ct_emit_straight(T const& value, std::string& out) {
@@ -261,10 +454,21 @@ constexpr bool ct_emit_straight(T const& value, std::string& out) {
   }
 }
 
-/** @brief 単一命令のコンパイル時実行（ct_executor 用） */
+/** @brief 直線命令 1 ステップのコンパイル時実行（単一 upper/lower フィルタチェーンは 3 命令まとめて展開） */
 template <typename Data, typename T, std::size_t I>
-struct ct_exec_one {
-  static void run(T const& value, std::string& out) { (void)ct_emit_straight<Data, T, I>(value, out); }
+struct ct_straight_step {
+  static void run(T const& value, std::string& out) {
+    static constexpr auto& bc = Data::ct_bc;
+    static constexpr auto  op = bc.instructions[I].op;
+    if constexpr (ct_is_unrollable_filter_chain(bc, I)) {
+      ct_emit_filtered_chain<Data, T, I>(value, out);
+    } else if constexpr (ct_is_filter_chain_tail_op(op)) {
+      (void)value;
+      (void)out;
+    } else {
+      (void)ct_emit_straight<Data, T, I>(value, out);
+    }
+  }
 };
 
 template <std::size_t N, std::size_t PoolN, std::size_t LitN>
@@ -288,18 +492,19 @@ struct ct_executor {
     return out;
   }
 
-  static void run_into(T const& value, std::string& out) {
+  static expected<void> run_into(T const& value, std::string& out) {
     out.clear();
     if constexpr (kEstimate > 32) {
       if (out.capacity() < kEstimate) out.reserve(kEstimate);
     }
     exec_seq(value, out, std::make_index_sequence<Data::ct_bc.instr_count>{});
+    return {};
   }
 
 private:
   template <std::size_t... I>
   static void exec_seq(T const& value, std::string& out, std::index_sequence<I...>) {
-    (ct_exec_one<Data, T, I>::run(value, out), ...);
+    (ct_straight_step<Data, T, I>::run(value, out), ...);
   }
 };
 
@@ -348,22 +553,9 @@ constexpr bool ct_is_hybrid_straight_var_valid(ct_bytecode<N, PoolN, LitN> const
   } else {
     ref_idx = instr.operand;
   }
-  if (ref_idx >= bc.var_ref_count) return false;
+  if (!ct_is_unrollable_var_ref(bc, ref_idx)) return false;
   auto const& ref = bc.var_refs[ref_idx];
-  if (ref.key.size == 0) return false;
-  bool has_dot = false;
-  for (std::size_t k = 0; k < ref.key.size; ++k)
-    if (ref.key.data[k] == '.') {
-      has_dot = true;
-      break;
-    }
-  if (has_dot) {
-    std::string_view sv{ref.key.data, ref.key.size};
-    if (sv.starts_with("loop.") || sv == "root" || sv.starts_with("root.")) return false;
-  } else {
-    if (ref.field_index == UINT32_MAX) return false;
-  }
-  if (ref.section_op_count != 0 || ref.root_fallback != root_fb_none || ref.is_explicit_root || ref.is_size_ref) return false;
+  if (ref.root_fallback != root_fb_none || ref.is_explicit_root || ref.is_size_ref) return false;
   return true;
 }
 
@@ -404,7 +596,10 @@ constexpr bool ct_is_hybrid_eligible(ct_bytecode<N, PoolN, LitN> const& bc) {
   if (bc.error.ec != error_code::none) return false;
   for (std::size_t i = 0; i < bc.instr_count; ++i) {
     auto op = bc.instructions[i].op;
-    if (ct_is_straight_op(op)) {
+    if (op == bc_opcode::resolve_filtered) {
+      if (!ct_is_unrollable_filter_chain(bc, i)) return false;
+      i = ct_filter_chain_end(bc, i) - 1;
+    } else if (ct_is_straight_op(op)) {
       if (op == bc_opcode::emit_literal || op == bc_opcode::halt) continue;
       if (!ct_is_hybrid_straight_var_valid(bc, bc.instructions[i])) return false;
     } else if (op == bc_opcode::emit_section) {
@@ -493,7 +688,18 @@ template <typename Data, std::size_t I>
 consteval std::size_t ct_skip_straight() {
   constexpr auto& bc = Data::ct_bc;
   std::size_t     j  = I;
-  while (j < bc.instr_count && ct_is_straight_op(bc.instructions[j].op)) ++j;
+  while (j < bc.instr_count) {
+    auto const op = bc.instructions[j].op;
+    if (ct_is_unrollable_filter_chain(bc, j)) {
+      j = ct_filter_chain_end(bc, j);
+      continue;
+    }
+    if (ct_is_straight_op(op)) {
+      ++j;
+      continue;
+    }
+    break;
+  }
   return j;
 }
 
@@ -652,7 +858,12 @@ struct ct_hybrid_step {
     } else {
       static constexpr auto&     instr = Data::ct_bc.instructions[PC];
       static constexpr bc_opcode op    = instr.op;
-      if constexpr (ct_is_straight_op(op)) {
+      if constexpr (ct_is_unrollable_filter_chain(Data::ct_bc, PC)) {
+        ct_emit_filtered_chain<Data, T, PC>(value, out);
+        return ct_hybrid_step<Data, T, PC + 3, END, NoVm>::run(value, out, std::forward<ExecRef>(exec));
+      } else if constexpr (ct_is_filter_chain_tail_op(op)) {
+        return ct_hybrid_step<Data, T, PC + 1, END, NoVm>::run(value, out, std::forward<ExecRef>(exec));
+      } else if constexpr (ct_is_straight_op(op)) {
         if (ct_emit_straight<Data, T, PC>(value, out))
           return {};
         return ct_hybrid_step<Data, T, PC + 1, END, NoVm>::run(value, out, std::forward<ExecRef>(exec));
@@ -703,14 +914,14 @@ struct ct_hybrid_executor {
     return {};
   }
   /** @brief VM 実行器不要版（全ブロックがコンパイル時アンロール可能） */
-  static void run_into_no_vm(T const& value, std::string& out) {
+  static expected<void> run_into_no_vm(T const& value, std::string& out) {
     prepare_out(out);
-    auto r = ct_hybrid_step<Data, T, 0, Data::ct_bc.instr_count, true>::run(value, out, nullptr);
-    (void)r;
+    return ct_hybrid_step<Data, T, 0, Data::ct_bc.instr_count, true>::run(value, out, nullptr);
   }
   static expected<std::string> run_no_vm(T const& value) {
     std::string out;
-    run_into_no_vm(value, out);
+    auto        r = run_into_no_vm(value, out);
+    if (!r) return std::unexpected(r.error());
     return out;
   }
 };
