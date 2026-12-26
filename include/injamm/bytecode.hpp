@@ -31,6 +31,149 @@ struct float_filter_entry {
   int arg = 0;         /**< 引数（precision の小数点以下桁数） */
 };
 
+/** @brief フィルタチェーンの代数簡約・順序入替（VM/NTTP のコンパイル時共通最適化）
+ *  @details 意味を変えずに以下を適用する:
+ *           - upper/lower の連続は最後の 1 つに集約（upper|lower→lower 等）
+ *           - ltrim|rtrim / rtrim|ltrim（同じ文字集合）→ trim、同種 trim の重複除去
+ *           - upper/lower を可換なフィルタ（left/right/center/truncate/substr/repeat と
+ *             引数なし trim/ltrim/rtrim）の前へ移動し、連続した大文字小文字変換を集約
+ * @param filters 文字列フィルタ配列（要素数は filter_count 以下）
+ * @param int_filters / float_filters 整数・実数フィルタ配列
+ * @param order フィルタ適用順のタグ列（0=string / 1=int / 2=float）
+ */
+inline constexpr void optimize_filter_chain_arrays(
+    string_filter_entry* filters, std::uint8_t& filter_count,
+    int_filter_entry* int_filters, std::uint8_t& int_filter_count,
+    float_filter_entry* float_filters, std::uint8_t& float_filter_count,
+    std::uint8_t* order, std::uint8_t& order_count) {
+  constexpr std::size_t kMaxChain = 12;
+  if (order_count == 0) return;
+  if (filter_count + int_filter_count + float_filter_count > kMaxChain) return;
+
+  struct opt_entry {
+    std::uint8_t         tag = 0;
+    string_filter_entry s{};
+    int_filter_entry     i{};
+    float_filter_entry   f{};
+  };
+  std::array<opt_entry, kMaxChain> seq{};
+  std::size_t n = 0, si = 0, ii = 0, fi = 0;
+  for (std::size_t k = 0; k < order_count; ++k) {
+    auto const tag = order[k];
+    if (tag == 0) {
+      if (si >= filter_count) return;
+      seq[n].tag = 0;
+      seq[n].s   = filters[si++];
+    } else if (tag == 1) {
+      if (ii >= int_filter_count) return;
+      seq[n].tag = 1;
+      seq[n].i   = int_filters[ii++];
+    } else if (tag == 2) {
+      if (fi >= float_filter_count) return;
+      seq[n].tag = 2;
+      seq[n].f   = float_filters[fi++];
+    } else {
+      return;
+    }
+    ++n;
+  }
+
+  auto is_case_filter = [](string_filter f) noexcept { return f == string_filter::upper || f == string_filter::lower; };
+  auto commutes_with_case = [](string_filter_entry const& e) noexcept {
+    switch (e.filter) {
+    case string_filter::left:
+    case string_filter::right:
+    case string_filter::center:
+    case string_filter::truncate:
+    case string_filter::substr:
+    case string_filter::repeat:
+      return true;
+    case string_filter::trim:
+    case string_filter::ltrim:
+    case string_filter::rtrim:
+      return e.str_arg1.empty();
+    default:
+      return false;
+    }
+  };
+
+  auto erase_next = [&](std::size_t i) noexcept {
+    for (std::size_t k = i + 1; k + 1 < n; ++k) seq[k] = seq[k + 1];
+    --n;
+  };
+
+  bool changed = true;
+  while (changed && n >= 2) {
+    changed = false;
+    for (std::size_t i = 0; i + 1 < n; ++i) {
+      if (seq[i].tag != 0 || seq[i + 1].tag != 0) continue;
+      auto& a = seq[i].s;
+      auto& b = seq[i + 1].s;
+      if (is_case_filter(a.filter) && is_case_filter(b.filter)) {
+        /** 連続する大文字小文字変換は最後の 1 つと等価（upper|lower→lower 等） */
+        seq[i] = seq[i + 1];
+        erase_next(i);
+        changed = true;
+        break;
+      }
+      auto const is_trim = [](string_filter f) noexcept {
+        return f == string_filter::trim || f == string_filter::ltrim || f == string_filter::rtrim;
+      };
+      if (is_trim(a.filter) && is_trim(b.filter) && a.str_arg1 == b.str_arg1) {
+        /** 同じ文字集合の trim 系は 1 回の trim に統合（ltrim|rtrim / trim|ltrim 等） */
+        if (a.filter == b.filter) {
+          erase_next(i);
+        } else {
+          a.filter = string_filter::trim;
+          erase_next(i);
+        }
+        changed = true;
+        break;
+      }
+      if (is_case_filter(b.filter) && commutes_with_case(a)) {
+        /** left(10)|upper は upper|left(10) へ（空文字小文字変換を前方へ寄せて集約可能にする） */
+        auto tmp  = seq[i];
+        seq[i]    = seq[i + 1];
+        seq[i + 1] = tmp;
+        changed   = true;
+        break;
+      }
+    }
+  }
+
+  filter_count = int_filter_count = float_filter_count = order_count = 0;
+  for (std::size_t k = 0; k < n; ++k) {
+    order[order_count++] = seq[k].tag;
+    if (seq[k].tag == 0) filters[filter_count++] = seq[k].s;
+    else if (seq[k].tag == 1) int_filters[int_filter_count++] = seq[k].i;
+    else float_filters[float_filter_count++] = seq[k].f;
+  }
+}
+
+/** @brief std::vector 版のフィルタチェーン最適化（VM コンパイラ用） */
+inline void optimize_filter_chain(std::vector<string_filter_entry>& filters, std::vector<int_filter_entry>& int_filters,
+                                  std::vector<float_filter_entry>& float_filters, std::vector<std::uint8_t>& order) {
+  if (order.empty()) return;
+  if (filters.size() + int_filters.size() + float_filters.size() > 12 || order.size() > 12) return;
+  std::array<string_filter_entry, 12> fb{};
+  std::array<int_filter_entry, 12>    ib{};
+  std::array<float_filter_entry, 12>  fl{};
+  std::array<std::uint8_t, 12>        ob{};
+  for (std::size_t k = 0; k < filters.size(); ++k) fb[k] = filters[k];
+  for (std::size_t k = 0; k < int_filters.size(); ++k) ib[k] = int_filters[k];
+  for (std::size_t k = 0; k < float_filters.size(); ++k) fl[k] = float_filters[k];
+  for (std::size_t k = 0; k < order.size(); ++k) ob[k] = order[k];
+  std::uint8_t fc = static_cast<std::uint8_t>(filters.size());
+  std::uint8_t ic = static_cast<std::uint8_t>(int_filters.size());
+  std::uint8_t rc = static_cast<std::uint8_t>(float_filters.size());
+  std::uint8_t oc = static_cast<std::uint8_t>(order.size());
+  optimize_filter_chain_arrays(fb.data(), fc, ib.data(), ic, fl.data(), rc, ob.data(), oc);
+  filters.assign(fb.begin(), fb.begin() + fc);
+  int_filters.assign(ib.begin(), ib.begin() + ic);
+  float_filters.assign(fl.begin(), fl.begin() + rc);
+  order.assign(ob.begin(), ob.begin() + oc);
+}
+
 /**
  * @brief 特殊変数の種別（コンパイル時分類）
  * @details this / loop.* / loop.parent.* をコンパイル時に分類し、

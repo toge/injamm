@@ -1218,6 +1218,7 @@ class bc_compiler {
       bc_.error = error_ctx{pos_, error_code::unknown_filter, parts[fi]};
       return;
     }
+    optimize_filter_chain(filters, int_filters, float_filters, filter_order);
     bool const has_filters_local = !filters.empty() || !int_filters.empty() || !float_filters.empty();
 
     auto emit_simple_logic = [&](bc_opcode op, std::string_view lhs, std::string_view rhs = {}) -> bool {
@@ -1467,6 +1468,7 @@ class bc_compiler {
           bc_.error = error_ctx{tag_start, error_code::unknown_filter, parts[fi]};
           return body_result::eof;
         }
+        optimize_filter_chain(filters, int_filters, float_filters, filter_order);
         // {{{this}}} / {{{.}}} → emit_this(operand=1: 生出力)
         if ((actual_key == "this" || actual_key == ".") && filters.empty() && int_filters.empty() && float_filters.empty()) {
           bc_.add_instruction(bc_opcode::emit_this, 1);
@@ -1662,6 +1664,7 @@ class bc_compiler {
           bc_.error = error_ctx{pos_, error_code::unknown_filter, parts[fi]};
           return body_result::eof;
         }
+        optimize_filter_chain(filters, int_filters, float_filters, filter_order);
         // {{&this}} / {{&.}} → emit_this(operand=1: 生出力)
         if ((key == "this" || key == ".") && filters.empty() && int_filters.empty() && float_filters.empty()) {
           bc_.add_instruction(bc_opcode::emit_this, raw_via_ampersand ? 1u : 0u);

@@ -1093,8 +1093,12 @@ TEST_CASE("ct_single_cased_filter_one_pass", "[injamm][ct][filter]") {
     using IData = nttp_render_data<fixed_string("{{age | upper}}"), false, false, CtCasedData>;
     static_assert(!ct_all_filters_one_pass<IData, CtCasedData>());
     using MData = nttp_render_data<fixed_string("{{name | upper | lower}}"), false, false, CtCasedData>;
-    static_assert(!ct_is_unrollable(MData::ct_bc));
+    static_assert(ct_is_unrollable(MData::ct_bc));
+    static_assert(ct_all_filters_one_pass<MData, CtCasedData>());
     CtCasedData data;
+    auto rm = injamm::render<fixed_string("{{name | upper | lower}}")>(data);
+    REQUIRE(rm.has_value());
+    REQUIRE(*rm == "ab&lt;c&gt;&amp;d&#x27;e");
     auto        ri = injamm::render<fixed_string("{{age | upper}}")>(data);
     REQUIRE(ri.has_value());
     REQUIRE(*ri == "3");

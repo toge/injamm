@@ -4554,6 +4554,74 @@ TEST_CASE("VM and NTTP enforce the four-filter limit", "[filter][parity]") {
   check.operator()<"{{&name | upper | lower | upper | lower | upper}}">(std::nullopt);
 }
 
+TEST_CASE("filter chain optimization: case/trim simplification and reorder", "[filter][opt]") {
+  BcUser const d{" aAb \t", 12};
+  auto         check_vm = [&](std::string_view tmpl, std::string_view expected) {
+    auto r = injamm::engine<BcUser>(std::string(tmpl)).render(d);
+    REQUIRE(r.has_value());
+    REQUIRE(*r == expected);
+  };
+  check_vm("{{name | upper | lower}}", " aab \t");
+  check_vm("{{name | lower | upper}}", " AAB \t");
+  check_vm("{{name | upper | upper}}", " AAB \t");
+  check_vm("{{name | lower | lower}}", " aab \t");
+  check_vm("{{name | ltrim | rtrim}}", "aAb");
+  check_vm("{{name | rtrim | ltrim}}", "aAb");
+  check_vm("{{name | trim | trim}}", "aAb");
+  check_vm("{{name | trim | ltrim}}", "aAb");
+  check_vm("{{name | left(10) | upper}}", "     AAB \t");
+  check_vm("{{name | upper | left(10)}}", "     AAB \t");
+  check_vm("{{name | trim | upper}}", "AAB");
+  check_vm("{{name | upper | trim | lower}}", "aab");
+  check_vm("{{name | trim(\"a\") | lower}}", " aab \t");
+  check_vm("{{name | repeat(2) | upper}}", " AAB \t AAB \t");
+  check_vm("{{name | substr(1, 3) | lower}}", "aab");
+  check_vm("{{name | truncate(5) | upper}}", " A...");
+
+  {
+    auto asm_str = injamm::engine<BcUser>("{{name | upper | lower}}").disassemble();
+    REQUIRE(asm_str.contains("filter_string        lower"));
+    REQUIRE_FALSE(asm_str.contains("filter_string        upper"));
+  }
+  {
+    auto asm_str = injamm::engine<BcUser>("{{name | ltrim | rtrim}}").disassemble();
+    REQUIRE(asm_str.contains("filter_string        trim"));
+    REQUIRE_FALSE(asm_str.contains("filter_string        ltrim"));
+    REQUIRE_FALSE(asm_str.contains("filter_string        rtrim"));
+  }
+  {
+    auto asm_str = injamm::engine<BcUser>("{{name | left(10) | upper}}").disassemble();
+    auto const pos_upper = asm_str.find("filter_string        upper");
+    auto const pos_left  = asm_str.find("filter_string        left");
+    REQUIRE(pos_upper != std::string::npos);
+    REQUIRE(pos_left != std::string::npos);
+    REQUIRE(pos_upper < pos_left);
+  }
+  {
+    auto asm_str = injamm::engine<BcUser>("{{name | trim(\"a\") | lower}}").disassemble();
+    auto const pos_trim  = asm_str.find("filter_string        trim");
+    auto const pos_lower = asm_str.find("filter_string        lower");
+    REQUIRE(pos_trim != std::string::npos);
+    REQUIRE(pos_lower != std::string::npos);
+    REQUIRE(pos_trim < pos_lower);
+  }
+  {
+    // NTTP も同じ最適化済みバイトコードで VM と一致する
+    auto r1 = injamm::render<injamm::fixed_string("{{name | upper | lower}}")>(d);
+    auto r2 = injamm::render<injamm::fixed_string("{{name | ltrim | rtrim}}")>(d);
+    auto r3 = injamm::render<injamm::fixed_string("{{name | left(10) | upper}}")>(d);
+    auto r4 = injamm::render<injamm::fixed_string("{{name | trim | upper}}")>(d);
+    REQUIRE(r1.has_value());
+    REQUIRE(*r1 == " aab \t");
+    REQUIRE(r2.has_value());
+    REQUIRE(*r2 == "aAb");
+    REQUIRE(r3.has_value());
+    REQUIRE(*r3 == "     AAB \t");
+    REQUIRE(r4.has_value());
+    REQUIRE(*r4 == "AAB");
+  }
+}
+
 TEST_CASE("filter limit preserves first parse error", "[filter][parity][error]") {
   FilterLimitData data;
   auto check = [&]<injamm::fixed_string Tmpl>(injamm::error_code expected_ec) {

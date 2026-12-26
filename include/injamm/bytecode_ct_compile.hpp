@@ -617,6 +617,12 @@ constexpr ct_parsed_template<N> resolve_field_indices(ct_parsed_template<N> tmpl
       }
     }
   }
+  for (std::size_t i = 0; i < tmpl.size; ++i) {
+    if (tmpl.kinds[i] != ct_chunk_kind::placeholder && tmpl.kinds[i] != ct_chunk_kind::if_else) continue;
+    optimize_filter_chain_arrays(tmpl.filters[i].data(), tmpl.filter_count[i], tmpl.int_filters[i].data(),
+                                 tmpl.int_filter_count[i], tmpl.float_filters[i].data(), tmpl.float_filter_count[i],
+                                 tmpl.filter_order[i].data(), tmpl.filter_order_count[i]);
+  }
   return tmpl;
 }
 
