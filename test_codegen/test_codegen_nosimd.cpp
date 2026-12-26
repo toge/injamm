@@ -11,7 +11,9 @@
 
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <string>
+#include <string_view>
 
 namespace {
 int failures = 0;
@@ -340,6 +342,28 @@ int main() {
     check(out == "ok", "const char* escape");
     check(!value_empty(const_text), "const char* nonempty");
     check(value_size(const_text) == 2, "const char* size");
+  }
+
+  {
+    std::string s = "aB<>&\"'z";
+    std::string out;
+    codegen_append_cased<true, false>(out, s);
+    check(out == "AB&lt;&gt;&amp;&quot;&#x27;Z", "cased no-simd upper escape");
+    out.clear();
+    codegen_append_cased<false, true>(out, std::string_view{s});
+    check(out == "ab<>&\"'z", "cased no-simd lower raw");
+    std::string long_s(300, 'a');
+    long_s[256] = '<';
+    out.clear();
+    codegen_append_cased<true, false>(out, long_s);
+    std::string exp(256, 'A');
+    exp += "&lt;";
+    exp += std::string(43, 'A');
+    check(out == exp, "cased no-simd long escape");
+    std::optional<std::string> empty;
+    out = "X";
+    codegen_append_cased<true, false>(out, empty);
+    check(out == "X", "cased no-simd empty optional");
   }
 
   if (failures == 0) {

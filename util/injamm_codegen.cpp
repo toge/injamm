@@ -1903,8 +1903,12 @@ class code_generator {
       }
       precompute_index_loops(*body);
 
-      for (auto const& pi : body->instructions) {
-        emit_instruction(pi, *body);
+      for (std::size_t bi = 0; bi < body->instructions.size(); ++bi) {
+        if (try_emit_fused_cased_filter(bi, *body)) {
+          bi += 2;
+          continue;
+        }
+        emit_instruction(body->instructions[bi], *body);
       }
 
       emit("return {};");
@@ -2350,16 +2354,53 @@ class code_generator {
     }
   }
 
+  /** @brief 単一 upper/lower フィルタ 3 命令を 1 パス出力へ融合できるか */
+  bool is_fusable_cased_filter(std::size_t i, bc::bytecode const& bc) const {
+    if (i + 2 >= bc.instructions.size()) return false;
+    auto const& r = bc.instructions[i];
+    if (r.op != bc::opcode::resolve_filtered || r.operand != 1) return false;
+    auto const& f = bc.instructions[i + 1];
+    if (f.op != bc::opcode::filter_string) return false;
+    auto const kind = static_cast<injamm::detail::string_filter>(f.operand2);
+    if (kind != injamm::detail::string_filter::upper && kind != injamm::detail::string_filter::lower) return false;
+    auto const& e = bc.instructions[i + 2];
+    if (e.op != bc::opcode::emit_filtered && e.op != bc::opcode::emit_filtered_raw) return false;
+    if (r.operand2 >= bc.var_refs.size()) return false;
+    auto const& ref = bc.var_refs[r.operand2];
+    if (ref.is_size_ref || ref.is_loop_parent || ref.filter_flags != 0) return false;
+    if (injamm::detail::classify_special_var(ref.key) != injamm::detail::special_var_kind::none) return false;
+    if (injamm::detail::parse_string_literal(ref.key).has_value()) return false;
+    return true;
+  }
+
+  /** @brief resolve_filtered + filter_string(upper/lower) + emit_filtered[_raw] を直接出力へ融合する */
+  bool try_emit_fused_cased_filter(std::size_t i, bc::bytecode const& bc) {
+    if (!is_fusable_cased_filter(i, bc)) return false;
+    auto const& r     = bc.instructions[i];
+    auto const& f     = bc.instructions[i + 1];
+    auto const& e     = bc.instructions[i + 2];
+    auto const& ref   = bc.var_refs[r.operand2];
+    bool const  upper = static_cast<injamm::detail::string_filter>(f.operand2) == injamm::detail::string_filter::upper;
+    bool const  raw   = e.op == bc::opcode::emit_filtered_raw;
+    auto const  acc   = resolve_value_access(ref);
+    emit(std::string("codegen_append_cased<") + (upper ? "true" : "false") + ", " + (raw ? "true" : "false") + ">(out, " + acc + ");");
+    return true;
+  }
+
   /**
    * @brief バイトコードが _filtered バッファを使用するか判定
-   * @details resolve_filtered が存在すれば以降のフィルタ命令も _filtered を使うため、
-   *          この命令の有無だけで判定できる。
+   * @details 融合対象の単一 upper/lower トリプレットは _filtered を使わないため除外する。
    * @param bc 判定対象のバイトコード
    * @return _filtered を使用する場合は true
    */
-  bool uses_filtered(bc::bytecode const& bc) {
-    for (auto const& inst : bc.instructions) {
-      if (inst.op == bc::opcode::resolve_filtered) return true;
+  bool uses_filtered(bc::bytecode const& bc) const {
+    for (std::size_t i = 0; i < bc.instructions.size();) {
+      if (is_fusable_cased_filter(i, bc)) {
+        i += 3;
+        continue;
+      }
+      if (bc.instructions[i].op == bc::opcode::resolve_filtered) return true;
+      ++i;
     }
     return false;
   }
@@ -4016,8 +4057,9 @@ public:
       }
     };
 
-    for (auto const& inst : bc.instructions) {
-      auto op = inst.op;
+    for (std::size_t ii = 0; ii < bc.instructions.size(); ++ii) {
+      auto const& inst = bc.instructions[ii];
+      auto        op   = inst.op;
       if (op == bc::opcode::emit_literal) {
         // リテラルを蓄積（結合待機）
         accumulated_literals += bc.literals[inst.operand];
@@ -4044,6 +4086,10 @@ public:
       }
       // 他の命令の前に蓄積リテラルをフラッシュ
       flush_literals();
+      if (try_emit_fused_cased_filter(ii, bc)) {
+        ii += 2;
+        continue;
+      }
       emit_instruction(inst, bc);
     }
     // 最後の蓄積リテラルをフラッシュ
