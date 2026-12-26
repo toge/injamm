@@ -13,6 +13,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <tuple>
 #include <span>
 #include <sstream>
 #include <unordered_map>
@@ -4698,6 +4699,101 @@ TEST_CASE("filter chain optimization: case/trim simplification and reorder", "[f
     REQUIRE(*r3 == "     AAB \t");
     REQUIRE(r4.has_value());
     REQUIRE(*r4 == "AAB");
+  }
+}
+
+TEST_CASE("filter chain optimization: fused trim_left/numify_precision", "[filter][opt]") {
+  auto check_vm = [](std::string_view tmpl, BcUser d, std::string_view expected) {
+    auto r = injamm::engine<BcUser>(std::string(tmpl)).render(d);
+    REQUIRE(r.has_value());
+    REQUIRE(*r == expected);
+  };
+  BcUser const padded{"  hi  ", 12};
+  BcUser const custom{"xxabxx", 12};
+  check_vm("{{name | trim | left(5)}}", padded, "   hi");
+  check_vm("{{name | trim(\"x\") | left(4)}}", custom, "  ab");
+  check_vm("{{name | ltrim | rtrim | left(5)}}", padded, "   hi");
+  check_vm("{{name | trim | left(5) | upper}}", padded, "   HI");
+  check_vm("{{name | numify | precision(2)}}", BcUser{"12.5", 12}, "12.50");
+  // 既存の numify はカンマ区切りを出力し、precision は先頭数値 "1" を読む（結合後も同じ意味）
+  check_vm("{{name | numify | precision(2)}}", BcUser{"1234", 12}, "1.00");
+  check_vm("{{name | upper | numify | precision(1)}}", BcUser{"12", 12}, "12.0");
+
+  {
+    auto asm_str = injamm::engine<BcUser>("{{name | trim | left(5)}}").disassemble();
+    REQUIRE(asm_str.contains("filter_string        trim_left"));
+    REQUIRE_FALSE(asm_str.contains("filter_string        trim "));
+    REQUIRE_FALSE(asm_str.contains("filter_string        left"));
+  }
+  {
+    auto asm_str = injamm::engine<BcUser>("{{name | trim(\"x\") | left(4)}}").disassemble();
+    REQUIRE(asm_str.contains("filter_string        trim_left"));
+    REQUIRE_FALSE(asm_str.contains("filter_string        trim "));
+    REQUIRE_FALSE(asm_str.contains("filter_string        left"));
+    auto r = injamm::engine<BcUser>("{{name | trim(\"x\") | left(4)}}").render(custom);
+    REQUIRE(r.has_value());
+    REQUIRE(*r == "  ab");
+  }
+  {
+    // 空白 trim は upper と可換なので reorder 後に結合される
+    auto asm_str = injamm::engine<BcUser>("{{name | trim | left(4) | upper}}").disassemble();
+    REQUIRE(asm_str.contains("filter_string        trim_left"));
+    REQUIRE(asm_str.contains("filter_string        upper"));
+    auto const pos_upper = asm_str.find("filter_string        upper");
+    auto const pos_fused = asm_str.find("filter_string        trim_left");
+    REQUIRE(pos_upper != std::string::npos);
+    REQUIRE(pos_fused != std::string::npos);
+    REQUIRE(pos_upper < pos_fused);
+    auto r = injamm::engine<BcUser>("{{name | trim | left(4) | upper}}").render(padded);
+    REQUIRE(r.has_value());
+    REQUIRE(*r == "  HI");
+  }
+  {
+    auto asm_str = injamm::engine<BcUser>("{{name | numify | precision(2)}}").disassemble();
+    REQUIRE(asm_str.contains("filter_string        numify_precision"));
+    REQUIRE_FALSE(asm_str.contains("filter_int           numify"));
+    REQUIRE_FALSE(asm_str.contains("filter_float         precision"));
+  }
+  {
+    // NTTP パリティ
+    auto r1 = injamm::render<injamm::fixed_string("{{name | trim | left(5)}}")>(padded);
+    auto r2 = injamm::render<injamm::fixed_string("{{name | trim(\"x\") | left(4)}}")>(custom);
+    auto r3 = injamm::render<injamm::fixed_string("{{name | numify | precision(2)}}")>(BcUser{"12.5", 12});
+    auto r4 = injamm::render<injamm::fixed_string("{{name | trim | left(5) | upper}}")>(padded);
+    REQUIRE(r1.has_value());
+    REQUIRE(*r1 == "   hi");
+    REQUIRE(r2.has_value());
+    REQUIRE(*r2 == "  ab");
+    REQUIRE(r3.has_value());
+    REQUIRE(*r3 == "12.50");
+    REQUIRE(r4.has_value());
+    REQUIRE(*r4 == "   HI");
+  }
+  {
+    // v7 .bc のラウンドトリップ（結合 kind を含むバイトコードも保存/検証/復元できる）
+    for (auto [tmpl, input, expected] :
+         {std::tuple{"{{name | trim | left(5)}}", "  hi  ", "   hi"},
+          std::tuple{"{{name | numify | precision(2)}}", "12.5", "12.50"}}) {
+      auto                      eng = injamm::engine<BcUser>(std::string{tmpl});
+      std::vector<std::uint8_t> bytes;
+      REQUIRE(injamm::save_bytecode(eng.get_bytecode(), bytes) == injamm::error_code::none);
+      auto loaded = injamm::load_bytecode<BcUser>(std::span<std::uint8_t const>{bytes});
+      REQUIRE(loaded.has_value());
+      auto r = injamm::engine<BcUser>(std::move(*loaded)).render(BcUser{input, 12});
+      REQUIRE(r.has_value());
+      REQUIRE(*r == expected);
+    }
+  }
+  {
+    // 結合 kind はコンパイラ内部専用で、テンプレートのフィルタ名としては解析しない
+    for (std::string_view tmpl : {"{{name | trim_left}}", "{{name | numify_precision}}"}) {
+      auto r = injamm::engine<BcUser>(std::string{tmpl}).render(padded);
+      REQUIRE_FALSE(r.has_value());
+      REQUIRE(r.error().ec == injamm::error_code::unknown_filter);
+    }
+    auto ct = injamm::render<injamm::fixed_string("{{name | trim_left}}")>(padded);
+    REQUIRE_FALSE(ct.has_value());
+    REQUIRE(ct.error().ec == injamm::error_code::unknown_filter);
   }
 }
 

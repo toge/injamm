@@ -718,6 +718,8 @@ class bc_compiler {
         case string_filter::format:     emit(bc_opcode::filter_string, 0, static_cast<std::uint32_t>(string_filter::format), no_str); break;
         case string_filter::repeat:     emit(bc_opcode::filter_string, static_cast<std::uint32_t>(f.arg1), static_cast<std::uint32_t>(string_filter::repeat), no_str); break;
         case string_filter::urlencode:  emit(bc_opcode::filter_string, 0, static_cast<std::uint32_t>(string_filter::urlencode), no_str); break;
+        case string_filter::trim_left:  emit(bc_opcode::filter_string, static_cast<std::uint32_t>(f.arg1), static_cast<std::uint32_t>(string_filter::trim_left), lit_idx); break;
+        case string_filter::numify_precision: emit(bc_opcode::filter_string, static_cast<std::uint32_t>(f.arg1), static_cast<std::uint32_t>(string_filter::numify_precision), no_str); break;
       }
     };
     /** 混在チェーンはテンプレート記述順で発行する（filter_order が空の旧経路は従来のグループ順） */

@@ -1117,6 +1117,48 @@ TEST_CASE("ct_single_cased_filter_one_pass", "[injamm][ct][filter]") {
     REQUIRE(*rsec == "ab");
   }
   {
+    // 結合フィルタ（trim|left→trim_left、numify|precision→numify_precision）の NTTP/VM パリティ
+    using D1 = nttp_render_data<fixed_string("{{name | trim | left(5)}}"), false, false, CtCasedData>;
+    static_assert(static_cast<injamm::detail::string_filter>(D1::ct_bc.instructions[1].operand2) ==
+                  injamm::detail::string_filter::trim_left);
+    using D2 = nttp_render_data<fixed_string("{{age | numify | precision(1)}}"), false, false, CtCasedData>;
+    static_assert(static_cast<injamm::detail::string_filter>(D2::ct_bc.instructions[1].operand2) ==
+                  injamm::detail::string_filter::numify_precision);
+    CtCasedData data;
+    data.name = "  hi  ";
+    auto r1   = injamm::render<fixed_string("{{name | trim | left(5)}}")>(data);
+    injamm::engine<CtCasedData> e1("{{name | trim | left(5)}}");
+    auto v1 = e1.render(data);
+    REQUIRE(r1.has_value());
+    REQUIRE(v1.has_value());
+    REQUIRE(*r1 == *v1);
+    REQUIRE(*r1 == "   hi");
+    data.name = "xxabxx";
+    auto r2   = injamm::render<fixed_string("{{name | trim(\"x\") | left(4)}}")>(data);
+    injamm::engine<CtCasedData> e2("{{name | trim(\"x\") | left(4)}}");
+    auto v2 = e2.render(data);
+    REQUIRE(r2.has_value());
+    REQUIRE(v2.has_value());
+    REQUIRE(*r2 == *v2);
+    REQUIRE(*r2 == "  ab");
+    data.name = "  hi  ";
+    auto r3   = injamm::render<fixed_string("{{name | trim | left(5) | upper}}")>(data);
+    injamm::engine<CtCasedData> e3("{{name | trim | left(5) | upper}}");
+    auto v3 = e3.render(data);
+    REQUIRE(r3.has_value());
+    REQUIRE(v3.has_value());
+    REQUIRE(*r3 == *v3);
+    REQUIRE(*r3 == "   HI");
+    CtCasedData nums;
+    auto r4 = injamm::render<fixed_string("{{age | numify | precision(1)}}")>(nums);
+    injamm::engine<CtCasedData> e4("{{age | numify | precision(1)}}");
+    auto v4 = e4.render(nums);
+    REQUIRE(r4.has_value());
+    REQUIRE(v4.has_value());
+    REQUIRE(*r4 == *v4);
+    REQUIRE(*r4 == "3.0");
+  }
+  {
     // 非空 out + >64B escaped / バッファ再利用、raw `&`、UTF-8/NUL の VM パリティ
     CtCasedData data;
     data.name.clear();

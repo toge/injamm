@@ -708,6 +708,14 @@ consteval void compile_chunk_range(Builder& b, ct_parsed_template<N> const& chun
         case string_filter::urlencode:
           b.emit(bc_opcode::filter_string, 0, static_cast<std::uint32_t>(string_filter::urlencode), UINT32_MAX);
           break;
+        case string_filter::trim_left: {
+          auto t_idx = sf.str_arg1.empty() ? UINT32_MAX : b.add_literal({sf.str_arg1.data(), sf.str_arg1.size()});
+          b.emit(bc_opcode::filter_string, static_cast<std::uint32_t>(sf.arg1), static_cast<std::uint32_t>(string_filter::trim_left), t_idx);
+          break;
+        }
+        case string_filter::numify_precision:
+          b.emit(bc_opcode::filter_string, static_cast<std::uint32_t>(sf.arg1), static_cast<std::uint32_t>(string_filter::numify_precision), UINT32_MAX);
+          break;
         }
    };
    auto emit_filter_chain = [&](std::size_t idx) {

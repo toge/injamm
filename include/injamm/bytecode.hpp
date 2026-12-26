@@ -37,6 +37,8 @@ struct float_filter_entry {
  *           - ltrim|rtrim / rtrim|ltrim（同じ文字集合）→ trim、同種 trim の重複除去
  *           - upper/lower を可換なフィルタ（left/right/center/truncate/substr/repeat と
  *             引数なし trim/ltrim/rtrim）の前へ移動し、連続した大文字小文字変換を集約
+ *           - trim | left(n) → trim_left(n)、numify | precision(p) → numify_precision(p)
+ *             の結合種（既存 enum 末尾のコンパイラ専用 kind。v7 形式のまま）
  * @param filters 文字列フィルタ配列（要素数は filter_count 以下）
  * @param int_filters / float_filters 整数・実数フィルタ配列
  * @param order フィルタ適用順のタグ列（0=string / 1=int / 2=float）
@@ -143,7 +145,37 @@ inline constexpr void optimize_filter_chain_arrays(
     }
   }
 
-  /** 第2段: 簡約で残った大文字小文字変換を縮退系フィルタ（truncate/substr/引数なし trim 系/repeat(0以下)）
+  /** 第2段: 隣接する trim | left(n) と numify | precision(p) を 1 命令の結合フィルタへ。
+   *  簡約で新たに隣接したペアにも適用するため固定点まで繰り返す。 */
+  changed = true;
+  while (changed && n >= 2) {
+    changed = false;
+    for (std::size_t i = 0; i + 1 < n; ++i) {
+      if (seq[i].tag == 0 && seq[i + 1].tag == 0 &&
+          seq[i].s.filter == string_filter::trim && seq[i + 1].s.filter == string_filter::left) {
+        seq[i].s.filter   = string_filter::trim_left;
+        seq[i].s.arg1    = seq[i + 1].s.arg1;
+        seq[i].s.arg2    = 0;
+        seq[i].s.str_arg2 = {};
+        erase_next(i);
+        changed = true;
+        break;
+      }
+      if (seq[i].tag == 1 && seq[i + 1].tag == 2 &&
+          seq[i].i.filter == int_filter::numify && seq[i + 1].f.filter == float_filter::precision) {
+        opt_entry fused{};
+        fused.tag      = 0;
+        fused.s.filter = string_filter::numify_precision;
+        fused.s.arg1   = seq[i + 1].f.arg;
+        seq[i]         = fused;
+        erase_next(i);
+        changed = true;
+        break;
+      }
+    }
+  }
+
+  /** 第3段: 簡約で残った大文字小文字変換を縮退系フィルタ（truncate/substr/引数なし trim 系/repeat(0以下)）
    *  の後ろへ戻す。長文入力で切り詰め前に全文変換する計算量増を防ぐ。 */
   auto shrinks_input = [](string_filter_entry const& e) noexcept {
     switch (e.filter) {

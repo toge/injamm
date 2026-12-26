@@ -41,6 +41,102 @@ inline constexpr std::uint64_t _umul128(std::uint64_t ab, std::uint64_t cd, std:
 
 namespace injamm::detail {
 
+/** @brief numify フィルタ本体（VM / NTTP / 結合フィルタ numify_precision 共用） */
+constexpr void apply_numify(std::string& str) noexcept {
+  auto data = str.data();
+  auto size = str.size();
+  if (str.find('.') != std::string::npos || str.find('e') != std::string::npos || str.find('E') != std::string::npos) {
+    double val{};
+    if (auto [p, ec] = glz::fast_float::from_chars(data, data + size, val); ec == std::errc()) {
+      if (val == 0.0 && std::signbit(val)) val = 0.0;  // -0.0 の符号ビットが to_chars の出力に残るため正規化する
+      bool negative = val < 0;
+      if (negative)
+        val = -val;
+      // 丸めは全体を to_chars(fixed, prec) に任せる:
+      // 1) 旧実装は端数部を独立フォーマットしていたため 0.9999999 → "0.000000" のような
+      //    繰り上がり桁の喪失があった
+      // 2) 整数部を long long にキャストしており |val| >= 2^63 で UB だった
+      auto        dot_pos = str.find('.');
+      bool        has_frac = (val - std::floor(val)) != 0.0;
+      std::size_t prec     = 0;
+      if (has_frac) {
+        prec = 6;  // ドットを含まない入力（指数表記等）の既定
+        if (dot_pos != std::string::npos) {
+          prec = str.size() - dot_pos - 1;
+          if (prec > 6)
+            prec = 6;
+          if (prec == 0)
+            prec = 1;
+        }
+      }
+      std::array<char, 512> buf;
+      auto [ptr, ec2] = std::to_chars(buf.data(), buf.data() + buf.size(), val, std::chars_format::fixed, static_cast<int>(prec));
+      if (ec2 == std::errc()) {
+        std::string_view whole(buf.data(), static_cast<std::size_t>(ptr - buf.data()));
+        auto              dot    = whole.find('.');
+        auto              digits = whole.substr(0, dot);
+        std::string       result;
+        {
+          int int_digits = static_cast<int>(digits.size());
+          int groups     = (int_digits - 1) / 3;
+          result.resize(static_cast<std::size_t>(int_digits + groups), '\0');
+          int out_pos = static_cast<int>(result.size()) - 1;
+          int count   = 0;
+          for (int i = int_digits - 1; i >= 0; --i) {
+            result[static_cast<std::size_t>(out_pos--)] = digits[static_cast<std::size_t>(i)];
+            count++;
+            if (count % 3 == 0 && i > 0) {
+              result[static_cast<std::size_t>(out_pos--)] = ',';
+            }
+          }
+        }
+        if (dot != std::string_view::npos)
+          result += whole.substr(dot);
+        str = negative ? "-" + result : result;
+      }
+    }
+  } else {
+    long long val{};
+    if (auto [p, ec] = std::from_chars(data, data + size, val); ec == std::errc()) {
+      std::string num      = std::to_string(val);
+      bool        negative = !num.empty() && num[0] == '-';
+      if (negative)
+        num.erase(0, 1);
+      std::string result;
+      {
+        int digits = static_cast<int>(num.size());
+        int groups = (digits - 1) / 3;
+        result.resize(digits + groups, '\0');
+        int out_pos = static_cast<int>(result.size()) - 1;
+        int count   = 0;
+        for (int i = digits - 1; i >= 0; --i) {
+          result[out_pos--] = num[i];
+          count++;
+          if (count % 3 == 0 && i > 0) {
+            result[out_pos--] = ',';
+          }
+        }
+      }
+      str = negative ? "-" + result : result;
+    }
+  }
+}
+
+/** @brief precision フィルタ本体（VM / NTTP / 結合フィルタ numify_precision 共用） */
+constexpr void apply_precision(std::string& str, int arg) noexcept {
+  double val{};
+  if (auto [p, ec] = glz::fast_float::from_chars(str.data(), str.data() + str.size(), val); ec == std::errc()) {
+    int prec = static_cast<int>(arg);
+    if (prec < 0) prec = 0;
+    if (prec > max_float_precision) prec = max_float_precision;
+    std::array<char, 512> buf;
+    auto [ptr, ec2] = std::to_chars(buf.data(), buf.data() + buf.size(), val, std::chars_format::fixed, prec);
+    if (ec2 == std::errc()) {
+      str.assign(buf.data(), ptr - buf.data());
+    }
+  }
+}
+
 /**
  * @brief 文字列フィルタを適用する
  * @param str 対象の文字列
@@ -146,6 +242,24 @@ namespace injamm::detail {
     }
     break;
   }
+  case string_filter::trim_left: {
+    /** 結合フィルタ: trim（entry.str_arg1）→ left(entry.arg1) */
+    auto const trim_entry = string_filter_entry{string_filter::trim, 0, 0, entry.str_arg1, {}};
+    if (auto r = apply_string_filter(str, trim_entry); !r) return r;
+    auto width = entry.arg1;
+    if (width > 0) {
+      if (width > max_string_pad_width) width = max_string_pad_width;
+      if (str.size() < static_cast<std::size_t>(width)) {
+        str.insert(0, static_cast<std::size_t>(width) - str.size(), ' ');
+      }
+    }
+    break;
+  }
+  case string_filter::numify_precision:
+    /** 結合フィルタ: numify → precision（entry.arg1 は小数点以下桁数） */
+    apply_numify(str);
+    apply_precision(str, entry.arg1);
+    break;
   case string_filter::left: {
     auto width = entry.arg1;
     if (width <= 0) break;
@@ -433,83 +547,7 @@ namespace injamm::detail {
     break;
   }
   case int_filter::numify: {
-    auto data = str.data();
-    auto size = str.size();
-    if (str.find('.') != std::string::npos || str.find('e') != std::string::npos || str.find('E') != std::string::npos) {
-      double val{};
-      if (auto [p, ec] = glz::fast_float::from_chars(data, data + size, val); ec == std::errc()) {
-        if (val == 0.0 && std::signbit(val)) val = 0.0;  // -0.0 の符号ビットが to_chars の出力に残るため正規化する
-        bool negative = val < 0;
-        if (negative)
-          val = -val;
-        // 丸めは全体を to_chars(fixed, prec) に任せる:
-        // 1) 旧実装は端数部を独立フォーマットしていたため 0.9999999 → "0.000000" のような
-        //    繰り上がり桁の喪失があった
-        // 2) 整数部を long long にキャストしており |val| >= 2^63 で UB だった
-        auto        dot_pos = str.find('.');
-        bool        has_frac = (val - std::floor(val)) != 0.0;
-        std::size_t prec     = 0;
-        if (has_frac) {
-          prec = 6;  // ドットを含まない入力（指数表記等）の既定
-          if (dot_pos != std::string::npos) {
-            prec = str.size() - dot_pos - 1;
-            if (prec > 6)
-              prec = 6;
-            if (prec == 0)
-              prec = 1;
-          }
-        }
-        std::array<char, 512> buf;
-        auto [ptr, ec2] = std::to_chars(buf.data(), buf.data() + buf.size(), val, std::chars_format::fixed, static_cast<int>(prec));
-        if (ec2 == std::errc()) {
-          std::string_view whole(buf.data(), static_cast<std::size_t>(ptr - buf.data()));
-          auto              dot    = whole.find('.');
-          auto              digits = whole.substr(0, dot);
-          std::string       result;
-          {
-            int int_digits = static_cast<int>(digits.size());
-            int groups     = (int_digits - 1) / 3;
-            result.resize(static_cast<std::size_t>(int_digits + groups), '\0');
-            int out_pos = static_cast<int>(result.size()) - 1;
-            int count   = 0;
-            for (int i = int_digits - 1; i >= 0; --i) {
-              result[static_cast<std::size_t>(out_pos--)] = digits[static_cast<std::size_t>(i)];
-              count++;
-              if (count % 3 == 0 && i > 0) {
-                result[static_cast<std::size_t>(out_pos--)] = ',';
-              }
-            }
-          }
-          if (dot != std::string_view::npos)
-            result += whole.substr(dot);
-          str = negative ? "-" + result : result;
-        }
-      }
-    } else {
-      long long val{};
-      if (auto [p, ec] = std::from_chars(data, data + size, val); ec == std::errc()) {
-        std::string num      = std::to_string(val);
-        bool        negative = !num.empty() && num[0] == '-';
-        if (negative)
-          num.erase(0, 1);
-        std::string result;
-        {
-          int digits = static_cast<int>(num.size());
-          int groups = (digits - 1) / 3;
-          result.resize(digits + groups, '\0');
-          int out_pos = static_cast<int>(result.size()) - 1;
-          int count   = 0;
-          for (int i = digits - 1; i >= 0; --i) {
-            result[out_pos--] = num[i];
-            count++;
-            if (count % 3 == 0 && i > 0) {
-              result[out_pos--] = ',';
-            }
-          }
-        }
-        str = negative ? "-" + result : result;
-      }
-    }
+    apply_numify(str);
     break;
   }
   case int_filter::is_neg: {
@@ -782,17 +820,7 @@ namespace injamm::detail {
 [[nodiscard]] constexpr std::expected<void, error_ctx> apply_float_filter(std::string& str, float_filter_entry const& entry) {
   switch (entry.filter) {
   case float_filter::precision: {
-    double val{};
-    if (auto [p, ec] = glz::fast_float::from_chars(str.data(), str.data() + str.size(), val); ec == std::errc()) {
-      int prec = static_cast<int>(entry.arg);
-      if (prec < 0) prec = 0;
-      if (prec > max_float_precision) prec = max_float_precision;
-      std::array<char, 512> buf;
-      auto [ptr, ec2] = std::to_chars(buf.data(), buf.data() + buf.size(), val, std::chars_format::fixed, prec);
-      if (ec2 == std::errc()) {
-        str.assign(buf.data(), ptr - buf.data());
-      }
-    }
+    apply_precision(str, entry.arg);
     break;
   }
   case float_filter::round: {

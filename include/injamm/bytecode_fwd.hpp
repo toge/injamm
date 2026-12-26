@@ -79,7 +79,11 @@ enum class string_filter : std::uint8_t {
   pluralize,
   format,
   repeat,
-  urlencode
+  urlencode,
+  /** コンパイラ最適化専用の結合フィルタ（ユーザー構文からは解析しない）: trim | left(n) */
+  trim_left,
+  /** コンパイラ最適化専用の結合フィルタ（ユーザー構文からは解析しない）: numify | precision(p) */
+  numify_precision
 };
 
 enum class int_filter : std::uint8_t {

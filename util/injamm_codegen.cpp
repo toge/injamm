@@ -3751,6 +3751,12 @@ class code_generator {
       case injamm::detail::string_filter::format:     emit("filter_format(_filtered);"); break;
       case injamm::detail::string_filter::repeat:     emit("filter_repeat(_filtered, " + arg + ");"); break;
       case injamm::detail::string_filter::urlencode:  emit("filter_urlencode(_filtered);"); break;
+      case injamm::detail::string_filter::trim_left:
+        emit("filter_trim_left(_filtered, " + arg + ", " + (lit1.empty() ? "\"\"" : lit1) + ");");
+        break;
+      case injamm::detail::string_filter::numify_precision:
+        emit("filter_numify_precision(_filtered, " + arg + ");");
+        break;
       }
     }
     else if (op == bc::opcode::filter_int) {

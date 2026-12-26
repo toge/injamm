@@ -336,6 +336,7 @@ auto r = eng.render(User{"Alice", 30});
 > - v1–v6 の `.bc` に対する互換読み込み・自動変換は提供しません。**既存の `.bc` はテンプレートから再生成してください**
 > - 検証は 3 reader 共通（命令グラフ構造・**ジャンプ先は命令数未満（`target < instruction_count`）**・**非空 graph と最終命令ただ 1 つの halt**・block 対応と **closer（`emit_end`/`emit_endif`/`emit_else`）の対応整合**・**else を持たない section の else ジャンプ先 0**・到達可能性・比較 payload・`root_fallback` 値域・`binding_first` 復元・**partial の `has_bc` フラグ（実体のある空 partial は拒否。null プレースホルダは到達可能な `call_partial` から参照されない場合だけ許容し、参照された null partial は拒否）**・**filter_order のタグ別件数と filter 件数の一致**・**filter 命令列と var_ref メタデータの一致（種別・引数・リテラル値。`replace`/`pluralize` は空 str1 でも 2 literal 必須。孤立した filter 命令も拒否）**・**resolve_filtered を伴わない単独の `emit_filtered*` / `emit_if_filtered`**・**`emit_at_section` / `emit_at_inverted` の `emit_else`**・**`is_size_ref` と `this` / `binding_first` の矛盾**・**`is_simple` と `this_` / 非明示 root fallback の組み合わせ**・**64bit 整数比較リテラルの先頭ゼロ**・literal/命令数上限・`literal_total_size` 一致・末尾未消費バイト）で、改竄や不正な .bc は `syntax_error` / `type_mismatch` で拒否されます
 > - C++ API・テンプレート構文は v6 から変更ありません
+> - コンパイラ最適化として `trim | left(n)` と `numify | precision(p)` を内部結合 kind（`trim_left` / `numify_precision`）1 命令にまとめます。バージョンは v7 のままで、既存の v7 `.bc` は新リーダーでそのまま読み込めます。一方、結合 kind を含む新しい `.bc` を旧 v7 リーダーに渡すと `syntax_error` になるため、`.bc` は生成したライブラリと同じバージョンで利用してください（結合 kind はテンプレートのフィルタ名としては使えず `unknown_filter`）
 > - `partial_entries` は同名エントリ（`local` / 非 `local` 等）を保持できます。VM / AOT とも `call_partial` はエントリインデックスで解決し、公開 `render_partial<"name">` は `!local` の先頭一致エントリのみを名前解決します（issue #79）
 
 ### 10. CLI ツール（`injamm_bc` / `injamm_codegen`）
