@@ -4773,6 +4773,7 @@ TEST_CASE("filter chain optimization: fused trim_left/numify_precision", "[filte
     // v7 .bc のラウンドトリップ（結合 kind を含むバイトコードも保存/検証/復元できる）
     for (auto [tmpl, input, expected] :
          {std::tuple{"{{name | trim | left(5)}}", "  hi  ", "   hi"},
+          std::tuple{"{{name | trim(\"x\") | left(4)}}", "xxabxx", "  ab"},
           std::tuple{"{{name | numify | precision(2)}}", "12.5", "12.50"}}) {
       auto                      eng = injamm::engine<BcUser>(std::string{tmpl});
       std::vector<std::uint8_t> bytes;
@@ -4794,6 +4795,53 @@ TEST_CASE("filter chain optimization: fused trim_left/numify_precision", "[filte
     auto ct = injamm::render<injamm::fixed_string("{{name | trim_left}}")>(padded);
     REQUIRE_FALSE(ct.has_value());
     REQUIRE(ct.error().ec == injamm::error_code::unknown_filter);
+    auto ct2 = injamm::render<injamm::fixed_string("{{name | numify_precision}}")>(padded);
+    REQUIRE_FALSE(ct2.has_value());
+    REQUIRE(ct2.error().ec == injamm::error_code::unknown_filter);
+  }
+  {
+    // 改竄 .bc の検証: trim_left の literal 範囲・種別上限・str_arg1 不一致を拒否する
+    auto expect_bad_load = [&](auto&& mutate) {
+      injamm::engine<BcUser> eng("{{name | trim(\"x\") | left(4)}}");
+      auto bc = eng.get_bytecode();
+      mutate(bc);
+      std::vector<std::uint8_t> bytes;
+      REQUIRE(injamm::save_bytecode(bc, bytes) == injamm::error_code::none);
+      auto loaded = injamm::load_bytecode<BcUser>(std::span<std::uint8_t const>{bytes});
+      REQUIRE_FALSE(loaded.has_value());
+      CHECK(loaded.error().ec == injamm::error_code::syntax_error);
+    };
+    auto trim_left_idx = [](injamm::detail::bytecode const& b) {
+      for (std::size_t i = 0; i < b.instructions.size(); ++i) {
+        auto const& inst = b.instructions[i];
+        if (inst.op == injamm::detail::bc_opcode::filter_string &&
+            static_cast<injamm::detail::string_filter>(inst.operand2) == injamm::detail::string_filter::trim_left)
+          return i;
+      }
+      return std::size_t{9999};
+    };
+    expect_bad_load([&](injamm::detail::bytecode& bc) {
+      auto i = trim_left_idx(bc);
+      REQUIRE(i < bc.instructions.size());
+      bc.instructions[i].operand3 = 9999;
+    });
+    expect_bad_load([&](injamm::detail::bytecode& bc) {
+      auto i = trim_left_idx(bc);
+      REQUIRE(i < bc.instructions.size());
+      bc.literals.push_back("y");
+      bc.literal_total_size += 1;
+      bc.instructions[i].operand3 = static_cast<std::uint32_t>(bc.literals.size() - 1);
+    });
+    expect_bad_load([&](injamm::detail::bytecode& bc) {
+      auto i = trim_left_idx(bc);
+      REQUIRE(i < bc.instructions.size());
+      bc.instructions[i].operand3 = UINT32_MAX;
+    });
+    expect_bad_load([&](injamm::detail::bytecode& bc) {
+      auto i = trim_left_idx(bc);
+      REQUIRE(i < bc.instructions.size());
+      bc.instructions[i].operand2 = 24;
+    });
   }
 }
 

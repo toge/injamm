@@ -42,6 +42,8 @@ struct float_filter_entry {
  * @param filters 文字列フィルタ配列（要素数は filter_count 以下）
  * @param int_filters / float_filters 整数・実数フィルタ配列
  * @param order フィルタ適用順のタグ列（0=string / 1=int / 2=float）
+ * @note 各出力配列は少なくとも `total` 件（呼び出し側の最大チェーン長）を格納できる容量が必要。
+ *       結合は 2 件を 1 件の string フィルタへ置き換えるため、string 件数は `total` を超えない。
  */
 inline constexpr std::size_t max_filter_chain_len = 12;
 

@@ -87,6 +87,7 @@
 #include "case_cased_upper.hpp"
 #include "case_cased_lower_raw.hpp"
 #include "case_filter_trim_left.hpp"
+#include "case_filter_trim_left_chars.hpp"
 #include "case_filter_numify_precision.hpp"
 #include "case_if_filter_negated.hpp"
 #include "case_filter_div_zero.hpp"
@@ -699,6 +700,10 @@ int main() {
     fused.name = "  hi  ";
     live_expect_check("filter trim_left", "{{name | trim | left(5)}}", "   hi", fused,
       [](auto const& data) { return generated::case_filter_trim_left(data); });
+    CaseData fused_chars = d;
+    fused_chars.name = "xxabxx";
+    live_expect_check("filter trim_left chars", "{{name | trim(\"x\") | left(4)}}", "  ab", fused_chars,
+      [](auto const& data) { return generated::case_filter_trim_left_chars(data); });
     live_expect_check("filter numify_precision", "{{numeric | numify | precision(1)}}", "30.0", d,
       [](auto const& data) { return generated::case_filter_numify_precision(data); });
   }

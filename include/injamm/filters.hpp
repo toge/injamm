@@ -42,7 +42,7 @@ inline constexpr std::uint64_t _umul128(std::uint64_t ab, std::uint64_t cd, std:
 namespace injamm::detail {
 
 /** @brief numify フィルタ本体（VM / NTTP / 結合フィルタ numify_precision 共用） */
-constexpr void apply_numify(std::string& str) noexcept {
+constexpr void apply_numify(std::string& str) {
   auto data = str.data();
   auto size = str.size();
   if (str.find('.') != std::string::npos || str.find('e') != std::string::npos || str.find('E') != std::string::npos) {
@@ -123,7 +123,7 @@ constexpr void apply_numify(std::string& str) noexcept {
 }
 
 /** @brief precision フィルタ本体（VM / NTTP / 結合フィルタ numify_precision 共用） */
-constexpr void apply_precision(std::string& str, int arg) noexcept {
+constexpr void apply_precision(std::string& str, int arg) {
   double val{};
   if (auto [p, ec] = glz::fast_float::from_chars(str.data(), str.data() + str.size(), val); ec == std::errc()) {
     int prec = static_cast<int>(arg);
@@ -133,6 +133,29 @@ constexpr void apply_precision(std::string& str, int arg) noexcept {
     auto [ptr, ec2] = std::to_chars(buf.data(), buf.data() + buf.size(), val, std::chars_format::fixed, prec);
     if (ec2 == std::errc()) {
       str.assign(buf.data(), ptr - buf.data());
+    }
+  }
+}
+
+/** @brief trim フィルタ本体（Python 準拠 strip 系。VM / NTTP / 結合フィルタ trim_left 共用） */
+constexpr void apply_trim(std::string& str, std::string_view chars) {
+  if (chars.empty()) {
+    auto start = str.find_first_not_of(" \t\n\r\v\f");
+    if (start == std::string::npos) {
+      str.clear();
+    } else {
+      auto end = str.find_last_not_of(" \t\n\r\v\f");
+      str.erase(end + 1);
+      str.erase(0, start);
+    }
+  } else {
+    auto start = str.find_first_not_of(chars);
+    if (start == std::string::npos) {
+      str.clear();
+    } else {
+      auto end = str.find_last_not_of(chars);
+      str.erase(end + 1);
+      str.erase(0, start);
     }
   }
 }
@@ -184,26 +207,7 @@ constexpr void apply_precision(std::string& str, int arg) noexcept {
     break;
   }
   case string_filter::trim: {
-    // Python 準拠: 引数省略時は空白文字集合（space/tab/LF/CR/VT/FF）、引数指定時はその文字集合を除去
-    if (entry.str_arg1.empty()) {
-      auto start = str.find_first_not_of(" \t\n\r\v\f");
-      if (start == std::string::npos) {
-        str.clear();
-      } else {
-        auto end = str.find_last_not_of(" \t\n\r\v\f");
-        str.erase(end + 1);
-        str.erase(0, start);
-      }
-    } else {
-      auto start = str.find_first_not_of(entry.str_arg1);
-      if (start == std::string::npos) {
-        str.clear();
-      } else {
-        auto end = str.find_last_not_of(entry.str_arg1);
-        str.erase(end + 1);
-        str.erase(0, start);
-      }
-    }
+    apply_trim(str, entry.str_arg1);
     break;
   }
   case string_filter::ltrim: {
@@ -244,8 +248,7 @@ constexpr void apply_precision(std::string& str, int arg) noexcept {
   }
   case string_filter::trim_left: {
     /** 結合フィルタ: trim（entry.str_arg1）→ left(entry.arg1) */
-    auto const trim_entry = string_filter_entry{string_filter::trim, 0, 0, entry.str_arg1, {}};
-    if (auto r = apply_string_filter(str, trim_entry); !r) return r;
+    apply_trim(str, entry.str_arg1);
     auto width = entry.arg1;
     if (width > 0) {
       if (width > max_string_pad_width) width = max_string_pad_width;

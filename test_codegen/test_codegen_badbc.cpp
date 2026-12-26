@@ -1588,6 +1588,9 @@ int main(int argc, char** argv) {
   failures += run_ok_forbidden_case(cli, "{{name | trim | left(5)}}",
                                     "trim|left fused to trim_left helper",
                                     "filter_trim_left(_filtered, 5, \"\")", "filter_trim(_filtered");
+  failures += run_ok_forbidden_case(cli, "{{name | trim(\"x\") | left(4)}}",
+                                    "trim(chars)|left fused to trim_left helper",
+                                    "filter_trim_left(_filtered, 4, \"x\")", "filter_trim(_filtered");
   failures += run_ok_forbidden_case(cli, "{{numeric | numify | precision(1)}}",
                                     "numify|precision fused to numify_precision helper",
                                     "filter_numify_precision(_filtered, 1)", "filter_int_numify(_filtered)");

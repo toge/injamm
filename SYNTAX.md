@@ -1049,7 +1049,7 @@ auto r = injamm::render<injamm::fixed_string(
 
 1つのプレースホルダに適用できるフィルターは最大 **4 つ**、1つのセクションに適用できるセクションフィルタも最大 **4 つ**です。
 
-コンパイラは意味を変えずにフィルタチェーンを簡約・結合します（例: `upper | lower → lower`、`ltrim | rtrim → trim`、`left(10) | upper → upper | left(10)`、`trim | left(n) → trim_left`、`numify | precision(p) → numify_precision`）。`trim_left` / `numify_precision` はコンパイラ内部専用の結合 kind で、テンプレートに直接書くと `unknown_filter` になります。最大フィルタ数的判定は最適化前のパース時に行われます。
+コンパイラは意味を変えずにフィルタチェーンを簡約・結合します（例: `upper | lower → lower`、`ltrim | rtrim → trim`、`left(10) | upper → upper | left(10)`、`trim | left(n) → trim_left`、`numify | precision(p) → numify_precision`）。`trim_left` / `numify_precision` はコンパイラ内部専用の結合 kind で、テンプレートに直接書くと `unknown_filter` になります。最大フィルタ数の判定は最適化前のパース時に行われます。
 
 ---
 
