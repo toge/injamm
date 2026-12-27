@@ -97,8 +97,11 @@ private:
 template <class T>
 class engine {
   detail::bytecode bc_;
-  /** @brief 前回レンダリングの出力サイズ（次回 reserve のヒント。relaxed で十分） */
-  mutable std::atomic<std::size_t> last_size_{0};
+  /** @brief 前回レンダリングの出力サイズ（次回 reserve のヒント。relaxed で十分）
+   *  @details 複数スレッドで同一 engine を共有したときの false sharing を避けるため
+   *           専用キャッシュラインに置く（64B 分離。Apple Silicon 等の 128B ラインでは
+   *           bc_ と部分的に同居し得るが、増加即時・減少間引きで書き込みを抑える）。 */
+  alignas(64) mutable std::atomic<std::size_t> last_size_{0};
 
   public:
   engine() = delete;
@@ -163,9 +166,17 @@ class engine {
       return std::unexpected(bc_.error);
     }
     /** 前回の実測出力サイズを reserve ヒントとして渡し、レンダリング中の再確保を防ぐ */
-    auto r = detail::bc_execute(bc_, value, last_size_.load(std::memory_order_relaxed));
+    auto const prev = last_size_.load(std::memory_order_relaxed);
+    auto       r    = detail::bc_execute(bc_, value, prev);
     if (r) {
-      last_size_.store(r->size(), std::memory_order_relaxed);
+      auto const cur = r->size();
+      /** 共有キャッシュラインへの毎回の書き込みを抑えるため、増加時は即時・減少時は
+       *  25% を超えるときだけ更新する（増加を間引くと安定後も再確保が起き続ける）。
+       *  大小混在の並列ワークロードでは縮小更新が起き得るが、bc_ とは別ラインで
+       *  従来の false sharing より悪化はしない。 */
+      if (cur > prev || cur < prev - prev / 4) {
+        last_size_.store(cur, std::memory_order_relaxed);
+      }
     }
     return r;
   }
