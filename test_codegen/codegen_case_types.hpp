@@ -31,6 +31,45 @@ struct CaseStructSectionData {
   CaseStructSectionSub sub{};
 };
 
+/** @brief reflectable struct の異種フィールド・制御・apply 系 parity 用 */
+struct CaseReflectSub {
+  std::string first{"one"};
+  int         count{2};
+  bool        enabled{true};
+  double      ratio{1.5};
+  std::string last{"end"};
+};
+
+struct CaseEmptyReflect {};
+
+/** @brief forward_iterable かつ reflectable（要素反復優先の確認用） */
+struct CaseIterReflect {
+  using value_type = std::string;
+  std::vector<std::string> elems{"a", "b", "c"};
+  std::string              label{"L"};
+  auto                     begin() const { return elems.begin(); }
+  auto                     end() const { return elems.end(); }
+};
+
+/** @brief vector_like かつ reflectable（要素反復優先の確認用） */
+struct CaseVecReflect {
+  using value_type = std::string;
+  std::vector<std::string> elems{"x", "y", "z"};
+  std::string              label{"V"};
+  auto                     begin() const { return elems.begin(); }
+  auto                     end() const { return elems.end(); }
+  auto                     size() const { return elems.size(); }
+  bool                     empty() const { return elems.empty(); }
+  auto const&              operator[](std::size_t i) const { return elems[i]; }
+};
+
+struct CaseReflectSectionData {
+  CaseReflectSub   sub{};
+  CaseEmptyReflect empty{};
+  CaseIterReflect  iter{};
+  CaseVecReflect   vec{};
+};
+
 /** @brief AOT 真偽評価（unique_ptr 等の未対応型は VM と同じく偽/空）用 */
 struct CaseTruthyPtrData {
   std::unique_ptr<int> p;

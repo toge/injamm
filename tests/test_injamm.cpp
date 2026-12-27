@@ -4557,6 +4557,154 @@ TEST_CASE("VM and NTTP enforce the four-filter limit", "[filter][parity]") {
   check.operator()<"{{&name | upper | lower | upper | lower | upper}}">(std::nullopt);
 }
 
+struct BcReflectSub {
+  std::string first{"one"};
+  int         count{2};
+  bool        enabled{true};
+  double      ratio{1.5};
+  std::string last{"end"};
+};
+template <>
+struct glz::meta<BcReflectSub> {
+  static constexpr auto value = glz::object("first", &BcReflectSub::first, "count", &BcReflectSub::count,
+                                            "enabled", &BcReflectSub::enabled, "ratio", &BcReflectSub::ratio,
+                                            "last", &BcReflectSub::last);
+};
+
+struct BcEmptyReflect {};
+template <>
+struct glz::meta<BcEmptyReflect> {
+  static constexpr auto value = glz::object();
+};
+
+struct BcIterReflect {
+  using value_type = std::string;
+  std::vector<std::string> elems{"a", "b", "c"};
+  std::string              label{"L"};
+  auto                     begin() const { return elems.begin(); }
+  auto                     end() const { return elems.end(); }
+};
+template <>
+struct glz::meta<BcIterReflect> {
+  static constexpr auto value = glz::object("elems", &BcIterReflect::elems, "label", &BcIterReflect::label);
+};
+
+struct BcVecReflect {
+  using value_type = std::string;
+  std::vector<std::string> elems{"x", "y", "z"};
+  std::string              label{"V"};
+  auto                     begin() const { return elems.begin(); }
+  auto                     end() const { return elems.end(); }
+  auto                     size() const { return elems.size(); }
+  bool                     empty() const { return elems.empty(); }
+  auto const&              operator[](std::size_t i) const { return elems[i]; }
+};
+template <>
+struct glz::meta<BcVecReflect> {
+  static constexpr auto value = glz::object("elems", &BcVecReflect::elems, "label", &BcVecReflect::label);
+};
+
+struct BcReflectSectionData {
+  BcReflectSub    sub;
+  BcEmptyReflect  empty;
+  BcIterReflect   iter;
+  BcVecReflect    vec;
+};
+template <>
+struct glz::meta<BcReflectSectionData> {
+  static constexpr auto value = glz::object("sub", &BcReflectSectionData::sub, "empty", &BcReflectSectionData::empty,
+                                            "iter", &BcReflectSectionData::iter, "vec", &BcReflectSectionData::vec);
+};
+
+TEST_CASE("reflectable struct and iterable-reflectable section parity", "[struct][parity]") {
+  BcReflectSectionData const d;
+  auto check_vm = [&](std::string_view tmpl, BcReflectSectionData const& data, std::string_view expected) {
+    auto r = injamm::engine<BcReflectSectionData>(std::string(tmpl)).render(data);
+    REQUIRE(r.has_value());
+    REQUIRE(*r == expected);
+  };
+  auto check_ct = [&]<injamm::fixed_string Tmpl>(BcReflectSectionData const& data, std::string_view expected) {
+    auto r = injamm::render<Tmpl>(data);
+    REQUIRE(r.has_value());
+    REQUIRE(*r == expected);
+  };
+
+  check_vm("{{#sub}}{{loop.key}}={{this}};{{/sub}}", d, "first=one;count=2;enabled=true;ratio=1.5;last=end;");
+  check_ct.operator()<"{{#sub}}{{loop.key}}={{this}};{{/sub}}">(
+      d, "first=one;count=2;enabled=true;ratio=1.5;last=end;");
+
+  check_vm("{{#sub}}{{loop.index}}/{{loop.size}}:{{loop.key | upper}}={{this}};{{/sub}}", d,
+           "0/5:FIRST=one;1/5:COUNT=2;2/5:ENABLED=true;3/5:RATIO=1.5;4/5:LAST=end;");
+  check_ct.operator()<"{{#sub}}{{loop.index}}/{{loop.size}}:{{loop.key | upper}}={{this}};{{/sub}}">(
+      d, "0/5:FIRST=one;1/5:COUNT=2;2/5:ENABLED=true;3/5:RATIO=1.5;4/5:LAST=end;");
+
+  check_vm("{{#sub}}{{#loop.key}}K{{else}}E{{/loop.key}}{{this}};{{/sub}}", d, "Kone;K2;Ktrue;K1.5;Kend;");
+  check_ct.operator()<"{{#sub}}{{#loop.key}}K{{else}}E{{/loop.key}}{{this}};{{/sub}}">(
+      d, "Kone;K2;Ktrue;K1.5;Kend;");
+
+  check_vm("{{#sub}}{{#if loop.index == 1}}{{#continue}}{{/if}}{{loop.key}},{{/sub}}", d,
+           "first,enabled,ratio,last,");
+  check_ct.operator()<"{{#sub}}{{#if loop.index == 1}}{{#continue}}{{/if}}{{loop.key}},{{/sub}}">(d, "first,enabled,ratio,last,");
+
+  check_vm("{{#sub | take(3) | skip(1)}}{{loop.key}}:{{this}};{{/sub}}", d, "count:2;enabled:true;");
+  check_ct.operator()<"{{#sub | take(3) | skip(1)}}{{loop.key}}:{{this}};{{/sub}}">(d, "count:2;enabled:true;");
+
+  check_vm("{{#sub | reverse | take(2)}}{{loop.key}}={{this}};{{/sub}}", d, "last=end;ratio=1.5;");
+  check_ct.operator()<"{{#sub | reverse | take(2)}}{{loop.key}}={{this}};{{/sub}}">(d, "last=end;ratio=1.5;");
+
+  check_vm("{{#sub | take_last(2)}}{{loop.key}},{{/sub}}", d, "ratio,last,");
+  check_ct.operator()<"{{#sub | take_last(2)}}{{loop.key}},{{/sub}}">(d, "ratio,last,");
+
+  check_vm("{{#sub | skip_last(2)}}{{loop.key}},{{/sub}}", d, "first,count,enabled,");
+  check_ct.operator()<"{{#sub | skip_last(2)}}{{loop.key}},{{/sub}}">(d, "first,count,enabled,");
+
+  check_vm("{{#sub | join(\",\")}}{{this}}{{/sub}}", d, "one,2,true,1.5,end");
+  check_ct.operator()<"{{#sub | join(\",\")}}{{this}}{{/sub}}">(
+      d, "one,2,true,1.5,end");
+
+  check_vm("{{#sub}}{{loop.index}}{{#if loop.index == 1}}{{#break}}{{/if}},{{/sub}}", d, "0,1");
+  check_ct.operator()<"{{#sub}}{{loop.index}}{{#if loop.index == 1}}{{#break}}{{/if}},{{/sub}}">(d, "0,1");
+
+  check_vm("{{#empty}}X{{else}}E{{/empty}}|{{^empty}}I{{else}}N{{/empty}}|{{#if empty}}Y{{else}}N{{/if}}", d,
+           "|N|N");
+  check_ct.operator()<"{{#empty}}X{{else}}E{{/empty}}|{{^empty}}I{{else}}N{{/empty}}|{{#if empty}}Y{{else}}N{{/if}}">(
+      d, "|N|N");
+
+  BcReflectSectionData changed = d;
+  changed.sub.first            = "changed";
+  changed.sub.count            = 42;
+  changed.sub.enabled          = false;
+  changed.sub.ratio            = 2.25;
+  changed.sub.last             = "fin";
+  check_vm("{{#sub}}{{loop.key}}={{this}};{{/sub}}", changed,
+           "first=changed;count=42;enabled=false;ratio=2.25;last=fin;");
+
+  auto const iter_tmpl =
+      "{{#iter}}{{loop.index}}:{{this}};{{/iter}}|{{#iter | take(2)}}{{this}}{{/iter}}|"
+      "{{#if iter}}Y{{else}}N{{/if}}|{{^iter}}I{{else}}N{{/iter}}|{{iter.size}}";
+  check_vm(iter_tmpl, d, "0:a;1:b;2:c;|ab|N|N|3");
+  check_ct.operator()<"{{#iter}}{{loop.index}}:{{this}};{{/iter}}|{{#iter | take(2)}}{{this}}{{/iter}}|"
+      "{{#if iter}}Y{{else}}N{{/if}}|{{^iter}}I{{else}}N{{/iter}}|{{iter.size}}">(
+      d, "0:a;1:b;2:c;|ab|N|N|3");
+
+  auto const vec_tmpl =
+      "{{#vec}}{{loop.index}}:{{this}};{{/vec}}|{{#vec | take(2)}}{{this}}{{/vec}}|"
+      "{{#if vec}}Y{{else}}N{{/if}}|{{^vec}}I{{else}}N{{/vec}}|{{vec.size}}";
+  check_vm(vec_tmpl, d, "0:x;1:y;2:z;|xy|Y|N|3");
+  check_ct.operator()<"{{#vec}}{{loop.index}}:{{this}};{{/vec}}|{{#vec | take(2)}}{{this}}{{/vec}}|"
+      "{{#if vec}}Y{{else}}N{{/if}}|{{^vec}}I{{else}}N{{/vec}}|{{vec.size}}">(d, "0:x;1:y;2:z;|xy|Y|N|3");
+
+  BcReflectSectionData empty_iters = d;
+  empty_iters.iter.elems.clear();
+  empty_iters.vec.elems.clear();
+  check_vm(iter_tmpl, empty_iters, "||N|I|0");
+  check_ct.operator()<"{{#iter}}{{loop.index}}:{{this}};{{/iter}}|{{#iter | take(2)}}{{this}}{{/iter}}|"
+      "{{#if iter}}Y{{else}}N{{/if}}|{{^iter}}I{{else}}N{{/iter}}|{{iter.size}}">(empty_iters, "||N|I|0");
+  check_vm(vec_tmpl, empty_iters, "||N|I|0");
+  check_ct.operator()<"{{#vec}}{{loop.index}}:{{this}};{{/vec}}|{{#vec | take(2)}}{{this}}{{/vec}}|"
+      "{{#if vec}}Y{{else}}N{{/if}}|{{^vec}}I{{else}}N{{/vec}}|{{vec.size}}">(empty_iters, "||N|I|0");
+}
+
 TEST_CASE("engine copy/move and cacheline alignment for size hint", "[engine][perf]") {
   static_assert(alignof(injamm::engine<BcUser>) >= 64);
   BcUser const d{"hello", 30};

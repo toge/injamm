@@ -1072,6 +1072,10 @@ int main(int argc, char** argv) {
     "loop.key (map iteration key)");
   failures += run_reject_case(
     cli,
+    "{{#sub}}{{loop.key}}{{/sub}}",
+    "reflectable struct loop.key (map iteration key)");
+  failures += run_reject_case(
+    cli,
     "{{#m}}{{#if loop.key}}K{{else}}N{{/if}}{{/m}}",
     "if loop.key (map iteration key)");
   failures += run_reject_case(

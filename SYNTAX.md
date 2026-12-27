@@ -658,7 +658,7 @@ auto r = injamm::render<injamm::fixed_string(
 | `{{loop.is_last}}`  | 最後の要素なら `true`        | `true` / `false` |
 | `{{loop.is_even}}`  | 偶数インデックスなら `true`  | `true` / `false` |
 | `{{loop.is_odd}}`   | 奇数インデックスなら `true`  | `true` / `false` |
-| `{{loop.key}}`      | 現在のキー名（マップ反復時） | `"alice"`        |
+| `{{loop.key}}`      | 現在のキー名（マップ反復時）またはフィールド名（reflectable struct 反復時） | `"alice"`        |
 | `{{loop.parent.*}}` | 親ループの loop 変数         | `{{loop.parent.index}}` |
 
 ループ変数は通常の変数と同様に `{{{loop.index}}}` / `{{&loop.key}}` の生出力や
@@ -666,7 +666,7 @@ auto r = injamm::render<injamm::fixed_string(
 （`loop.parent.*` も同様）。VM / NTTP で動作し、AOT でも既知の `loop.*` / `loop.parent.*`
 （`loop.key` 系を除く）は動作します。
 
-> **AOT (injamm_codegen) の制約**: `{{loop.key}}` と `{{loop.parent.key}}` はマップ反復キーが
+> **AOT (injamm_codegen) の制約**: `{{loop.key}}` と `{{loop.parent.key}}` は反復キー（マップのキーおよび reflectable struct のフィールド名）が
 > 生成コードのループ文脈に存在しないため AOT 未対応です。emit・if・比較の右辺を含む全命令種別で
 > 生成時に明確なエラーで拒否されるため、これらのテンプレートは VM (`injamm::engine`) /
 > NTTP (`render<"...">`) を使用してください。
@@ -1100,6 +1100,10 @@ auto r = injamm::render<injamm::fixed_string(
   "{{#config}}{{loop.key}}={{this}};{{/config}}")>(Config{});
 // r == "host=localhost;port=8080;"
 ```
+
+- `loop.key` は各フィールド名、`loop.index` / `loop.size` はフィルタ適用後の列挙位置 / 件数です。`continue` / `break` とセクションフィルタ（`take` / `skip` / `take_last` / `skip_last` / `reverse` / `join` 等）を利用でき、VM / NTTP / AOT で同一の結果になります（AOT の `loop.key` は上記ループ変数の制約どおり未対応）。
+- フィールドを持たない reflectable struct はセクション本体を 1 回も実行せず何も出力しません。真偽判定は既存仕様として `{{#if cfg}}` では偽、`{{^cfg}}` では真（空でない扱い）になります（VM / NTTP / AOT 共通）。
+- `begin()` / `end()` を持つ iterable かつ reflectable な型は、構造体フィールドではなく iterable の要素を反復対象とします（VM / NTTP / AOT 共通）。`vector_like` / `map_like` / `set_like` に該当する場合は `#if` の真偽もコンテナとして評価されます。
 
 ---
 
