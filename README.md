@@ -189,10 +189,10 @@ injamm は多くの機能を提供していますが、適切な使い分けが�
 | `{{loop.size}}` | 総要素数 | `Total: {{loop.size}}` |
 | `{{loop.is_first}}` | 最初の要素か | `{{#if loop.is_first}}<ul>{{/if}}` |
 | `{{loop.is_last}}` | 最後の要素か | `{{name}}{{^loop.is_last}}, {{/loop.is_last}}` |
-| `{{loop.key}}` | マップのキー | `{{loop.key}}: {{value}}` |
+| `{{loop.key}}` | マップのキー / 構造体フィールド名 | `{{loop.key}}: {{value}}` |
 
 ループ変数はセクションキー（`{{#loop.is_first}}...{{else}}...{{/loop.is_first}}`）としても使用でき、
-`{{else}}` 節をサポートします。`{{#loop.key}}` はマップ反復中（キー非空）に真、
+`{{else}}` 節をサポートします。`{{#loop.key}}` はマップ反復中（キー非空）または reflectable struct のフィールド反復中（フィールド名非空）に真、
 `{{#loop.parent.is_first}}` 等はネストしたループで親ループのメタデータを条件にします。
 
 #### 3.7 高度な機能
@@ -400,7 +400,7 @@ render_MyData(data, out);
 | `-h, --help` | ヘルプ表示 |
 
 対応機能: 変数展開（`{{var}}` / `{{{var}}}`）、HTML エスケープ、セクション（コンテナの反復に加え bool/数値/enum/文字列は「真なら 1 回」、`std::optional` は「有値なら 1 回（スコープは要素）」の条件ブロック）、セクション/逆セクションの `{{else}}`、条件分岐（`{{#if}}`）、比較演算（右辺は整数リテラル・文字列リテラル・変数）、フィルタ、ループ変数（`loop.index`/`loop.is_first` 等）、partial（`local` 修飾子を含む）。
-未対応（生成時に明確なエラーで拒否）: `{{@key}}` / `{{loop.key}}` / `{{loop.parent.key}}`（マップ反復キー。emit・if・比較の右辺を含む全命令種別で拒否）。詳細とパリティは `util/injamm_codegen.cpp` および `test_codegen/` を参照。
+未対応（生成時に明確なエラーで拒否）: `{{@key}}` / `{{loop.key}}` / `{{loop.parent.key}}`（マップ反復キーおよび reflectable struct のフィールド名。emit・if・比較の右辺を含む全命令種別で拒否）。詳細とパリティは `util/injamm_codegen.cpp` および `test_codegen/` を参照。
 ループ内の要素に存在しないキー（セクション/逆セクションの対象と変数参照）は、VM と同じくルートへフォールバックします（`requires` 式による二段解決）。partial 本体の通常参照・ドットパス・フィルタ・条件・比較も「値 → ルート」の二段解決で生成するため、ループ内から呼んだグローバル partial は VM と同様に現在の要素を優先して解決します（`{{root.x}}` は常にルート）。`{{#break}}` / `{{#continue}}` も VM と同じ停止/継続境界で生成され、スカラー/optional/逆セクション/フィルタ反復でも後続出力へ安全に漏れません。同じ名前空間へ生成する場合も、異なる `-p` を指定すれば複数ヘッダを同一 TU へインクルードできます。公開 API `render_partial<"name">(data, out)` は partial 名が一意ならどのヘッダでも呼び出せ、同名 partial を区別するときは各 `-p` に対応する `<prefix>_partial<"name">(data, out)` を使用します。
 
 ## テンプレート構文
@@ -921,5 +921,5 @@ for (auto& t : threads) {
 - **`.size` は専用オペランド**（base 参照 + size 操作）として正規化され、emit / raw / filter / if / 比較 / セクション / 逆セクション / partial の全経路で同一の解決規則（`.size()` → `const char*` / `char*` のバイト長（`nullptr` は `0`）→ iterator distance → `optional` は `1`/`0`）を使います
 - **参照解決の canonical 順**（全エンジン共通）: 既知 loop メタ → 現在値フィールド → 外側ループ束縛 → 親 loop メタ → root フィールド → absent。同一セクション名の `.size`（`{{#fl}}[{{fl.size}}]`）は root 側コンテナのサイズを指します
 - **`const char*` / `char*` メンバおよび明示的 `glz::meta` / `glz::merge`**: C++23 の Glaze pure reflection は `const char*` メンバや非アグリゲート型を自動反映しないため、VM / NTTP でこれらのメンバを参照するには `glz::meta<T>` の特殊化が必要です。明示的な `glz::meta<T>` / `glz::merge` を定義した型は VM / NTTP / AOT の全経路で `glz::get_member()` 経由で解決され、メンバ順変更・部分公開・非アグリゲート・`const char*` メンバに対応します（`glz::meta<T>` が無く `glz::reflect<T>::size == 0` となる型でもコンパイルエラーにはなりませんが、当該メンバは参照不可となります）
-- AOT（`injamm_codegen`）は `loop.key` / `@key` 等の map 反復キー参照および C++ 識別子ドットパス以外のキーをサポートしません（`unsupported_feature` で拒否）。enum と浮動小数リテラル/変数・符号混在整数の比較は VM / NTTP / AOT の 3 経路で共通サポートします。生成ヘッダは通常構造体に対して Glaze 非依存でコンパイル可能（`__has_include(<glaze/glaze.hpp>)` で自動判定、`INJAMM_CODEGEN_NO_GLAZE` で明示無効化可）で、Glaze が存在する環境では `glz::meta` のメンバ名オーバーライド（`glz::object("alias", &T::internal)`）や構造体 JSON 出力も自動で有効になります
+- AOT（`injamm_codegen`）は `loop.key` / `@key` 等の反復キー参照（マップのキーおよび reflectable struct のフィールド名）と C++ 識別子ドットパス以外のキーをサポートしません（`unsupported_feature` で拒否）。enum と浮動小数リテラル/変数・符号混在整数の比較は VM / NTTP / AOT の 3 経路で共通サポートします。生成ヘッダは通常構造体に対して Glaze 非依存でコンパイル可能（`__has_include(<glaze/glaze.hpp>)` で自動判定、`INJAMM_CODEGEN_NO_GLAZE` で明示無効化可）で、Glaze が存在する環境では `glz::meta` のメンバ名オーバーライド（`glz::object("alias", &T::internal)`）や構造体 JSON 出力も自動で有効になります
 - ストリーム版 `load_bytecode(std::istream&)` は入力上限（64 MiB）・ストリーム状態・割り当て失敗（`std::bad_alloc` / `std::length_error`）を検証し、例外を送出せず `expected` のエラー（`out_of_memory` / `no_read_input`）として返します

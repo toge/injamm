@@ -76,6 +76,10 @@
 #include "case_struct_section_reverse.hpp"
 #include "case_struct_section_join.hpp"
 #include "case_struct_section_break.hpp"
+#include "case_reflect_struct_ops.hpp"
+#include "case_reflect_struct_control.hpp"
+#include "case_reflect_empty_struct.hpp"
+#include "case_iterable_reflect_priority.hpp"
 #include "case_truthy_struct.hpp"
 #include "case_inverted_struct.hpp"
 #include "case_truthy_unique_ptr.hpp"
@@ -657,6 +661,56 @@ int main() {
       [](auto const& data) { return generated::case_struct_section_join(data); });
     live_expect_check("struct field section break", "{{#sub}}{{this}}{{#break}}{{/sub}}", "F", sd, sd,
       [](auto const& data) { return generated::case_struct_section_break(data); });
+    CaseReflectSectionData rd;
+    live_expect_check(
+      "reflect struct ops",
+      "{{#sub}}{{loop.index}}/{{loop.size}}:{{this}};{{/sub}}|"
+      "{{#sub | take(3) | skip(1)}}{{loop.index}}:{{this}},{{/sub}}|"
+      "{{#sub | reverse | take(2)}}{{loop.index}}={{this}};{{/sub}}|"
+      "{{#sub | take_last(2)}}{{loop.index}}:{{this}},{{/sub}}|"
+      "{{#sub | skip_last(2)}}{{loop.index}}:{{this}},{{/sub}}",
+      "0/5:one;1/5:2;2/5:true;3/5:1.5;4/5:end;|0:2,1:true,|0=end;1=1.5;|0:1.5,1:end,|0:one,1:2,2:true,",
+      rd, [](auto const& data) { return generated::case_reflect_struct_ops(data); });
+    CaseReflectSectionData rd_changed;
+    rd_changed.sub.first   = "changed";
+    rd_changed.sub.count   = 42;
+    rd_changed.sub.enabled = false;
+    rd_changed.sub.ratio   = 2.25;
+    rd_changed.sub.last    = "fin";
+    live_expect_check(
+      "reflect struct ops changed values",
+      "{{#sub}}{{loop.index}}/{{loop.size}}:{{this}};{{/sub}}|"
+      "{{#sub | take(3) | skip(1)}}{{loop.index}}:{{this}},{{/sub}}|"
+      "{{#sub | reverse | take(2)}}{{loop.index}}={{this}};{{/sub}}|"
+      "{{#sub | take_last(2)}}{{loop.index}}:{{this}},{{/sub}}|"
+      "{{#sub | skip_last(2)}}{{loop.index}}:{{this}},{{/sub}}",
+      "0/5:changed;1/5:42;2/5:false;3/5:2.25;4/5:fin;|0:42,1:false,|0=fin;1=2.25;|0:2.25,1:fin,|0:changed,1:42,2:false,",
+      rd_changed, [](auto const& data) { return generated::case_reflect_struct_ops(data); });
+    live_expect_check(
+      "reflect struct control",
+      "{{#sub}}{{#if loop.index == 1}}{{#continue}}{{/if}}{{loop.index}},{{/sub}}|"
+      "{{#sub | join(\",\")}}{{this}}{{/sub}}|"
+      "{{#sub}}{{loop.index}}{{#if loop.index == 1}}{{#break}}{{/if}},{{/sub}}",
+      "0,2,3,4,|one,2,true,1.5,end|0,1",
+      rd, [](auto const& data) { return generated::case_reflect_struct_control(data); });
+    live_expect_check("reflect empty struct",
+      "{{#empty}}X{{else}}E{{/empty}}|{{^empty}}I{{else}}N{{/empty}}|{{#if empty}}Y{{else}}N{{/if}}",
+      "|N|N", rd,
+      [](auto const& data) { return generated::case_reflect_empty_struct(data); });
+    auto const iter_reflect_tmpl =
+      "{{#iter}}{{loop.index}}:{{this}};{{/iter}}|{{#iter | take(2)}}{{this}}{{/iter}}|"
+      "{{#if iter}}Y{{else}}N{{/if}}|{{^iter}}I{{else}}N{{/iter}}|{{iter.size}}|"
+      "{{#vec}}{{loop.index}}:{{this}};{{/vec}}|{{#vec | take(2)}}{{this}}{{/vec}}|"
+      "{{#if vec}}Y{{else}}N{{/if}}|{{^vec}}I{{else}}N{{/vec}}|{{vec.size}}";
+    live_expect_check("iterable reflect priority", iter_reflect_tmpl,
+      "0:a;1:b;2:c;|ab|N|N|3|0:x;1:y;2:z;|xy|Y|N|3", rd,
+      [](auto const& data) { return generated::case_iterable_reflect_priority(data); });
+    CaseReflectSectionData rd_empty;
+    rd_empty.iter.elems.clear();
+    rd_empty.vec.elems.clear();
+    live_expect_check("iterable reflect priority empty", iter_reflect_tmpl,
+      "||N|I|0|||N|I|0", rd_empty,
+      [](auto const& data) { return generated::case_iterable_reflect_priority(data); });
     live_expect_check("if reflectable struct falsy", "{{#if sub}}Y{{else}}N{{/if}}", "N", sd, sd,
       [](auto const& data) { return generated::case_truthy_struct(data); });
     live_expect_check("inverted reflectable struct nonempty", "{{^sub}}E{{else}}N{{/sub}}", "N", sd, sd,

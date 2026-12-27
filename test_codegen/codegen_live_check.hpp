@@ -22,6 +22,34 @@ struct glz::meta<CaseJsonData> {
                                             "nums", &CaseJsonData::nums);
 };
 
+template <>
+struct glz::meta<CaseReflectSub> {
+  static constexpr auto value = glz::object("first", &CaseReflectSub::first, "count", &CaseReflectSub::count,
+                                            "enabled", &CaseReflectSub::enabled, "ratio", &CaseReflectSub::ratio,
+                                            "last", &CaseReflectSub::last);
+};
+
+template <>
+struct glz::meta<CaseEmptyReflect> {
+  static constexpr auto value = glz::object();
+};
+
+template <>
+struct glz::meta<CaseIterReflect> {
+  static constexpr auto value = glz::object("elems", &CaseIterReflect::elems, "label", &CaseIterReflect::label);
+};
+
+template <>
+struct glz::meta<CaseVecReflect> {
+  static constexpr auto value = glz::object("elems", &CaseVecReflect::elems, "label", &CaseVecReflect::label);
+};
+
+template <>
+struct glz::meta<CaseReflectSectionData> {
+  static constexpr auto value = glz::object("sub", &CaseReflectSectionData::sub, "empty", &CaseReflectSectionData::empty,
+                                            "iter", &CaseReflectSectionData::iter, "vec", &CaseReflectSectionData::vec);
+};
+
 inline int live_test_count = 0;
 inline int live_pass_count = 0;
 
