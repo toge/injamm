@@ -212,6 +212,7 @@ if(BUILD_TEST)
       tests/test_injamm_ct.cpp
       tests/test_injamm_ct_part2a.cpp
       tests/test_injamm_ct_part2b.cpp
+      tests/test_injamm_ct_subnormal.cpp
       tests/test_ct_overload.cpp
       tests/test_ct_exec_crosscheck.cpp
     )
