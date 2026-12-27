@@ -239,7 +239,7 @@ inline bool is_valid_opcode(bc_opcode op) noexcept {
 inline bool is_valid_string_filter(string_filter f) noexcept {
   auto const value = static_cast<std::underlying_type_t<string_filter>>(f);
   auto const min = static_cast<std::underlying_type_t<string_filter>>(string_filter::upper);
-  auto const max = static_cast<std::underlying_type_t<string_filter>>(string_filter::urlencode);
+  auto const max = static_cast<std::underlying_type_t<string_filter>>(string_filter::numify_precision);
   return value >= min && value <= max;
 }
 
@@ -1220,9 +1220,9 @@ inline error_code validate_bc_one(bytecode const& b) {
           {
             auto const kind = static_cast<string_filter>(inst.operand2);
             bool const uses_literal = kind == string_filter::trim || kind == string_filter::ltrim ||
-                                      kind == string_filter::rtrim || kind == string_filter::replace ||
-                                      kind == string_filter::default_value || kind == string_filter::pad ||
-                                      kind == string_filter::pluralize;
+                                      kind == string_filter::rtrim || kind == string_filter::trim_left ||
+                                      kind == string_filter::replace || kind == string_filter::default_value ||
+                                      kind == string_filter::pad || kind == string_filter::pluralize;
             if (uses_literal && inst.operand3 != UINT32_MAX) {
               if (inst.operand3 >= n_lit) return error_code::syntax_error;
               if ((kind == string_filter::replace || kind == string_filter::pluralize) &&
@@ -1308,9 +1308,9 @@ inline error_code validate_bc_one(bytecode const& b) {
                 if (fe.arg2 != static_cast<int>(finst.operand3)) return error_code::syntax_error;
               } else {
                 bool const uses_literal = kind == string_filter::trim || kind == string_filter::ltrim ||
-                                          kind == string_filter::rtrim || kind == string_filter::replace ||
-                                          kind == string_filter::default_value || kind == string_filter::pad ||
-                                          kind == string_filter::pluralize;
+                                          kind == string_filter::rtrim || kind == string_filter::trim_left ||
+                                          kind == string_filter::replace || kind == string_filter::default_value ||
+                                          kind == string_filter::pad || kind == string_filter::pluralize;
                 if (!uses_literal) {
                   /** リテラルを取らないフィルタは operand3 が UINT32_MAX、または
                    *  （format 等）メタデータ文字列と同一の literal を指す場合のみ許可 */

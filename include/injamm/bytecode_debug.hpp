@@ -86,6 +86,8 @@ namespace injamm::detail {
   case string_filter::format:     return "format";
   case string_filter::repeat:     return "repeat";
   case string_filter::urlencode:  return "urlencode";
+  case string_filter::trim_left:  return "trim_left";
+  case string_filter::numify_precision: return "numify_precision";
   }
   return "unknown";
 }

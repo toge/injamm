@@ -1881,6 +1881,11 @@ inline void group_digits(std::string& out, std::string_view num) {
   }
 }
 
+inline void filter_trim_left(std::string& s, int n, std::string const& chars = "") {
+  filter_trim(s, chars);
+  filter_left(s, n);
+}
+
 inline void filter_int_numify(std::string& s) {
   bool has_frac = s.find('.') != std::string::npos || s.find('e') != std::string::npos || s.find('E') != std::string::npos;
   if (has_frac) {
@@ -1925,6 +1930,11 @@ inline void filter_int_numify(std::string& s) {
       s = negative ? "-" + grouped : grouped;
     }
   }
+}
+
+inline void filter_numify_precision(std::string& s, int n) {
+  filter_int_numify(s);
+  filter_float_precision(s, n);
 }
 
 inline void filter_int_zerofill(std::string& s, int width) {

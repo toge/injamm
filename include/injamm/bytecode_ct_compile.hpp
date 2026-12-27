@@ -617,6 +617,12 @@ constexpr ct_parsed_template<N> resolve_field_indices(ct_parsed_template<N> tmpl
       }
     }
   }
+  for (std::size_t i = 0; i < tmpl.size; ++i) {
+    if (tmpl.kinds[i] != ct_chunk_kind::placeholder && tmpl.kinds[i] != ct_chunk_kind::if_else) continue;
+    optimize_filter_chain_arrays(tmpl.filters[i].data(), tmpl.filter_count[i], tmpl.int_filters[i].data(),
+                                 tmpl.int_filter_count[i], tmpl.float_filters[i].data(), tmpl.float_filter_count[i],
+                                 tmpl.filter_order[i].data(), tmpl.filter_order_count[i]);
+  }
   return tmpl;
 }
 
@@ -701,6 +707,14 @@ consteval void compile_chunk_range(Builder& b, ct_parsed_template<N> const& chun
         }
         case string_filter::urlencode:
           b.emit(bc_opcode::filter_string, 0, static_cast<std::uint32_t>(string_filter::urlencode), UINT32_MAX);
+          break;
+        case string_filter::trim_left: {
+          auto t_idx = sf.str_arg1.empty() ? UINT32_MAX : b.add_literal({sf.str_arg1.data(), sf.str_arg1.size()});
+          b.emit(bc_opcode::filter_string, static_cast<std::uint32_t>(sf.arg1), static_cast<std::uint32_t>(string_filter::trim_left), t_idx);
+          break;
+        }
+        case string_filter::numify_precision:
+          b.emit(bc_opcode::filter_string, static_cast<std::uint32_t>(sf.arg1), static_cast<std::uint32_t>(string_filter::numify_precision), UINT32_MAX);
           break;
         }
    };
