@@ -4555,6 +4555,38 @@ TEST_CASE("VM and NTTP enforce the four-filter limit", "[filter][parity]") {
   check.operator()<"{{&name | upper | lower | upper | lower | upper}}">(std::nullopt);
 }
 
+TEST_CASE("engine copy/move and cacheline alignment for size hint", "[engine][perf]") {
+  static_assert(alignof(injamm::engine<BcUser>) >= 64);
+  BcUser const d{"hello", 30};
+  injamm::engine<BcUser> eng("{{name}}");
+  REQUIRE(eng.render(d).has_value());
+
+  injamm::engine<BcUser> copied(eng);
+  auto rc = copied.render(BcUser{"longer name", 30});
+  REQUIRE(rc.has_value());
+  REQUIRE(*rc == "longer name");
+  auto rc2 = copied.render(BcUser{"x", 30});
+  REQUIRE(rc2.has_value());
+  REQUIRE(*rc2 == "x");
+
+  injamm::engine<BcUser> moved(std::move(copied));
+  auto rm = moved.render(d);
+  REQUIRE(rm.has_value());
+  REQUIRE(*rm == "hello");
+
+  injamm::engine<BcUser> copy_assigned("{{age}}");
+  copy_assigned = eng;
+  auto rca = copy_assigned.render(d);
+  REQUIRE(rca.has_value());
+  REQUIRE(*rca == "hello");
+
+  injamm::engine<BcUser> move_assigned("{{age}}");
+  move_assigned = std::move(moved);
+  auto rma = move_assigned.render(BcUser{"abc", 30});
+  REQUIRE(rma.has_value());
+  REQUIRE(*rma == "abc");
+}
+
 TEST_CASE("filter chain optimization: case/trim simplification and reorder", "[filter][opt]") {
   BcUser const d{" aAb \t", 12};
   auto         check_vm = [&](std::string_view tmpl, std::string_view expected) {
