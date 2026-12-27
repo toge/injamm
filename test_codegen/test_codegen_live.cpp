@@ -13,6 +13,7 @@
  *          test_codegen_live_partials.cpp（別 TU）で検証する。
  */
 
+#include <bit>
 #include <iostream>
 #include <limits>
 #include <string>
@@ -124,6 +125,7 @@
 #include "case_cmp_huge_string.hpp"
 #include "case_cmp_float_str_precision.hpp"
 #include "case_cmp_exponent_308.hpp"
+#include "case_cmp_subnormal_literals.hpp"
 #include "case_size_if.hpp"
 #include "case_size_cmp.hpp"
 #include "case_size_section.hpp"
@@ -888,6 +890,53 @@ int main() {
     lit.ratio = 1e308;
     live_expect_check("compare exponent literal 1e308", "{{#if ratio == 1e308}}Y{{else}}N{{/if}}", "Y", lit,
       [](auto const& data) { return generated::case_cmp_exponent_308(data); });
+  }
+  {
+    auto const sub_tmpl =
+      "{{#if ratio == 5e-324}}A{{/if}}{{#if ratio == 2.4703282292062328e-324}}B{{/if}}"
+      "{{#if ratio == 2.2250738585072009e-308}}D{{/if}}"
+      "{{#if ratio == 2.2250738585072014e-308}}E{{/if}}{{#if ratio == -5e-324}}F{{/if}}";
+    double const min_sub  = std::bit_cast<double>(std::uint64_t{0x1});
+    double const max_sub  = std::bit_cast<double>(std::uint64_t{0x000FFFFFFFFFFFFFULL});
+    double const min_norm = std::bit_cast<double>(std::uint64_t{0x0010000000000000ULL});
+    CaseData sub = d;
+    sub.ratio = min_sub;
+    live_expect_check("compare subnormal literals min", sub_tmpl, "AB", sub,
+      [](auto const& data) { return generated::case_cmp_subnormal_literals(data); });
+    sub.ratio = 0.0;
+    live_expect_check("compare subnormal literals underflow", sub_tmpl, "", sub,
+      [](auto const& data) { return generated::case_cmp_subnormal_literals(data); });
+    sub.ratio = max_sub;
+    live_expect_check("compare subnormal literals max", sub_tmpl, "D", sub,
+      [](auto const& data) { return generated::case_cmp_subnormal_literals(data); });
+    sub.ratio = min_norm;
+    live_expect_check("compare subnormal literals min normal", sub_tmpl, "E", sub,
+      [](auto const& data) { return generated::case_cmp_subnormal_literals(data); });
+    sub.ratio = -min_sub;
+    live_expect_check("compare subnormal literals negative", sub_tmpl, "F", sub,
+      [](auto const& data) { return generated::case_cmp_subnormal_literals(data); });
+
+    CaseData s = d;
+    s.ratio = min_sub;
+    s.numeric = "5e-324";
+    live_expect_check("compare string subnormal min", "{{#if numeric == ratio}}Y{{else}}N{{/if}}", "Y", s,
+      [](auto const& data) { return generated::case_cmp_float_str_precision(data); });
+    s.ratio = 0.0;
+    s.numeric = "2.4703282292062327e-324";
+    live_expect_check("compare string subnormal underflow", "{{#if numeric == ratio}}Y{{else}}N{{/if}}", "N", s,
+      [](auto const& data) { return generated::case_cmp_float_str_precision(data); });
+    s.ratio = max_sub;
+    s.numeric = "2.2250738585072009e-308";
+    live_expect_check("compare string subnormal max", "{{#if numeric == ratio}}Y{{else}}N{{/if}}", "Y", s,
+      [](auto const& data) { return generated::case_cmp_float_str_precision(data); });
+    s.ratio = min_norm;
+    s.numeric = "2.2250738585072012e-308";
+    live_expect_check("compare string subnormal rounds to min normal", "{{#if numeric == ratio}}Y{{else}}N{{/if}}", "Y",
+      s, [](auto const& data) { return generated::case_cmp_float_str_precision(data); });
+    s.ratio = -min_sub;
+    s.numeric = "-5e-324";
+    live_expect_check("compare string subnormal negative", "{{#if numeric == ratio}}Y{{else}}N{{/if}}", "Y", s,
+      [](auto const& data) { return generated::case_cmp_float_str_precision(data); });
   }
   live_expect_check("compare size rhs/false", "{{#if qty == tags.size}}Y{{else}}N{{/if}}", "N", d2, d2,
     [](auto const& data) { return generated::case_cmp_size_rhs(data); });
