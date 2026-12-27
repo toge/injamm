@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `perf(vm): engine::render の last_size_ 更新を間引き専用キャッシュラインに分離する（#115）` — `engine<T>::last_size_` を `alignas(64)` にし、複数スレッドで同一 `engine` を共有したときの `bc_` 読み取りとの false sharing を回避した。`render()` は前回出力サイズを reserve ヒントとして使い、出力サイズが増加したときは即時、減少したときは 25% 超のときだけ `last_size_` を更新して共有キャッシュラインへの毎回の書き込みを抑える。単一スレッドのベンチマークで有意な退行がないこと、複数スレッド共有レンダリングのマイクロベンチで false sharing 改善を確認。ヒントのコピー/ムーブ引継ぎ挙動は維持。
+- `perf(vm): engine::render の last_size_ 更新を間引き専用キャッシュラインに分離する（#115）` — `engine<T>::last_size_` を `alignas(64)` にし、複数スレッドで同一 `engine` を共有したときの `bc_` 読み取りとの false sharing を回避した。`render()` は前回出力サイズを reserve ヒントとして使い、出力サイズが増加したときは即時、減少したときは 25% を超えるときだけ `last_size_` を更新して共有キャッシュラインへの毎回の書き込みを抑える。キャッシュラインは 64B 分離（Apple Silicon 等の 128B ラインでは部分的に同居し得る）。単一スレッドのベンチマークで有意な退行がないこと、複数スレッド共有レンダリングのマイクロベンチで false sharing 改善とパリティ・サイズ境界テストを確認。ヒントのコピー/ムーブ引継ぎ挙動は維持。
 
 - `perf(filters): フィルタチェーンの代数簡約・順序入替を行う（#5）` — `bytecode.hpp` に `optimize_filter_chain_arrays` / `optimize_filter_chain` を追加し、VM コンパイラ（AOT も同経路）と NTTP の `resolve_field_indices` で共通適用する。連続する `upper`/`lower` は最後の 1 つに集約（`upper|lower→lower` 等）、引数が同じ `trim`/`ltrim`/`rtrim` は 1 回の `trim` に統合（`ltrim|rtrim→trim` 等）、`upper`/`lower` は可換なフィルタ（`left`/`right`/`center`/`truncate`/`substr`/`repeat` と引数なし `trim` 系）の前へ移動し（`left(10)|upper→upper|left(10)`）、簡約後に残った大文字小文字変換は縮退系フィルタ（`truncate`/`substr`/引数なし `trim` 系/`repeat(0以下)`）の後ろへ戻して長文の無駄な変換を避ける。`order_count` とフィルタ総数の整合・上限を検証してから適用する。さらに隣接する `trim | left(n)` を `trim_left`、`numify | precision(p)` を `numify_precision` の 1 命令へ結合する（`string_filter` enum 末尾にコンパイラ専用 kind を追加し、v7 形式は維持。既存 v7 `.bc` はそのまま読め、結合 kind を含む新 `.bc` は旧リーダーで `syntax_error` になる）。5 フィルタ上限や未知フィルタのエラーは最適化前のパース時に従来どおり判定し、フィルタ順序メタデータも同時に整合させる。VM/NTTP のパリティ、結合種・`.bc` ラウンドトリップ・AOT 生成コードの検証テストを追加。
 

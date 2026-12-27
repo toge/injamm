@@ -3,10 +3,12 @@
 #include "injamm/bytecode_exec.hpp"
 #include "injamm/bytecode_io.hpp"
 #include "injamm/types.hpp"
+#include <atomic>
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
 #include <climits>
 #include <cstring>
+#include <thread>
 #include <forward_list>
 #include <glaze/glaze.hpp>
 #include <limits>
@@ -4585,6 +4587,39 @@ TEST_CASE("engine copy/move and cacheline alignment for size hint", "[engine][pe
   auto rma = move_assigned.render(BcUser{"abc", 30});
   REQUIRE(rma.has_value());
   REQUIRE(*rma == "abc");
+}
+
+TEST_CASE("engine shared parallel render and size hint boundaries", "[engine][thread]") {
+  injamm::engine<BcUser> eng("{{name}}|{{age}}");
+  auto check_size = [&](std::size_t len, int age) {
+    std::string const name(len, 'a');
+    auto              r = eng.render(BcUser{name, age});
+    REQUIRE(r.has_value());
+    REQUIRE(*r == name + "|" + std::to_string(age));
+  };
+  check_size(400, 1);   // 初回（前回 0）から増加
+  check_size(390, 1);   // 25% 以内の減少（ヒント据え置き）
+  check_size(100, 1);   // 25% 超の減少
+  check_size(1000, 1);  // 増加は即時更新
+
+#if !defined(__EMSCRIPTEN__)
+  std::atomic<int>         failures{0};
+  std::vector<std::thread> workers;
+  for (int t = 0; t < 4; ++t) {
+    workers.emplace_back([&, t] {
+      for (int i = 0; i < 150; ++i) {
+        std::string const name(static_cast<std::size_t>(50 + ((i + t) % 5) * 100), static_cast<char>('a' + t));
+        BcUser const      d{name, i + t};
+        auto              r = eng.render(d);
+        if (!r || *r != name + "|" + std::to_string(i + t)) {
+          failures.fetch_add(1, std::memory_order_relaxed);
+        }
+      }
+    });
+  }
+  for (auto& w : workers) w.join();
+  REQUIRE(failures.load(std::memory_order_relaxed) == 0);
+#endif
 }
 
 TEST_CASE("filter chain optimization: case/trim simplification and reorder", "[filter][opt]") {
