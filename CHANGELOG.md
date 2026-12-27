@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `test/docs: 実行時 from_chars と定数経路の subnormal（非正規化数）扱いを VM/NTTP/AOT で検証する（#117）` — 最小非正規化数（`5e-324` / `4.9406564584124654e-324`）、アンダーフロー境界（`2.4703282292062327e-324` 拒否）/丸め上がり境界（`2.4703282292062328e-324`）、最大非正規化数・最小正規化数境界、負の非正規化数を対象に、`parse_float_strict`（実行時 `from_chars` 経路）と `parse_float_strict_exact`（NTTP 定数評価経路）の受理・ビット一致を直接検証し、VM / NTTP / AOT の比較結果・文字列 LHS と数値 RHS の比較を明示期待値で固定した。既存実装に食い違いはなく、README / SYNTAX に subnormal の扱いを明記した（実行時コードの変更なし）。
+- `test/docs: 実行時 from_chars と定数経路の subnormal（非正規化数）扱いを VM/NTTP/AOT で検証する（#117）` — 最小非正規化数（`5e-324` / `4.9406564584124654e-324`）、アンダーフロー境界（`2.4703282292062327e-324` 拒否、ちょうどの `min_sub / 2` は偶数丸めで拒否、負側 `-2.4703282292062327e-324` 拒否）/丸め上がり境界（`2.4703282292062328e-324` と負側）、最大非正規化数・最小正規化数境界、負の非正規化数を対象に、`parse_float_strict`（実行時 `from_chars` 経路）と `parse_float_strict_exact`（NTTP 定数評価経路）の受理・ビット一致を直接検証し、`parse_float_strict` の consteval 分岐を `static_assert` で確認した。VM / NTTP / AOT の比較結果（`==` / `!=`、文字列 LHS と数値 RHS の比較を含む）を明示期待値で固定。既存実装に食い違いはなく、README / SYNTAX に subnormal の扱いを明記した（実行時コードの変更なし）。
 
 - `test/docs: reflectable struct セクションと iterable+reflectable 型の優先順位を VM/NTTP/AOT で検証・明文化する（#116）` — 異種フィールド（string/int/bool/double）と空の reflectable struct、`loop.key` / `loop.index` / `loop.size`、`continue` / `break`、`take` / `skip` / `take_last` / `skip_last` / `reverse` / `join` の VM / NTTP parity テストと AOT live テストを追加した。`begin()`/`end()` を持つ iterable かつ reflectable な型（`forward_iterable` と `vector_like` の両方）で、VM / NTTP / AOT が構造体フィールドではなく iterable 要素を優先することを明示期待値で固定。AOT の `loop.key` 拒否を reflectable struct でも回帰テスト化し、README / SYNTAX に構造体フィールド反復の `loop.key`、空構造体の真偽、iterable 優先規則を明記した（実行時コードの変更なし）。
 

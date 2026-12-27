@@ -894,8 +894,9 @@ int main() {
   {
     auto const sub_tmpl =
       "{{#if ratio == 5e-324}}A{{/if}}{{#if ratio == 2.4703282292062328e-324}}B{{/if}}"
-      "{{#if ratio == 2.2250738585072009e-308}}D{{/if}}"
-      "{{#if ratio == 2.2250738585072014e-308}}E{{/if}}{{#if ratio == -5e-324}}F{{/if}}";
+      "{{#if ratio == 2.2250738585072009e-308}}C{{/if}}"
+      "{{#if ratio == 2.2250738585072014e-308}}D{{/if}}{{#if ratio == -5e-324}}E{{/if}}"
+      "{{#if ratio != 5e-324}}N{{/if}}";
     double const min_sub  = std::bit_cast<double>(std::uint64_t{0x1});
     double const max_sub  = std::bit_cast<double>(std::uint64_t{0x000FFFFFFFFFFFFFULL});
     double const min_norm = std::bit_cast<double>(std::uint64_t{0x0010000000000000ULL});
@@ -904,16 +905,16 @@ int main() {
     live_expect_check("compare subnormal literals min", sub_tmpl, "AB", sub,
       [](auto const& data) { return generated::case_cmp_subnormal_literals(data); });
     sub.ratio = 0.0;
-    live_expect_check("compare subnormal literals underflow", sub_tmpl, "", sub,
+    live_expect_check("compare subnormal literals underflow", sub_tmpl, "N", sub,
       [](auto const& data) { return generated::case_cmp_subnormal_literals(data); });
     sub.ratio = max_sub;
-    live_expect_check("compare subnormal literals max", sub_tmpl, "D", sub,
+    live_expect_check("compare subnormal literals max", sub_tmpl, "CN", sub,
       [](auto const& data) { return generated::case_cmp_subnormal_literals(data); });
     sub.ratio = min_norm;
-    live_expect_check("compare subnormal literals min normal", sub_tmpl, "E", sub,
+    live_expect_check("compare subnormal literals min normal", sub_tmpl, "DN", sub,
       [](auto const& data) { return generated::case_cmp_subnormal_literals(data); });
     sub.ratio = -min_sub;
-    live_expect_check("compare subnormal literals negative", sub_tmpl, "F", sub,
+    live_expect_check("compare subnormal literals negative", sub_tmpl, "EN", sub,
       [](auto const& data) { return generated::case_cmp_subnormal_literals(data); });
 
     CaseData s = d;

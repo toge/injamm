@@ -1033,6 +1033,10 @@ TEST_CASE("ct_cmp_subnormal_float_boundaries", "[injamm][ct][compare][v7]") {
   check_price.operator()<"{{#if price == 2.2250738585072009e-308}}Y{{else}}N{{/if}}">(max_sub, "Y");
   check_price.operator()<"{{#if price == 2.2250738585072012e-308}}Y{{else}}N{{/if}}">(min_norm, "Y");
   check_price.operator()<"{{#if price == -5e-324}}Y{{else}}N{{/if}}">(-min_sub, "Y");
+  check_price.operator()<"{{#if price == -2.4703282292062328e-324}}Y{{else}}N{{/if}}">(-min_sub, "Y");
+  check_price.operator()<"{{#if price == -2.4703282292062327e-324}}Y{{else}}N{{/if}}">(0.0, "N");
+  check_price.operator()<"{{#if price != 5e-324}}Y{{else}}N{{/if}}">(0.0, "Y");
+  check_price.operator()<"{{#if price != 5e-324}}Y{{else}}N{{/if}}">(min_sub, "N");
 
   auto check_text = [&]<injamm::fixed_string Tmpl>(std::string text, double price, std::string_view expected) {
     auto r = injamm::render<Tmpl>(CtCmpFloatPrecisionData{price, std::move(text)});
@@ -1048,6 +1052,8 @@ TEST_CASE("ct_cmp_subnormal_float_boundaries", "[injamm][ct][compare][v7]") {
   check_text.operator()<"{{#if text == price}}Y{{else}}N{{/if}}">("5e-324", min_sub, "Y");
   check_text.operator()<"{{#if text == price}}Y{{else}}N{{/if}}">("2.4703282292062327e-324", 0.0, "N");
   check_text.operator()<"{{#if text == price}}Y{{else}}N{{/if}}">("2.2250738585072009e-308", max_sub, "Y");
+  check_text.operator()<"{{#if text != price}}Y{{else}}N{{/if}}">("2.4703282292062327e-324", 0.0, "Y");
+  check_text.operator()<"{{#if text != price}}Y{{else}}N{{/if}}">("5e-324", min_sub, "N");
 }
 
 TEST_CASE("ct_cmp_empty_string_literal_rhs", "[injamm][ct][compare][v7]") {
