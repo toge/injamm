@@ -666,9 +666,26 @@ int main() {
       "reflect struct ops",
       "{{#sub}}{{loop.index}}/{{loop.size}}:{{this}};{{/sub}}|"
       "{{#sub | take(3) | skip(1)}}{{loop.index}}:{{this}},{{/sub}}|"
-      "{{#sub | reverse | take(2)}}{{loop.index}}={{this}};{{/sub}}",
-      "0/5:one;1/5:2;2/5:true;3/5:1.5;4/5:end;|0:2,1:true,|0=end;1=1.5;",
+      "{{#sub | reverse | take(2)}}{{loop.index}}={{this}};{{/sub}}|"
+      "{{#sub | take_last(2)}}{{loop.index}}:{{this}},{{/sub}}|"
+      "{{#sub | skip_last(2)}}{{loop.index}}:{{this}},{{/sub}}",
+      "0/5:one;1/5:2;2/5:true;3/5:1.5;4/5:end;|0:2,1:true,|0=end;1=1.5;|0:1.5,1:end,|0:one,1:2,2:true,",
       rd, [](auto const& data) { return generated::case_reflect_struct_ops(data); });
+    CaseReflectSectionData rd_changed;
+    rd_changed.sub.first   = "changed";
+    rd_changed.sub.count   = 42;
+    rd_changed.sub.enabled = false;
+    rd_changed.sub.ratio   = 2.25;
+    rd_changed.sub.last    = "fin";
+    live_expect_check(
+      "reflect struct ops changed values",
+      "{{#sub}}{{loop.index}}/{{loop.size}}:{{this}};{{/sub}}|"
+      "{{#sub | take(3) | skip(1)}}{{loop.index}}:{{this}},{{/sub}}|"
+      "{{#sub | reverse | take(2)}}{{loop.index}}={{this}};{{/sub}}|"
+      "{{#sub | take_last(2)}}{{loop.index}}:{{this}},{{/sub}}|"
+      "{{#sub | skip_last(2)}}{{loop.index}}:{{this}},{{/sub}}",
+      "0/5:changed;1/5:42;2/5:false;3/5:2.25;4/5:fin;|0:42,1:false,|0=fin;1=2.25;|0:2.25,1:fin,|0:changed,1:42,2:false,",
+      rd_changed, [](auto const& data) { return generated::case_reflect_struct_ops(data); });
     live_expect_check(
       "reflect struct control",
       "{{#sub}}{{#if loop.index == 1}}{{#continue}}{{/if}}{{loop.index}},{{/sub}}|"

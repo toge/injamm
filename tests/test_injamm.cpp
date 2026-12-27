@@ -4678,6 +4678,8 @@ TEST_CASE("reflectable struct and iterable-reflectable section parity", "[struct
   changed.sub.last             = "fin";
   check_vm("{{#sub}}{{loop.key}}={{this}};{{/sub}}", changed,
            "first=changed;count=42;enabled=false;ratio=2.25;last=fin;");
+  check_ct.operator()<"{{#sub}}{{loop.key}}={{this}};{{/sub}}">(
+      changed, "first=changed;count=42;enabled=false;ratio=2.25;last=fin;");
 
   auto const iter_tmpl =
       "{{#iter}}{{loop.index}}:{{this}};{{/iter}}|{{#iter | take(2)}}{{this}}{{/iter}}|"

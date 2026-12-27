@@ -1102,7 +1102,7 @@ auto r = injamm::render<injamm::fixed_string(
 ```
 
 - `loop.key` は各フィールド名、`loop.index` / `loop.size` はフィルタ適用後の列挙位置 / 件数です。`continue` / `break` とセクションフィルタ（`take` / `skip` / `take_last` / `skip_last` / `reverse` / `join` 等）を利用でき、VM / NTTP / AOT で同一の結果になります（AOT の `loop.key` は上記ループ変数の制約どおり未対応）。
-- フィールドを持たない reflectable struct はセクション本体を 1 回も実行せず何も出力しません。真偽判定は既存仕様として `{{#if cfg}}` では偽、`{{^cfg}}` では真（空でない扱い）になります（VM / NTTP / AOT 共通）。
+- フィールドを持たない reflectable struct `cfg` はセクション本体・`else` のどちらも実行せず何も出力しません。真偽判定は既存仕様として `{{#if cfg}}` では偽、逆セクション `{{^cfg}}` でも偽（空でない扱いのため `else` 側へ分岐）になります（VM / NTTP / AOT 共通）。
 - `begin()` / `end()` を持つ iterable かつ reflectable な型は、構造体フィールドではなく iterable の要素を反復対象とします（VM / NTTP / AOT 共通）。`vector_like` / `map_like` / `set_like` に該当する場合は `#if` の真偽もコンテナとして評価されます。
 
 ---
