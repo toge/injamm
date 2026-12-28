@@ -173,14 +173,6 @@ struct ct_parse_context {
   }
 };
 
-/** @brief `{{~! ...}}` 等のチルダ・空白を除いた後に `!` で始まるコメントタグなら `!` の位置を返す */
-[[nodiscard]] constexpr std::size_t find_comment_bang(std::string_view tmpl, std::size_t tag_start) noexcept {
-  std::size_t p = tag_start + 2;
-  if (p < tmpl.size() && tmpl[p] == '~') ++p;
-  while (p < tmpl.size() && (tmpl[p] == ' ' || tmpl[p] == '\t')) ++p;
-  return (p < tmpl.size() && tmpl[p] == '!') ? p : std::string_view::npos;
-}
-
 /**
  * @brief セクション / if 本体の閉じタグをスタック走査で探索する
  *
@@ -230,24 +222,8 @@ struct ct_parse_context {
     }
     // コメントはネストした {{ }} を考慮してスキップ（本体パースと同じ）
     if (auto bang = find_comment_bang(tmpl, open_pos); bang != std::string_view::npos) {
-      std::size_t comment_pos = bang + 1;
-      bool        closed      = false;
-      while (comment_pos < tmpl.size()) {
-        auto next_open  = constexpr_find(tmpl, "{{", comment_pos);
-        auto next_close = constexpr_find(tmpl, "}}", comment_pos);
-        if (next_close == std::string_view::npos) break;
-        if (next_open != std::string_view::npos && next_open < next_close) {
-          auto inner_close = constexpr_find(tmpl, "}}", next_open + 2);
-          if (inner_close == std::string_view::npos) break;
-          comment_pos = inner_close + 2;
-        } else {
-          search = next_close + 2;
-          closed = true;
-          break;
-        }
-      }
-      if (closed) continue;
-      search = open_pos + 1;
+      auto comment_end = find_bang_comment_end(tmpl, bang);
+      search = (comment_end == std::string_view::npos) ? open_pos + 1 : comment_end;
       continue;
     }
     auto tag_end = constexpr_find(tmpl, "}}", open_pos + 2);
@@ -486,26 +462,13 @@ constexpr void ct_parse_into(ct_parse_context<MaxChunks>& ctx, std::string_view 
 
     // -- {{! comment }} / {{~! comment ~}} をスキップ（ネストした {{ }} を考慮） --
     if (auto bang = find_comment_bang(tmpl, tag_start); bang != std::string_view::npos) {
-      std::size_t comment_pos = bang + 1;
-      bool comment_closed = false;
-      while (comment_pos < tmpl.size()) {
-        auto next_dbl_open  = constexpr_find(tmpl, "{{", comment_pos);
-        auto next_dbl_close = constexpr_find(tmpl, "}}", comment_pos);
-        if (next_dbl_close == std::string_view::npos) break;
-        if (next_dbl_open != std::string_view::npos && next_dbl_open < next_dbl_close) {
-          auto inner_close = constexpr_find(tmpl, "}}", next_dbl_open + 2);
-          if (inner_close == std::string_view::npos) break;
-          comment_pos = inner_close + 2;
-        } else {
-          pos = next_dbl_close + 2;
-          if (trim_blocks && pos < tmpl.size()) { if (tmpl[pos] == '\n') ++pos; else if (tmpl[pos] == '\r') { if (pos + 1 < tmpl.size() && tmpl[pos + 1] == '\n') pos += 2; else ++pos; } }
-          comment_closed = true;
-          break;
-        }
-      }
-      if (!comment_closed) {
+      auto comment_end = find_bang_comment_end(tmpl, bang);
+      if (comment_end == std::string_view::npos) {
         ctx.push_literal(tmpl.substr(tag_start, 1));
         pos = tag_start + 1;
+      } else {
+        pos = comment_end;
+        if (trim_blocks && pos < tmpl.size()) { if (tmpl[pos] == '\n') ++pos; else if (tmpl[pos] == '\r') { if (pos + 1 < tmpl.size() && tmpl[pos + 1] == '\n') pos += 2; else ++pos; } }
       }
       continue;
     }
