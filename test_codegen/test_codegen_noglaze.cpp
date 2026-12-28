@@ -39,6 +39,12 @@ struct NoGlazeData {
   std::vector<NoGlazeItem> items{{"x", 10}, {"y", 20}};
 };
 
+struct NoGlazePlainAggregate {
+  int value = 1;
+};
+
+static_assert(!value_empty(NoGlazePlainAggregate{}), "Glaze-free aggregate struct must be non-empty");
+
 }  // namespace
 
 int main() {
