@@ -59,36 +59,47 @@ TEST_CASE("if_filter_negated whitespace notation matches NTTP", "[if_filter][ct]
 }
 
 TEST_CASE("if_filter_negated bytecode round-trip preserves operand3", "[bytecode_io][if_filter]") {
-  auto       eng = injamm::engine<BcIfData>("{{#if !age | eq(25)}}YES{{else}}NO{{/if}}");
-  auto const& bc  = eng.get_bytecode();
-  require_emit_if_filtered_operand3(bc, 1);
-
-  auto       pos_eng = injamm::engine<BcIfData>("{{#if age | eq(25)}}YES{{else}}NO{{/if}}");
-  auto const& pos_bc = pos_eng.get_bytecode();
+  auto        pos_eng = injamm::engine<BcIfData>("{{#if age | eq(25)}}YES{{else}}NO{{/if}}");
+  auto const& pos_bc  = pos_eng.get_bytecode();
   require_emit_if_filtered_operand3(pos_bc, 0);
 
-  std::stringstream ss;
-  REQUIRE(injamm::save_bytecode(bc, ss) == injamm::error_code::none);
-  auto loaded = injamm::load_bytecode<BcIfData>(ss);
-  REQUIRE(loaded.has_value());
-  require_emit_if_filtered_operand3(*loaded, 1);
+  auto check_round_trip = [](std::string const& tmpl, std::string_view expected_25, std::string_view expected_26) {
+    auto        eng = injamm::engine<BcIfData>(tmpl);
+    auto const& bc  = eng.get_bytecode();
+    require_emit_if_filtered_operand3(bc, 1);
 
-  injamm::engine<BcIfData> loaded_eng(std::move(*loaded));
-  BcIfData                 d25{"test", 25};
-  BcIfData                 d26{"test", 26};
-  auto                     r25 = loaded_eng.render(d25);
-  auto                     r26 = loaded_eng.render(d26);
-  REQUIRE(r25.has_value());
-  REQUIRE(r26.has_value());
-  CHECK(*r25 == "NO");
-  CHECK(*r26 == "YES");
+    BcIfData d25{"test", 25};
+    BcIfData d26{"test", 26};
 
-  // span 経由の往復でも operand3 が保持される
-  std::vector<std::uint8_t> bytes;
-  REQUIRE(injamm::save_bytecode(bc, bytes) == injamm::error_code::none);
-  auto loaded_span = injamm::load_bytecode<BcIfData>(std::span<std::uint8_t const>{bytes});
-  REQUIRE(loaded_span.has_value());
-  require_emit_if_filtered_operand3(*loaded_span, 1);
+    std::stringstream ss;
+    REQUIRE(injamm::save_bytecode(bc, ss) == injamm::error_code::none);
+    auto loaded = injamm::load_bytecode<BcIfData>(ss);
+    REQUIRE(loaded.has_value());
+    require_emit_if_filtered_operand3(*loaded, 1);
+    injamm::engine<BcIfData> loaded_eng(std::move(*loaded));
+    auto                     r25 = loaded_eng.render(d25);
+    auto                     r26 = loaded_eng.render(d26);
+    REQUIRE(r25.has_value());
+    REQUIRE(r26.has_value());
+    CHECK(*r25 == expected_25);
+    CHECK(*r26 == expected_26);
+
+    std::vector<std::uint8_t> bytes;
+    REQUIRE(injamm::save_bytecode(bc, bytes) == injamm::error_code::none);
+    auto loaded_span = injamm::load_bytecode<BcIfData>(std::span<std::uint8_t const>{bytes});
+    REQUIRE(loaded_span.has_value());
+    require_emit_if_filtered_operand3(*loaded_span, 1);
+    injamm::engine<BcIfData> loaded_span_eng(std::move(*loaded_span));
+    auto                     s25 = loaded_span_eng.render(d25);
+    auto                     s26 = loaded_span_eng.render(d26);
+    REQUIRE(s25.has_value());
+    REQUIRE(s26.has_value());
+    CHECK(*s25 == expected_25);
+    CHECK(*s26 == expected_26);
+  };
+
+  check_round_trip("{{#if !age | eq(25)}}YES{{else}}NO{{/if}}", "NO", "YES");
+  check_round_trip("{{#if !age | eq(25)}}YES{{/if}}", "", "YES");
 }
 
 TEST_CASE("bytecode load rejects emit_if_filtered operand3 greater than 1", "[bytecode_io][error][v7]") {
@@ -97,9 +108,9 @@ TEST_CASE("bytecode load rejects emit_if_filtered operand3 greater than 1", "[by
       "{{#if !age | eq(25)}}YES{{/if}}",
   };
   for (auto const* tmpl : templates) {
-    auto                         eng = injamm::engine<BcIfData>(tmpl);
-    injamm::detail::bytecode     bc  = eng.get_bytecode();
-    bool                         mutated = false;
+    auto                     eng     = injamm::engine<BcIfData>(tmpl);
+    injamm::detail::bytecode bc      = eng.get_bytecode();
+    bool                     mutated = false;
     for (auto& inst : bc.instructions) {
       if (inst.op == op::emit_if_filtered) {
         inst.operand3 = 2;
@@ -112,12 +123,16 @@ TEST_CASE("bytecode load rejects emit_if_filtered operand3 greater than 1", "[by
     REQUIRE(injamm::save_bytecode(bc, ss) == injamm::error_code::none);
     auto r1 = injamm::load_bytecode<BcIfData>(ss);
     REQUIRE_FALSE(r1.has_value());
-    if (!r1) CHECK(r1.error().ec == injamm::error_code::syntax_error);
+    if (!r1) {
+      CHECK(r1.error().ec == injamm::error_code::syntax_error);
+    }
 
     std::vector<std::uint8_t> bytes;
     REQUIRE(injamm::save_bytecode(bc, bytes) == injamm::error_code::none);
     auto r2 = injamm::load_bytecode<BcIfData>(std::span<std::uint8_t const>{bytes});
     REQUIRE_FALSE(r2.has_value());
-    if (!r2) CHECK(r2.error().ec == injamm::error_code::syntax_error);
+    if (!r2) {
+      CHECK(r2.error().ec == injamm::error_code::syntax_error);
+    }
   }
 }

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `test: 否定＋フィルタ条件（!x | filter）の .bc 往復・operand3 検証・空白表記の VM/NTTP パリティテストを追加する（#122）` — `emit_if_filtered` の否定フラグ（`operand3`）が stream / span の `.bc` 保存・読み込みで保持され、ロード後のレンダリング結果が `NO` / `YES` になることを固定。`operand3 > 1` を else あり・なしの両方で `syntax_error` として拒否すること、`! age` / `!  age` / `!age|eq(25)` / タブ区切りなどの空白表記が VM / NTTP で一致することを `tests/test_injamm_if_filter_negation.cpp` に追加した（実行時コードの変更なし）。
+- `test: 否定＋フィルタ条件（!x | filter）の .bc 往復・operand3 検証・空白表記の VM/NTTP パリティテストを追加する（#122）` — `emit_if_filtered` の否定フラグ（`operand3`）が else あり・なし両方で stream / span の `.bc` 保存・読み込み後も保持され、ロード後のレンダリング結果が `NO` / `YES`（else なしは `""` / `YES`）になることを固定。`operand3 > 1` を else あり・なしの両方で `syntax_error` として拒否すること、`! age` / `!  age` / `!age|eq(25)` / タブ区切りなどの空白表記が VM / NTTP で一致することを `tests/test_injamm_if_filter_negation.cpp` に追加した（実行時コードの変更なし）。
 
 - `refactor(codegen): 制御通知要否解析を bc_opcode 全網羅のテンプレート実体化にし、新 opcode 追加時の解析漏れをコンパイルエラー化する（#121）` — `util/injamm_codegen.cpp` の `instruction_effects` を `instruction_effects_for<bc::opcode>` の `if constexpr` 列へ展開し、`halt` までの全 opcode をハンドラ表としてテンプレート実体化するようにした。新 opcode を `halt` 前に追加して解析側の分岐を更新し忘れると、`static_assert`（「新しい bc_opcode が追加されました…」）でコンパイルできない。`bytecode_fwd.hpp` の `bc_opcode` 定義に追加時の注意コメントを明記。生成コード・既存挙動の変更なし。
 
