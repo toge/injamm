@@ -20,6 +20,7 @@
  *       - ループ変数 ({/{@index}}, {/{@first}}, {/{@last}})
  */
 
+#include <array>
 #include <cctype>
 #include <cstdint>
 #include <cstring>
@@ -2128,56 +2129,82 @@ class code_generator {
     scope_depth_ = 0;
   }
 
+  template <bc::opcode>
+  static constexpr bool always_false_opcode = false;
+
   /**
-   * @brief 命令が実行時エラー・break・continue を呼び出し元へ伝播し得るか判定する
+   * @brief opcode ごとの制御影響解析（全 bc_opcode をコンパイル時に網羅）
    * @details 生成コードの emit_expected_check / error_return_statement / 制御移動経路と
    *          対応させる。call_partial は参照先 partial 本体の解析結果へ再帰する。
+   *          bc_opcode を追加した場合は下の if constexpr 列を更新しないと
+   *          static_assert でコンパイルエラーになる。
    */
-  bytecode_effects instruction_effects(bc::instruction const& inst, bc::bytecode const& bc) {
+  template <bc::opcode Op>
+  bytecode_effects instruction_effects_for(bc::instruction const& inst, bc::bytecode const& bc) {
     bytecode_effects fx;
-    switch (inst.op) {
-      case bc::opcode::emit_break:
-        fx.break_requested = true;
-        break;
-      case bc::opcode::emit_continue:
-        fx.continue_requested = true;
-        break;
-      case bc::opcode::resolve_filtered: {
-        auto const& ref = bc.var_refs[inst.operand2];
-        if ((ref.filter_flags & 2) != 0) {  // format ロードは invalid_format を返し得る
-          fx.failed = true;
-        } else if (!ref.is_explicit_root &&
-                   injamm::detail::classify_special_var(ref.key) != injamm::detail::special_var_kind::none &&
-                   std::string_view{ref.key}.starts_with("loop.")) {
-          fx.failed = true;  // 未解決 loop.* フィルタは unknown_key を返し得る
-        }
-        break;
+    if constexpr (Op == bc::opcode::emit_break) {
+      fx.break_requested = true;
+    } else if constexpr (Op == bc::opcode::emit_continue) {
+      fx.continue_requested = true;
+    } else if constexpr (Op == bc::opcode::resolve_filtered) {
+      auto const& ref = bc.var_refs[inst.operand2];
+      if ((ref.filter_flags & 2) != 0) {  // format ロードは invalid_format を返し得る
+        fx.failed = true;
+      } else if (!ref.is_explicit_root &&
+                 injamm::detail::classify_special_var(ref.key) != injamm::detail::special_var_kind::none &&
+                 std::string_view{ref.key}.starts_with("loop.")) {
+        fx.failed = true;  // 未解決 loop.* フィルタは unknown_key を返し得る
       }
-      case bc::opcode::filter_int: {
-        auto const kind = static_cast<injamm::detail::int_filter>(inst.operand2);
-        if (kind == injamm::detail::int_filter::mod || kind == injamm::detail::int_filter::div) fx.failed = true;
-        break;
+    } else if constexpr (Op == bc::opcode::filter_int) {
+      auto const kind = static_cast<injamm::detail::int_filter>(inst.operand2);
+      if (kind == injamm::detail::int_filter::mod || kind == injamm::detail::int_filter::div) fx.failed = true;
+    } else if constexpr (Op == bc::opcode::emit_var_size) {
+      auto const& ref = bc.var_refs[inst.operand];
+      if (!ref.is_explicit_root &&
+          (injamm::detail::classify_special_var(ref.key) != injamm::detail::special_var_kind::none ||
+           classify_loop_parent_meta(ref) != loop_parent_meta_kind::none)) {
+        fx.failed = true;
       }
-      case bc::opcode::emit_var_size: {
-        auto const& ref = bc.var_refs[inst.operand];
-        if (!ref.is_explicit_root &&
-            (injamm::detail::classify_special_var(ref.key) != injamm::detail::special_var_kind::none ||
-             classify_loop_parent_meta(ref) != loop_parent_meta_kind::none)) {
-          fx.failed = true;
-        }
-        break;
-      }
-      case bc::opcode::call_partial: {
-        if (inst.operand >= bc.partial_entries.size()) break;
+    } else if constexpr (Op == bc::opcode::call_partial) {
+      if (inst.operand < bc.partial_entries.size()) {
         auto const& entry = bc.partial_entries[inst.operand];
-        if (!entry.bc || entry.bc->instructions.empty()) break;
-        fx = bytecode_effects_of(*entry.bc);
-        break;
+        if (entry.bc && !entry.bc->instructions.empty()) fx = bytecode_effects_of(*entry.bc);
       }
-      default:
-        break;
+    } else if constexpr (Op == bc::opcode::emit_literal || Op == bc::opcode::emit_var || Op == bc::opcode::emit_var_raw ||
+                         Op == bc::opcode::emit_section || Op == bc::opcode::emit_end || Op == bc::opcode::emit_inverted ||
+                         Op == bc::opcode::emit_at_index || Op == bc::opcode::emit_at_first || Op == bc::opcode::emit_at_last ||
+                         Op == bc::opcode::emit_if || Op == bc::opcode::emit_if_eq || Op == bc::opcode::emit_if_ne ||
+                         Op == bc::opcode::emit_if_gt || Op == bc::opcode::emit_if_gte || Op == bc::opcode::emit_if_lt ||
+                         Op == bc::opcode::emit_if_lte || Op == bc::opcode::emit_else || Op == bc::opcode::emit_endif ||
+                         Op == bc::opcode::emit_at_section || Op == bc::opcode::emit_at_inverted || Op == bc::opcode::emit_litvar ||
+                         Op == bc::opcode::emit_litvar_raw || Op == bc::opcode::emit_at_root || Op == bc::opcode::emit_at_root_field ||
+                         Op == bc::opcode::emit_at_root_field_raw || Op == bc::opcode::emit_at_key || Op == bc::opcode::emit_this ||
+                         Op == bc::opcode::filter_string || Op == bc::opcode::filter_float || Op == bc::opcode::emit_filtered ||
+                         Op == bc::opcode::emit_filtered_raw || Op == bc::opcode::emit_if_filtered || Op == bc::opcode::emit_at_index1 ||
+                         Op == bc::opcode::emit_at_size || Op == bc::opcode::emit_if_or || Op == bc::opcode::emit_if_and ||
+                         Op == bc::opcode::emit_if_not || Op == bc::opcode::halt) {
+      // 制御通知・実行時エラーを発生させない命令
+    } else {
+      static_assert(always_false_opcode<Op>,
+                    "新しい bc_opcode が追加されました: instruction_effects_for に制御影響の解析を追加してください");
     }
     return fx;
+  }
+
+  /**
+   * @brief opcode ごとのハンドラ表を生成し、新 opcode の解析漏れをコンパイル時に検出する
+   * @details halt までの全数値をテンプレート実体化するため、halt より前に opcode を追加すると
+   *          対応する instruction_effects_for が無い場合に static_assert で失敗する。
+   */
+  bytecode_effects instruction_effects(bc::instruction const& inst, bc::bytecode const& bc) {
+    using effect_handler = bytecode_effects (code_generator::*)(bc::instruction const&, bc::bytecode const&);
+    static constexpr auto handlers = []<std::size_t... I>(std::index_sequence<I...>) {
+      return std::array<effect_handler, sizeof...(I)>{
+          &code_generator::template instruction_effects_for<static_cast<bc::opcode>(I)>...};
+    }(std::make_index_sequence<static_cast<std::size_t>(bc::opcode::halt) + 1>{});
+    auto const idx = static_cast<std::size_t>(inst.op);
+    if (idx >= handlers.size()) return {};
+    return (this->*handlers[idx])(inst, bc);
   }
 
   /** @brief バイトコード本体の制御影響を返す（partial 再帰込み・メモ化） */
