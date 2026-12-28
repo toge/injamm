@@ -1273,9 +1273,15 @@ constexpr bool value_empty(V const& v) {
     } else {
       return !(v.begin() != v.end());
     }
-  } else if constexpr (std::is_class_v<U> && std::is_aggregate_v<U>) {
-    // Glaze 有無や reflectable 可否によらずアグリゲート構造体は非空扱いに統一
+#if INJAMM_CODEGEN_HAS_GLAZE
+  } else if constexpr (injamm::detail::ct_glz_reflectable<U> || (std::is_class_v<U> && std::is_aggregate_v<U>)) {
+    // reflectable 構造体（非アグリゲート + 明示 glz::meta を含む）とアグリゲート構造体は非空扱い
     return false;
+#else
+  } else if constexpr (std::is_class_v<U> && std::is_aggregate_v<U>) {
+    // Glaze 非依存でもアグリゲート構造体は非空扱い
+    return false;
+#endif
   } else {
     // VM の初期値どおり: 未対応型（unique_ptr 等）は空として扱う
     return true;

@@ -10,6 +10,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "case_noglaze_smoke.hpp"
@@ -43,6 +44,7 @@ struct NoGlazePlainAggregate {
   int value = 1;
 };
 
+static_assert(std::is_aggregate_v<NoGlazePlainAggregate>);
 static_assert(!value_empty(NoGlazePlainAggregate{}), "Glaze-free aggregate struct must be non-empty");
 
 }  // namespace
