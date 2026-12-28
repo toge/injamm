@@ -1229,32 +1229,68 @@ consteval void compile_chunk_range(Builder& b, ct_parsed_template<N> const& chun
   }
 }
 
-template <typename T>
-struct ct_auto_array {
-  std::vector<T> values;
-  constexpr T& operator[](std::size_t i) {
-    if (i >= values.size()) values.resize(i + 1);
-    return values[i];
+/** @brief 計測専用の軽量 bytecode 状態（dry-run で命令列・var_ref・文字列プールを実体化しない）
+ *  @details 計測は actual compile と同じ `compile_chunk_range` を回すが、参照されるのは
+ *           直前命令の opcode と var_ref のフラグ書き込みだけなので、単一のダミー要素で足りる。 */
+struct ct_measure_state {
+  struct instructions_proxy {
+    bc_instruction dummy{};
+    constexpr bc_instruction& operator[](std::size_t) noexcept { return dummy; }
+  };
+  struct measure_var_ref {
+    bool        is_size_ref = false;
+    bool        is_explicit_root = false;
+    bool        compare_rhs_root = false;
+    std::uint8_t compare_rhs_int_kind = 0;
+    std::uint8_t section_op_count = 0;
+    std::array<bc_var_ref::section_op, bc_var_ref::max_section_ops> section_ops{};
+  };
+  struct var_refs_proxy {
+    measure_var_ref dummy{};
+    constexpr measure_var_ref& operator[](std::size_t) noexcept { return dummy; }
+  };
+  instructions_proxy instructions{};
+  var_refs_proxy     var_refs{};
+  std::size_t        instr_count{};
+  std::size_t        literal_count{};
+  std::size_t        var_ref_count{};
+  std::size_t        string_pool_size{};
+  error_ctx          error{};
+};
+
+struct ct_measure_builder {
+  ct_measure_state& bc;
+
+  constexpr std::uint32_t add_literal(string_ref lit) {
+    bc.string_pool_size += lit.size;
+    return static_cast<std::uint32_t>(bc.literal_count++);
   }
+  constexpr std::uint32_t add_var_ref(string_ref, std::uint32_t, std::uint8_t = root_fb_none, bool = false) {
+    return static_cast<std::uint32_t>(bc.var_ref_count++);
+  }
+  constexpr std::uint32_t add_var_ref_cmp(string_ref, std::uint32_t, int, std::uint8_t = root_fb_none) {
+    return static_cast<std::uint32_t>(bc.var_ref_count++);
+  }
+  constexpr std::uint32_t add_var_ref_cmp_float(string_ref, std::uint32_t, double, std::uint8_t = root_fb_none) {
+    return static_cast<std::uint32_t>(bc.var_ref_count++);
+  }
+  constexpr std::uint32_t add_var_ref_cmp_str(string_ref, std::uint32_t, string_ref, std::uint8_t = root_fb_none,
+                                               bool = false, bool = false) {
+    return static_cast<std::uint32_t>(bc.var_ref_count++);
+  }
+  constexpr void emit(bc_opcode op, std::uint32_t = 0, std::uint32_t = 0, std::uint32_t = 0) {
+    bc.instructions.dummy.op = op;
+    ++bc.instr_count;
+  }
+  constexpr std::size_t current_offset() const noexcept { return bc.instr_count; }
+  constexpr void        patch_jump(std::size_t, std::uint32_t) noexcept {}
 };
 
-struct ct_dynamic_bytecode {
-  ct_auto_array<bc_instruction> instructions;
-  ct_auto_array<ct_lit_entry>   lit_entries;
-  ct_auto_array<ct_var_ref>     var_refs;
-  std::size_t                  instr_count{};
-  std::size_t                  literal_count{};
-  std::size_t                  var_ref_count{};
-  std::vector<char>            string_pool;
-  std::size_t                  string_pool_size{};
-  error_ctx                    error{};
-};
-
-/** @brief 実際のコンパイルを動的領域で dry-run し、必要なプール・リテラル容量を計測する */
+/** @brief 実際のコンパイルを軽量カウンタで dry-run し、必要なプール・リテラル容量を計測する */
 template <std::size_t N>
 consteval ct_bytecode_capacity ct_measure_bytecode(ct_parsed_template<N> const& chunks) {
-  ct_dynamic_bytecode                     bc;
-  ct_bytecode_builder<ct_dynamic_bytecode> b{bc};
+  ct_measure_state                   bc;
+  ct_measure_builder                 b{bc};
   compile_chunk_range(b, chunks, 0, chunks.size);
   b.emit(bc_opcode::halt);
   return {bc.string_pool_size, bc.literal_count};
