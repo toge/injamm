@@ -1113,7 +1113,7 @@ template <class ConstMap>
   return out;
 }
 
-[[nodiscard]] inline mapped_text strip_bang_comments(std::string_view tmpl) {
+[[nodiscard]] inline mapped_text strip_bang_comments(std::string_view tmpl, bool trim_blocks = false) {
   mapped_text out;
   if (tmpl.find("{{!") == std::string_view::npos) {
     out.copy(tmpl, 0);
@@ -1146,8 +1146,18 @@ template <class ConstMap>
         if (inner_close == std::string_view::npos) break;
         comment_pos = inner_close + 2;
       } else {
-        out.remove(cs, next_close + 2 - cs);
-        pos = next_close + 2;
+        auto remove_end = next_close + 2;
+        /** trim_blocks: }} 直後の改行（LF / CRLF / CR）をコメント除去と一緒に取り除く */
+        if (trim_blocks && remove_end < tmpl.size()) {
+          if (tmpl[remove_end] == '\n') {
+            ++remove_end;
+          } else if (tmpl[remove_end] == '\r') {
+            ++remove_end;
+            if (remove_end < tmpl.size() && tmpl[remove_end] == '\n') ++remove_end;
+          }
+        }
+        out.remove(cs, remove_end - cs);
+        pos = remove_end;
         closed = true;
         break;
       }

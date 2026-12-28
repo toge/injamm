@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `fix: コメント形の VM/NTTP parity を検証し trim_blocks のコメント直後改行を統一する（#119）` — `{{! ... }}` / `{{~! ... ~}}` / `{{ ! ... }}` / 複数行コメント / ネストした `{{ }}` を含むコメント / 未閉鎖コメント / `{# ... #}` の VM / NTTP parity テストを追加し、空白を `~` の前に置く `{{ ~! c ~ }}` などの非 comment 形も同一エラーコード・位置になることを固定した。`trim_blocks=true` で `{{! ... }}` 直後の改行（LF / CRLF / CR）を VM の前処理 `strip_bang_comments` でも除去するよう修正し、NTTP と統一（`{# ... #}` は従来どおり対象外）。SYNTAX.md にコメント形の扱いを追記。
+
 - `perf(nttp): string_pool 容量計測の dry-run を軽量カウンタ方式へ置き換え、LitN/partial 膨張の回帰テストを追加する（#118）` — `bytecode_ct_compile.hpp` の `ct_measure_bytecode` が動的 `vector` に命令列・var_ref・文字列プールを実体化してコンパイルを二重実行していたのを、容量（pool 長・literal 数）だけを数える軽量ビルダに置き換えた。`compile_chunk_range` 本体は共有したままなので計測結果は一致する。コンパイル時間計測（GCC `-O0 -fsyntax-only`）: 5900B テンプレート 4.37→4.20s（ピーク RSS 726→704MB）、`repeat(1500)` テンプレート 2.93→2.90s（584→577MB）。LitN 多数リテラル（16 個の定数畳み込み）と partial 本文での `repeat(1200)` によるプール膨張（`render_partial` / full render / VM 比較）の回帰テストを追加した。
 
 - `test/docs: 実行時 from_chars と定数経路の subnormal（非正規化数）扱いを VM/NTTP/AOT で検証する（#117）` — 最小非正規化数（`5e-324` / `4.9406564584124654e-324`）、アンダーフロー境界（`2.4703282292062327e-324` 拒否、ちょうどの `min_sub / 2` は偶数丸めで拒否、負側 `-2.4703282292062327e-324` 拒否）/丸め上がり境界（`2.4703282292062328e-324` と負側）、最大非正規化数・最小正規化数境界、負の非正規化数を対象に、`parse_float_strict`（実行時 `from_chars` 経路）と `parse_float_strict_exact`（NTTP 定数評価経路）の受理・ビット一致を直接検証し、`parse_float_strict` の consteval 分岐を `static_assert` で確認した。VM / NTTP / AOT の比較結果（`==` / `!=`、文字列 LHS と数値 RHS の比較を含む）を明示期待値で固定。既存実装に食い違いはなく、README / SYNTAX に subnormal の扱いを明記した（実行時コードの変更なし）。

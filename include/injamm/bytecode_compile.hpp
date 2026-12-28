@@ -1912,7 +1912,7 @@ class bc_compiler {
     lstrip_blocks_ = lstrip_blocks;
     auto t1 = strip_standalone_whitespace_tildes(tmpl);
     auto t2 = strip_comments(t1.text);
-    auto t3 = strip_bang_comments(t2.text);
+    auto t3 = strip_bang_comments(t2.text, trim_blocks);
     auto t4 = transform_exists_sections(t3.text);
     clean_tmpl_ = std::move(t4.text);
     // 前処理はテンプレート長を変えるため、エラー位置を元オフセットへ逆変換する
