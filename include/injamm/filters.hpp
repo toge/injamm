@@ -1,6 +1,9 @@
 #pragma once
 #include "config.hpp"
 #include "detail/append_guard.hpp"
+/** 実行時 upper/lower の共通 SIMD ヘルパー。escape.hpp も同じ条件で
+ *  SSE2/AVX2/NEON の intrinsics を既に取り込むため、コンパイル時間への追加影響は
+ *  計測上ほぼない (#124)。 */
 #include "detail/simd_case.hpp"
 
 #include "bytecode.hpp"
