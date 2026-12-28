@@ -908,7 +908,7 @@ for (auto& t : threads) {
 - `round` / `precision` 精度: 最大 30（超過はクランプ）
 - `format` の幅・精度: 最大 65,535（std::format 実装の上限。超過は `invalid_format` エラー）
 - `-fno-exceptions` ビルド (`WASI` 等) では中間 OOM が trap に劣化する
-- ARM platforms (including Apple Silicon) use the NEON HTML-escape path
+- HTML エスケープと `upper` / `lower` の ASCII 変換は x86_64 で SSE2（`-mavx2` / `-march=native` 時は AVX2）、ARM platforms (including Apple Silicon) では NEON 経路を使用します
 - OOM 時の diagnostics API は空文字を返す場合がある
 - glaze の wasm 用 `_umul128` workaround は glaze 側修正後に削除予定
 
