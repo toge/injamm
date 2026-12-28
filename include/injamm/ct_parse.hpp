@@ -173,14 +173,6 @@ struct ct_parse_context {
   }
 };
 
-/** @brief `{{~! ...}}` 等のチルダ・空白を除いた後に `!` で始まるコメントタグなら `!` の位置を返す */
-[[nodiscard]] constexpr std::size_t find_comment_bang(std::string_view tmpl, std::size_t tag_start) noexcept {
-  std::size_t p = tag_start + 2;
-  if (p < tmpl.size() && tmpl[p] == '~') ++p;
-  while (p < tmpl.size() && (tmpl[p] == ' ' || tmpl[p] == '\t')) ++p;
-  return (p < tmpl.size() && tmpl[p] == '!') ? p : std::string_view::npos;
-}
-
 /**
  * @brief セクション / if 本体の閉じタグをスタック走査で探索する
  *

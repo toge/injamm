@@ -270,6 +270,33 @@ constexpr std::size_t constexpr_find(std::string_view haystack, char needle, std
   return std::string_view::npos;
 }
 
+/** @brief `{{~! ...}}` 等のチルダ・空白を除いた後に `!` で始まるコメントタグなら `!` の位置を返す */
+[[nodiscard]] constexpr std::size_t find_comment_bang(std::string_view tmpl, std::size_t tag_start) noexcept {
+  std::size_t p = tag_start + 2;
+  while (p < tmpl.size() && (tmpl[p] == ' ' || tmpl[p] == '\t')) ++p;
+  if (p < tmpl.size() && tmpl[p] == '~') ++p;
+  while (p < tmpl.size() && (tmpl[p] == ' ' || tmpl[p] == '\t')) ++p;
+  return (p < tmpl.size() && tmpl[p] == '!') ? p : std::string_view::npos;
+}
+
+/** @brief `!` コメントの終端 `}}` の直後位置を返す（ネストした `{{ }}` を考慮、未閉鎖は npos） */
+[[nodiscard]] constexpr std::size_t find_bang_comment_end(std::string_view tmpl, std::size_t bang_pos) noexcept {
+  std::size_t comment_pos = bang_pos + 1;
+  while (comment_pos < tmpl.size()) {
+    auto next_open  = constexpr_find(tmpl, "{{", comment_pos);
+    auto next_close = constexpr_find(tmpl, "}}", comment_pos);
+    if (next_close == std::string_view::npos) return std::string_view::npos;
+    if (next_open != std::string_view::npos && next_open < next_close) {
+      auto inner_close = constexpr_find(tmpl, "}}", next_open + 2);
+      if (inner_close == std::string_view::npos) return std::string_view::npos;
+      comment_pos = inner_close + 2;
+    } else {
+      return next_close + 2;
+    }
+  }
+  return std::string_view::npos;
+}
+
 constexpr std::size_t constexpr_rfind(std::string_view haystack, char needle, std::size_t pos = std::string_view::npos) noexcept {
   auto hsize = haystack.size();
   if (hsize == 0) return std::string_view::npos;
@@ -1009,6 +1036,18 @@ template <class ConstMap>
       pos = tag + 1;
       continue;
     }
+    /** `!` コメントは CT パーサと同様にそのまま残し、本体コンパイル側で 1 パス処理する
+     *  （前処理で除去すると lstrip_blocks / 未閉鎖コメントの挙動が CT とずれる）。 */
+    if (auto bang = find_comment_bang(tmpl, tag); bang != std::string_view::npos) {
+      auto comment_end = find_bang_comment_end(tmpl, bang);
+      if (comment_end == std::string_view::npos) {
+        out.copy(tmpl.substr(pos), pos);
+        break;
+      }
+      out.copy(tmpl.substr(pos, comment_end - pos), pos);
+      pos = comment_end;
+      continue;
+    }
     out.copy(tmpl.substr(pos, tag - pos), pos);
     auto end = tmpl.find("}}", tag + 2);
     if (end == std::string_view::npos) {
@@ -1108,63 +1147,6 @@ template <class ConstMap>
       out.copy(tmpl.substr(tag, tag_len), tag);
       pos = end + 2;
       continue;
-    }
-  }
-  return out;
-}
-
-[[nodiscard]] inline mapped_text strip_bang_comments(std::string_view tmpl, bool trim_blocks = false) {
-  mapped_text out;
-  if (tmpl.find("{{!") == std::string_view::npos) {
-    out.copy(tmpl, 0);
-    return out;
-  }
-  out.reserve(tmpl.size());
-  std::size_t pos = 0;
-  while (pos < tmpl.size()) {
-    auto cs = tmpl.find("{{!", pos);
-    if (cs == std::string_view::npos) {
-      out.copy(tmpl.substr(pos), pos);
-      break;
-    }
-    if (cs > 0 && tmpl[cs - 1] == '{') {
-      out.copy(tmpl.substr(pos, cs - pos + 1), pos);
-      pos = cs + 1;
-      continue;
-    }
-    out.copy(tmpl.substr(pos, cs - pos), pos);
-    // ネストした {{ }} を考慮してコメント終端を探す（CT パーサ ct_parse_into と同じ規則）。
-    // {{! {{name}} }} のようにコメント内にタグがあっても外側の }} で閉じる。
-    std::size_t comment_pos = cs + 3;
-    bool        closed      = false;
-    while (comment_pos < tmpl.size()) {
-      auto next_open  = tmpl.find("{{", comment_pos);
-      auto next_close = tmpl.find("}}", comment_pos);
-      if (next_close == std::string_view::npos) break;
-      if (next_open != std::string_view::npos && next_open < next_close) {
-        auto inner_close = tmpl.find("}}", next_open + 2);
-        if (inner_close == std::string_view::npos) break;
-        comment_pos = inner_close + 2;
-      } else {
-        auto remove_end = next_close + 2;
-        /** trim_blocks: }} 直後の改行（LF / CRLF / CR）をコメント除去と一緒に取り除く */
-        if (trim_blocks && remove_end < tmpl.size()) {
-          if (tmpl[remove_end] == '\n') {
-            ++remove_end;
-          } else if (tmpl[remove_end] == '\r') {
-            ++remove_end;
-            if (remove_end < tmpl.size() && tmpl[remove_end] == '\n') ++remove_end;
-          }
-        }
-        out.remove(cs, remove_end - cs);
-        pos = remove_end;
-        closed = true;
-        break;
-      }
-    }
-    if (!closed) {
-      out.copy_char('{', cs);
-      pos = cs + 1;
     }
   }
   return out;

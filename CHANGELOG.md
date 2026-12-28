@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `fix: コメント形の VM/NTTP parity を検証し trim_blocks のコメント直後改行を統一する（#119）` — `{{! ... }}` / `{{~! ... ~}}` / `{{ ! ... }}` / 複数行コメント / ネストした `{{ }}` を含むコメント / 未閉鎖コメント / `{# ... #}` の VM / NTTP parity テストを追加し、空白を `~` の前に置く `{{ ~! c ~ }}` などの非 comment 形も同一エラーコード・位置になることを固定した。`trim_blocks=true` で `{{! ... }}` 直後の改行（LF / CRLF / CR）を VM の前処理 `strip_bang_comments` でも除去するよう修正し、NTTP と統一（`{# ... #}` は従来どおり対象外）。SYNTAX.md にコメント形の扱いを追記。
+- `fix: コメント形の VM/NTTP parity を検証し、VM のコメント処理を 1 パス化して trim_blocks / lstrip_blocks / 未閉鎖コメントを統一する（#119）` — `{{! ... }}` / `{{~! ... ~}}` / `{{ ! ... }}` / 複数行コメント / ネストした `{{ }}` を含むコメント / 未閉鎖コメント / `{# ... #}` の VM / NTTP parity テストを追加。VM の `strip_bang_comments` 前処理を廃止し、`compile_body_impl` と `skip_to_else_or_end` で CT パーサと同じ 1 パス処理を行うようにした（`find_comment_bang` / `find_bang_comment_end` を `parse.hpp` に共通化）。これにより `trim_blocks=true` のコメント直後改行（LF / CRLF / CR）除去、`trim_blocks + lstrip_blocks` 併用時のコメント直前インデント保持、未閉鎖 `{{!` 後の通常タグ展開が VM / NTTP で一致し、コメント除去後も `source_map` によるエラー位置逆変換も一致する。`{{ ~! c ~ }}` 等の先頭空白付きコメントも許容し、改行を先頭に置く形式のみ同一 `unknown_key`・同一位置になること、`{{#name}}hi` 未閉鎖エラーは `unexpected_end` の位置一致を固定。README.md / SYNTAX.md / CHANGELOG.md を更新。
 
 - `perf(nttp): string_pool 容量計測の dry-run を軽量カウンタ方式へ置き換え、LitN/partial 膨張の回帰テストを追加する（#118）` — `bytecode_ct_compile.hpp` の `ct_measure_bytecode` が動的 `vector` に命令列・var_ref・文字列プールを実体化してコンパイルを二重実行していたのを、容量（pool 長・literal 数）だけを数える軽量ビルダに置き換えた。`compile_chunk_range` 本体は共有したままなので計測結果は一致する。コンパイル時間計測（GCC `-O0 -fsyntax-only`）: 5900B テンプレート 4.37→4.20s（ピーク RSS 726→704MB）、`repeat(1500)` テンプレート 2.93→2.90s（584→577MB）。LitN 多数リテラル（16 個の定数畳み込み）と partial 本文での `repeat(1200)` によるプール膨張（`render_partial` / full render / VM 比較）の回帰テストを追加した。
 

@@ -1049,6 +1049,18 @@ class bc_compiler {
         if (trim_blocks_ && pos_ < tmpl_.size()) { if (tmpl_[pos_] == '\n') ++pos_; else if (tmpl_[pos_] == '\r') { if (pos_ + 1 < tmpl_.size() && tmpl_[pos_ + 1] == '\n') pos_ += 2; else ++pos_; } }
         continue;
       }
+      /** {{! ... }} / {{~! ... ~}} コメント: CT パーサと同じ 1 パス処理（lstrip_blocks の
+       *  前後関係と未閉鎖コメントの扱いを一致させる）。 */
+      if (auto bang = find_comment_bang(tmpl_, tag_start); bang != std::string_view::npos) {
+        auto comment_end = find_bang_comment_end(tmpl_, bang);
+        if (comment_end == std::string_view::npos) {
+          pos_ = tag_start + 1;
+          continue;
+        }
+        pos_ = comment_end;
+        if (trim_blocks_ && pos_ < tmpl_.size()) { if (tmpl_[pos_] == '\n') ++pos_; else if (tmpl_[pos_] == '\r') { if (pos_ + 1 < tmpl_.size() && tmpl_[pos_ + 1] == '\n') pos_ += 2; else ++pos_; } }
+        continue;
+      }
       auto tag_end = tmpl_.find("}}", tag_start + 2);
       if (tag_end == std::string_view::npos) {
         pos_ = tag_start + 1;
@@ -1487,6 +1499,20 @@ class bc_compiler {
         continue;
       }
 
+      /** {{! ... }} / {{~! ... ~}} コメント: CT パーサと同じ 1 パス処理
+       *  （lstrip_blocks はコメント直前のリテラルを対象にせず、未閉鎖は 1 文字ずつ進める）。 */
+      if (auto bang = find_comment_bang(tmpl_, tag_start); bang != std::string_view::npos) {
+        auto comment_end = find_bang_comment_end(tmpl_, bang);
+        if (comment_end == std::string_view::npos) {
+          emit_literal(tmpl_.substr(tag_start, 1));
+          pos_ = tag_start + 1;
+          continue;
+        }
+        pos_ = comment_end;
+        if (trim_blocks_ && pos_ < tmpl_.size()) { if (tmpl_[pos_] == '\n') ++pos_; else if (tmpl_[pos_] == '\r') { if (pos_ + 1 < tmpl_.size() && tmpl_[pos_ + 1] == '\n') pos_ += 2; else ++pos_; } }
+        continue;
+      }
+
       auto tag_end = tmpl_.find("}}", tag_start + 2);
       if (tag_end == std::string_view::npos) {
         emit_literal(tmpl_.substr(tag_start, 1));
@@ -1912,12 +1938,10 @@ class bc_compiler {
     lstrip_blocks_ = lstrip_blocks;
     auto t1 = strip_standalone_whitespace_tildes(tmpl);
     auto t2 = strip_comments(t1.text);
-    auto t3 = strip_bang_comments(t2.text, trim_blocks);
-    auto t4 = transform_exists_sections(t3.text);
-    clean_tmpl_ = std::move(t4.text);
+    auto t3 = transform_exists_sections(t2.text);
+    clean_tmpl_ = std::move(t3.text);
     // 前処理はテンプレート長を変えるため、エラー位置を元オフセットへ逆変換する
     source_map_count_ = 0;
-    source_maps_[source_map_count_++] = std::move(t4.map);
     source_maps_[source_map_count_++] = std::move(t3.map);
     source_maps_[source_map_count_++] = std::move(t2.map);
     source_maps_[source_map_count_++] = std::move(t1.map);
