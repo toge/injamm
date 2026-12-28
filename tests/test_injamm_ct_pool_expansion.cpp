@@ -20,6 +20,7 @@ TEST_CASE("ct_string_pool_litn_many_constfold_literals", "[injamm][ct][pool]") {
       "{{\"a\" | repeat(1)}}{{\"a\" | repeat(1)}}{{\"a\" | repeat(1)}}{{\"a\" | repeat(1)}}");
   using D = injamm::detail::nttp_render_data<tmpl, false, false, CtPoolData>;
   static_assert(D::ct_bc.literal_count == 16);
+  static_assert(D::ct_bc.string_pool_size == 16);
   auto r = injamm::render<tmpl>(CtPoolData{});
   REQUIRE(r.has_value());
   CHECK(*r == std::string(16, 'a'));
@@ -37,6 +38,12 @@ TEST_CASE("ct_string_pool_partial_body_repeat_expands_beyond_template_pool", "[i
       "{{#partialdef big}}{{name}}:{{\"ab\" | repeat(1200)}}{{/partialdef}}head:{{#partial big}}:tail");
   using D = injamm::detail::nttp_render_data<tmpl, false, false, CtPoolData>;
   static_assert(D::ct_bc.error.ec == injamm::error_code::none);
+  constexpr auto body_start = D::parsed.partial_body_starts[0];
+  constexpr auto body_end   = D::parsed.partial_body_ends[0];
+  using BodyD = injamm::detail::nttp_partial_body_data<tmpl, body_start, body_end, false, false, CtPoolData>;
+  static_assert(BodyD::ct_bc.error.ec == injamm::error_code::none);
+  static_assert(BodyD::ct_bc.string_pool_size > 2400);
+  static_assert(BodyD::ct_bc.literal_count >= 2);
 
   // "ab" の repeat は "abab..." になる
   std::string expected = "n:";
@@ -62,6 +69,12 @@ TEST_CASE("ct_string_pool_partial_body_many_literals", "[injamm][ct][pool][parti
       "{{\"x\" | repeat(1)}}{{\"x\" | repeat(1)}}{{\"x\" | repeat(1)}}{{\"x\" | repeat(1)}}"
       "{{\"x\" | repeat(1)}}{{\"x\" | repeat(1)}}{{\"x\" | repeat(1)}}{{\"x\" | repeat(1)}}"
       "{{/partialdef}}{{#partial many}}");
+  using D = injamm::detail::nttp_render_data<tmpl, false, false, CtPoolData>;
+  constexpr auto body_start = D::parsed.partial_body_starts[0];
+  constexpr auto body_end   = D::parsed.partial_body_ends[0];
+  using BodyD = injamm::detail::nttp_partial_body_data<tmpl, body_start, body_end, false, false, CtPoolData>;
+  static_assert(BodyD::ct_bc.literal_count == 8);
+  static_assert(BodyD::ct_bc.string_pool_size == 8);
   auto r = injamm::render_partial<tmpl, "many">(CtPoolData{});
   REQUIRE(r.has_value());
   CHECK(*r == std::string(8, 'x'));

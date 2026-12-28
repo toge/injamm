@@ -94,15 +94,9 @@ struct ct_bytecode_builder {
     auto& entry = bc.lit_entries[bc.literal_count];
     entry.offset = bc.string_pool_size;
     entry.size = lit.size;
-    if constexpr (requires { bc.string_pool.resize(std::size_t{}); }) {
-      bc.string_pool.resize(bc.string_pool_size + lit.size);
-      for (std::size_t i = 0; i < lit.size; ++i)
-        bc.string_pool[bc.string_pool_size + i] = lit.data[i];
-    } else {
-      auto* dest = bc.string_pool.data() + bc.string_pool_size;
-      for (std::size_t i = 0; i < lit.size; ++i)
-        dest[i] = lit.data[i];
-    }
+    auto* dest = bc.string_pool.data() + bc.string_pool_size;
+    for (std::size_t i = 0; i < lit.size; ++i)
+      dest[i] = lit.data[i];
     bc.string_pool_size += lit.size;
     ++bc.literal_count;
     return idx;
@@ -168,6 +162,10 @@ struct ct_bytecode_builder {
 
   constexpr void patch_jump(std::size_t idx, std::uint32_t target) noexcept {
     bc.instructions[idx].operand = target;
+  }
+
+  constexpr void patch_operand3(std::size_t idx, std::uint32_t value) noexcept {
+    bc.instructions[idx].operand3 = value;
   }
 };
 
@@ -945,7 +943,7 @@ consteval void compile_chunk_range(Builder& b, ct_parsed_template<N> const& chun
       if (chunks.else_starts[i] != 0) {
         auto tramp_instr = b.current_offset();
         b.emit(bc_opcode::emit_else, 0);
-        b.bc.instructions[sec_instr].operand3 = static_cast<std::uint32_t>(b.current_offset());
+        b.patch_operand3(sec_instr, static_cast<std::uint32_t>(b.current_offset()));
         compile_chunk_range(b, chunks, chunks.else_starts[i], chunks.else_ends[i]);
         b.emit(bc_opcode::emit_end, static_cast<std::uint32_t>(sec_instr));
         b.patch_jump(sec_instr, static_cast<std::uint32_t>(b.current_offset()));
@@ -977,7 +975,7 @@ consteval void compile_chunk_range(Builder& b, ct_parsed_template<N> const& chun
       if (chunks.else_starts[i] != 0) {
         auto tramp_instr = b.current_offset();
         b.emit(bc_opcode::emit_else, 0);
-        b.bc.instructions[inv_instr].operand3 = static_cast<std::uint32_t>(b.current_offset());
+        b.patch_operand3(inv_instr, static_cast<std::uint32_t>(b.current_offset()));
         compile_chunk_range(b, chunks, chunks.else_starts[i], chunks.else_ends[i]);
         b.emit(bc_opcode::emit_end, static_cast<std::uint32_t>(inv_instr));
         b.patch_jump(inv_instr, static_cast<std::uint32_t>(b.current_offset()));
@@ -1230,20 +1228,27 @@ consteval void compile_chunk_range(Builder& b, ct_parsed_template<N> const& chun
 }
 
 /** @brief 計測専用の軽量 bytecode 状態（dry-run で命令列・var_ref・文字列プールを実体化しない）
- *  @details 計測は actual compile と同じ `compile_chunk_range` を回すが、参照されるのは
- *           直前命令の opcode と var_ref のフラグ書き込みだけなので、単一のダミー要素で足りる。 */
+ *  @details 計測は actual compile と同じ `compile_chunk_range` を回す。
+ *           参照されるのは直前命令の opcode のみなので `instructions_proxy` は単一要素で受け、
+ *           過去命令への operand3 書き込みは `patch_operand3` 経由で no-op にする。
+ *           var_ref もフラグ書き込みを吸収する単一ダミーで足りる。 */
 struct ct_measure_state {
   struct instructions_proxy {
-    bc_instruction dummy{};
-    constexpr bc_instruction& operator[](std::size_t) noexcept { return dummy; }
+    bc_instruction last{};
+    /** 直前命令（`instr_count - 1`）の参照用。過去インデックスには使用しない。 */
+    constexpr bc_instruction& operator[](std::size_t) noexcept { return last; }
+  };
+  struct dummy_section_ops {
+    bc_var_ref::section_op dummy{};
+    constexpr bc_var_ref::section_op& operator[](std::size_t) noexcept { return dummy; }
   };
   struct measure_var_ref {
-    bool        is_size_ref = false;
-    bool        is_explicit_root = false;
-    bool        compare_rhs_root = false;
+    bool         is_size_ref = false;
+    bool         is_explicit_root = false;
+    bool         compare_rhs_root = false;
     std::uint8_t compare_rhs_int_kind = 0;
     std::uint8_t section_op_count = 0;
-    std::array<bc_var_ref::section_op, bc_var_ref::max_section_ops> section_ops{};
+    dummy_section_ops section_ops{};
   };
   struct var_refs_proxy {
     measure_var_ref dummy{};
@@ -1253,7 +1258,6 @@ struct ct_measure_state {
   var_refs_proxy     var_refs{};
   std::size_t        instr_count{};
   std::size_t        literal_count{};
-  std::size_t        var_ref_count{};
   std::size_t        string_pool_size{};
   error_ctx          error{};
 };
@@ -1266,24 +1270,25 @@ struct ct_measure_builder {
     return static_cast<std::uint32_t>(bc.literal_count++);
   }
   constexpr std::uint32_t add_var_ref(string_ref, std::uint32_t, std::uint8_t = root_fb_none, bool = false) {
-    return static_cast<std::uint32_t>(bc.var_ref_count++);
+    return 0;
   }
   constexpr std::uint32_t add_var_ref_cmp(string_ref, std::uint32_t, int, std::uint8_t = root_fb_none) {
-    return static_cast<std::uint32_t>(bc.var_ref_count++);
+    return 0;
   }
   constexpr std::uint32_t add_var_ref_cmp_float(string_ref, std::uint32_t, double, std::uint8_t = root_fb_none) {
-    return static_cast<std::uint32_t>(bc.var_ref_count++);
+    return 0;
   }
   constexpr std::uint32_t add_var_ref_cmp_str(string_ref, std::uint32_t, string_ref, std::uint8_t = root_fb_none,
                                                bool = false, bool = false) {
-    return static_cast<std::uint32_t>(bc.var_ref_count++);
+    return 0;
   }
   constexpr void emit(bc_opcode op, std::uint32_t = 0, std::uint32_t = 0, std::uint32_t = 0) {
-    bc.instructions.dummy.op = op;
+    bc.instructions.last.op = op;
     ++bc.instr_count;
   }
   constexpr std::size_t current_offset() const noexcept { return bc.instr_count; }
   constexpr void        patch_jump(std::size_t, std::uint32_t) noexcept {}
+  constexpr void        patch_operand3(std::size_t, std::uint32_t) noexcept {}
 };
 
 /** @brief 実際のコンパイルを軽量カウンタで dry-run し、必要なプール・リテラル容量を計測する */
