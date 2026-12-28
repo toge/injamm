@@ -9,6 +9,12 @@ struct error_ctx;
 }
 namespace injamm::detail {
 
+/**
+ * @note 新しい opcode は必ず halt の前に追加すること（halt が最大値である前提で
+ *       バイトコード検証と codegen の網羅性チェックが行われる）。
+ *       追加時は util/injamm_codegen.cpp の instruction_effects_for も更新すること
+ *       （更新漏れはコンパイル時の static_assert で検出される）。
+ */
 enum class bc_opcode : std::uint8_t {
   emit_literal = 0,
   emit_var = 1,
