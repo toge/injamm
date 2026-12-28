@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `docs/bench: upper/lower 共通 SIMD 化（#94）のベンチ数値と SSE2 単独・NEON 実機検証結果を記録する（#123）` — 1 KiB / 4 KiB の ASCII 混在文字列に対する in-place の `upper`/`lower` 交互変換（`simd_to_upper` + `simd_to_lower` を 1 回ずつ、`-O3 -DNDEBUG`）で計測。SSE2 単独ビルド（`__SSE2__` のみ、AVX2 未定義）は 1 KiB 78 ns/call（スカラー 944 ns/call、約 12 倍）・4 KiB 300 ns/call（スカラー 3690 ns/call、約 12 倍）、AVX2 ビルドは 1 KiB 45 ns/call（スカラー 933 ns/call、約 21 倍）・4 KiB 140 ns/call（スカラー 3689 ns/call、約 26 倍）。VM の 1 KiB `{{name | upper}}` レンダリングは SSE2 で escaped 265 ns/call・raw 115 ns/call、AVX2 で escaped 110 ns/call・raw 86 ns/call。`-mno-avx2` でビルドした SSE2 単独検査（長さ 0〜130 の全 256 バイトパターン・長さ 0〜70 の ASCII 混在パターン、`simd_to_upper` / `simd_to_lower` をスカラー参照と比較）と AVX2 検査がいずれも PASS。NEON 経路は CI の `build-arm64` ジョブ（`ubuntu-24.04-arm` 実機ランナー、`__ARM_NEON` 既定有効）で既存の境界長・非 ASCII テストを含む `ctest` が成功していることを確認した。コード変更なし（検証結果の記録と README の SIMD 対応アーキテクチャ記述のみ）。
+
 - `test: 否定＋フィルタ条件（!x | filter）の .bc 往復・operand3 検証・空白表記の VM/NTTP パリティテストを追加する（#122）` — `emit_if_filtered` の否定フラグ（`operand3`）が else あり・なし両方で stream / span の `.bc` 保存・読み込み後も保持され、ロード後のレンダリング結果が `NO` / `YES`（else なしは `""` / `YES`）になることを固定。`operand3 > 1` を else あり・なしの両方で `syntax_error` として拒否すること、`! age` / `!  age` / `!age|eq(25)` / タブ区切りなどの空白表記が VM / NTTP で一致することを `tests/test_injamm_if_filter_negation.cpp` に追加した（実行時コードの変更なし）。
 
 - `refactor(codegen): 制御通知要否解析を bc_opcode 全網羅のテンプレート実体化にし、新 opcode 追加時の解析漏れをコンパイルエラー化する（#121）` — `util/injamm_codegen.cpp` の `instruction_effects` を `instruction_effects_for<bc::opcode>` の `if constexpr` 列へ展開し、`halt` までの全 opcode をハンドラ表としてテンプレート実体化するようにした。新 opcode を `halt` 前に追加して解析側の分岐を更新し忘れると、`static_assert`（「新しい bc_opcode が追加されました…」）でコンパイルできない。`bytecode_fwd.hpp` の `bc_opcode` 定義に追加時の注意コメントを明記。生成コード・既存挙動の変更なし。
