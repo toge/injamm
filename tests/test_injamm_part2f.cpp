@@ -2,7 +2,10 @@
 #include "injamm/bytecode_debug.hpp"
 #include "injamm/bytecode_exec.hpp"
 #include "injamm/bytecode_io.hpp"
+#include "injamm/compare_ops.hpp"
 #include "injamm/types.hpp"
+#include <array>
+#include <bit>
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
 #include <climits>
@@ -453,6 +456,94 @@ TEST_CASE("compare string float precision 1e308 and underflow 1e-400", "[injamm]
   }
 }
 
+consteval bool subnormal_consteval_path_ok() {
+  double v = 0.0;
+  if (!injamm::detail::parse_float_strict("5e-324", v) || std::bit_cast<std::uint64_t>(v) != 0x1ULL) return false;
+  if (!injamm::detail::parse_float_strict("-5e-324", v) || std::bit_cast<std::uint64_t>(v) != 0x8000000000000001ULL) return false;
+  if (injamm::detail::parse_float_strict("2.4703282292062327e-324", v)) return false;
+  if (injamm::detail::parse_float_strict("-2.4703282292062327e-324", v)) return false;
+  return injamm::detail::parse_float_strict("2.2250738585072012e-308", v) &&
+         std::bit_cast<std::uint64_t>(v) == 0x0010000000000000ULL;
+}
+static_assert(subnormal_consteval_path_ok());
+
+TEST_CASE("compare subnormal float runtime vs constexpr parity", "[injamm][compare][v7]") {
+  constexpr double min_sub  = std::bit_cast<double>(std::uint64_t{0x1});
+  constexpr double min_norm = std::bit_cast<double>(std::uint64_t{0x0010000000000000ULL});
+  constexpr double max_sub  = std::bit_cast<double>(std::uint64_t{0x000FFFFFFFFFFFFFULL});
+
+  struct parse_case {
+    std::string_view text;
+    bool             ok;
+    std::uint64_t    bits;
+  };
+  constexpr parse_case cases[] = {
+      {"5e-324", true, 0x0000000000000001ULL},
+      {"4.9406564584124654e-324", true, 0x0000000000000001ULL},
+      {"2.4703282292062327e-324", false, 0},  // 最小非正規化数の半分未満 -> 0 へアンダーフロー
+      {"2.4703282292062328e-324", true, 0x0000000000000001ULL},
+      // ちょうど min_sub / 2（最近接偶数丸めで 0）
+      {"2.47032822920623272088284396434110686182529901307162382212792841250337753635104375932649918180817996"
+       "1898982823477228588654633283551779698981993873980053909390631503565951557022639229085839244910518443"
+       "5931802849936536152500319370457678249219365623669863658480757001585769269903706311928279558551332927"
+       "8343384093519780155312465972635795746227664652728272200563740064854999770965994704540208281662262378"
+       "5739345073633900796776193057750674017632467360096895134053553745851666113422376667860416215968046191"
+       "4467291840300530057530849048765391711386591646239524912623653881879636239373280423891018672348497668"
+       "2350898633885879256283027559956575244555072551893136908362547791869486679949683240497058210285131854"
+       "51396213837722826145437693412532098591327667236328125e-324",
+       false, 0},
+      {"-2.4703282292062327e-324", false, 0},
+      {"-2.4703282292062328e-324", true, 0x8000000000000001ULL},
+      {"9.8813129168249309e-324", true, 0x0000000000000002ULL},
+      {"1e-323", true, 0x0000000000000002ULL},
+      {"1e-320", true, 0x00000000000007E8ULL},
+      {"2.2250738585072009e-308", true, 0x000FFFFFFFFFFFFFULL},
+      {"2.2250738585072011e-308", true, 0x000FFFFFFFFFFFFFULL},
+      {"2.2250738585072012e-308", true, 0x0010000000000000ULL},
+      {"2.2250738585072014e-308", true, 0x0010000000000000ULL},
+      {"-5e-324", true, 0x8000000000000001ULL},
+      {"0", true, 0x0000000000000000ULL},
+      {"-0", true, 0x8000000000000000ULL},
+      {"1e-400", false, 0},
+  };
+  for (auto const& c : cases) {
+    double rt = 0.0, ex = 0.0;
+    bool const r = injamm::detail::parse_float_strict(c.text, rt);
+    bool const e = injamm::detail::parse_float_strict_exact(c.text, ex);
+    INFO("input=" << c.text);
+    REQUIRE(r == c.ok);
+    REQUIRE(e == c.ok);
+    if (c.ok) {
+      REQUIRE(std::bit_cast<std::uint64_t>(rt) == c.bits);
+      REQUIRE(std::bit_cast<std::uint64_t>(ex) == c.bits);
+    }
+  }
+
+  auto check = [&](std::string_view tmpl, CmpFloatPrecisionData d, std::string_view expected) {
+    auto r = injamm::engine<CmpFloatPrecisionData>(std::string{tmpl}).render(d);
+    INFO("tmpl=" << tmpl);
+    REQUIRE(r.has_value());
+    CHECK(*r == expected);
+  };
+  check("{{#if price == 5e-324}}Y{{else}}N{{/if}}", CmpFloatPrecisionData{min_sub, ""}, "Y");
+  check("{{#if price == 2.4703282292062328e-324}}Y{{else}}N{{/if}}", CmpFloatPrecisionData{min_sub, ""}, "Y");
+  check("{{#if price == 2.4703282292062327e-324}}Y{{else}}N{{/if}}", CmpFloatPrecisionData{0.0, ""}, "N");
+  check("{{#if price == 2.2250738585072009e-308}}Y{{else}}N{{/if}}", CmpFloatPrecisionData{max_sub, ""}, "Y");
+  check("{{#if price == 2.2250738585072012e-308}}Y{{else}}N{{/if}}", CmpFloatPrecisionData{min_norm, ""}, "Y");
+  check("{{#if price == -5e-324}}Y{{else}}N{{/if}}", CmpFloatPrecisionData{-min_sub, ""}, "Y");
+  check("{{#if price == -2.4703282292062328e-324}}Y{{else}}N{{/if}}", CmpFloatPrecisionData{-min_sub, ""}, "Y");
+  check("{{#if price == -2.4703282292062327e-324}}Y{{else}}N{{/if}}", CmpFloatPrecisionData{0.0, ""}, "N");
+  check("{{#if price != 5e-324}}Y{{else}}N{{/if}}", CmpFloatPrecisionData{0.0, ""}, "Y");
+  check("{{#if price != 5e-324}}Y{{else}}N{{/if}}", CmpFloatPrecisionData{min_sub, ""}, "N");
+
+  check("{{#if text == price}}Y{{else}}N{{/if}}", CmpFloatPrecisionData{min_sub, "5e-324"}, "Y");
+  check("{{#if text == price}}Y{{else}}N{{/if}}", CmpFloatPrecisionData{0.0, "2.4703282292062327e-324"}, "N");
+  check("{{#if text == price}}Y{{else}}N{{/if}}", CmpFloatPrecisionData{max_sub, "2.2250738585072009e-308"}, "Y");
+  check("{{#if text == price}}Y{{else}}N{{/if}}", CmpFloatPrecisionData{min_norm, "2.2250738585072012e-308"}, "Y");
+  check("{{#if text == price}}Y{{else}}N{{/if}}", CmpFloatPrecisionData{-min_sub, "-5e-324"}, "Y");
+  check("{{#if text != price}}Y{{else}}N{{/if}}", CmpFloatPrecisionData{0.0, "2.4703282292062327e-324"}, "Y");
+  check("{{#if text != price}}Y{{else}}N{{/if}}", CmpFloatPrecisionData{min_sub, "5e-324"}, "N");
+}
 
 TEST_CASE("compare exponent optional and unsigned64 precision", "[injamm][compare][v7]") {
   CmpWideData d;

@@ -212,6 +212,7 @@ if(BUILD_TEST)
       tests/test_injamm_ct.cpp
       tests/test_injamm_ct_part2a.cpp
       tests/test_injamm_ct_part2b.cpp
+      tests/test_injamm_ct_subnormal.cpp
       tests/test_ct_overload.cpp
       tests/test_ct_exec_crosscheck.cpp
     )
@@ -512,6 +513,7 @@ if(BUILD_UTIL)
     add_codegen_case(cmp_float_str_precision "{{#if numeric == ratio}}Y{{else}}N{{/if}}")
     add_codegen_case(float_emit           "{{ratio}}|{{ceiling}}")
     add_codegen_case(cmp_exponent_308    "{{#if ratio == 1e308}}Y{{else}}N{{/if}}")
+    add_codegen_case(cmp_subnormal_literals "{{#if ratio == 5e-324}}A{{/if}}{{#if ratio == 2.4703282292062328e-324}}B{{/if}}{{#if ratio == 2.2250738585072009e-308}}C{{/if}}{{#if ratio == 2.2250738585072014e-308}}D{{/if}}{{#if ratio == -5e-324}}E{{/if}}{{#if ratio != 5e-324}}N{{/if}}")
     add_codegen_case(filter_mixed_order  "{{qty | add(1) | repeat(2)}}")
     add_codegen_case(filter_negative_arg "{{qty | add(-1)}}")
     add_codegen_case(size_if             "{{#if items.size}}Y{{else}}N{{/if}}")
