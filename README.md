@@ -371,7 +371,7 @@ injamm_bc -i page.html -o page.bc -D title="My Page" -D footer="© 2026"
 
 #### injamm_codegen — バイトコード/テンプレート → C++ ヘッダ（AOT）
 
-`injamm_bc` の出力（`.bc`）またはテンプレート文字列から、C++ レンダリング関数を生成します。生成された関数は VM を介さず直接フィールドアクセスするため高速です。生成ヘッダは `<glaze/glaze.hpp>` が無い環境でも通常構造体向けに **Glaze 非依存** でコンパイルでき（`__has_include` で自動判定、`INJAMM_CODEGEN_NO_GLAZE` で明示無効化可能）、Glaze が利用可能な環境では `glz::meta` のメンバ名オーバーライド（`glz::object("alias", &T::internal)`）や構造体 JSON 出力も自動的に有効になります。
+`injamm_bc` の出力（`.bc`）またはテンプレート文字列から、C++ レンダリング関数を生成します。生成された関数は VM を介さず直接フィールドアクセスするため高速です。生成ヘッダは `<glaze/glaze.hpp>` が無い環境でも通常構造体向けに **Glaze 非依存** でコンパイルでき（`__has_include` で自動判定、`INJAMM_CODEGEN_NO_GLAZE` で明示無効化可能）、Glaze が利用可能な環境では `glz::meta` のメンバ名オーバーライド（`glz::object("alias", &T::internal)`）や構造体 JSON 出力も自動的に有効になります。アグリゲート構造体および reflectable 構造体（明示 `glz::meta` を持つ非アグリゲート型を含む）は非空として扱います（`{{^x}}` は描画されません）。
 
 ```bash
 # .bc から生成

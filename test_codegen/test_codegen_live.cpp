@@ -17,6 +17,8 @@
 #include <iostream>
 #include <limits>
 #include <string>
+#include <type_traits>
+#include <utility>
 
 #include "codegen_live_check.hpp"
 
@@ -323,6 +325,38 @@ int run_partial_error_key_checks(CaseData const& d, CaseData const& d2);
 int run_partial_local_dup_checks(CaseData const& d, CaseData const& d2);
 int run_namespace_composition_checks(CaseData const& d);
 int run_binding_regression_checks();
+
+namespace {
+
+/** @brief Glaze の指定済み型として reflectable でないアグリゲート（Glaze 有効/無効の value_empty 一致を検証） */
+struct SpecifiedAggregateData {
+  int value = 1;
+};
+
+/** @brief 非アグリゲートだが明示 glz::meta で reflectable な構造体 */
+struct NonAggregateMetaData {
+  std::string label{"x"};
+  int         count = 1;
+  NonAggregateMetaData() = default;
+  NonAggregateMetaData(std::string l, int c) : label(std::move(l)), count(c) {}
+};
+
+}  // namespace
+
+template <>
+struct glz::specified<SpecifiedAggregateData> : std::true_type {};
+
+template <>
+struct glz::meta<NonAggregateMetaData> {
+  static constexpr auto value = glz::object("label", &NonAggregateMetaData::label, "count", &NonAggregateMetaData::count);
+};
+
+static_assert(std::is_aggregate_v<SpecifiedAggregateData>);
+static_assert(!injamm::detail::ct_glz_reflectable<SpecifiedAggregateData>);
+static_assert(!value_empty(SpecifiedAggregateData{}), "non-reflectable aggregate struct must be non-empty with Glaze");
+static_assert(!std::is_aggregate_v<NonAggregateMetaData>);
+static_assert(injamm::detail::ct_glz_reflectable<NonAggregateMetaData>);
+static_assert(!value_empty(NonAggregateMetaData{}), "non-aggregate reflectable struct must be non-empty with Glaze");
 
 int main() {
   // truthy 側データセット

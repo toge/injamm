@@ -1274,12 +1274,12 @@ constexpr bool value_empty(V const& v) {
       return !(v.begin() != v.end());
     }
 #if INJAMM_CODEGEN_HAS_GLAZE
-  } else if constexpr (injamm::detail::ct_glz_reflectable<U>) {
-    // VM と同一: 構造体は空とみなさない（本体は実行されない）
+  } else if constexpr (injamm::detail::ct_glz_reflectable<U> || (std::is_class_v<U> && std::is_aggregate_v<U>)) {
+    // reflectable 構造体（非アグリゲート + 明示 glz::meta を含む）とアグリゲート構造体は非空扱い
     return false;
 #else
   } else if constexpr (std::is_class_v<U> && std::is_aggregate_v<U>) {
-    // Glaze 非依存でも通常のアグリゲート構造体は VM と同じく非空とみなす
+    // Glaze 非依存でもアグリゲート構造体は非空扱い
     return false;
 #endif
   } else {
