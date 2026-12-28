@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `test: 否定＋フィルタ条件（!x | filter）の .bc 往復・operand3 検証・空白表記の VM/NTTP パリティテストを追加する（#122）` — `emit_if_filtered` の否定フラグ（`operand3`）が stream / span の `.bc` 保存・読み込みで保持され、ロード後のレンダリング結果が `NO` / `YES` になることを固定。`operand3 > 1` を else あり・なしの両方で `syntax_error` として拒否すること、`! age` / `!  age` / `!age|eq(25)` / タブ区切りなどの空白表記が VM / NTTP で一致することを `tests/test_injamm_if_filter_negation.cpp` に追加した（実行時コードの変更なし）。
+
 - `refactor(codegen): 制御通知要否解析を bc_opcode 全網羅のテンプレート実体化にし、新 opcode 追加時の解析漏れをコンパイルエラー化する（#121）` — `util/injamm_codegen.cpp` の `instruction_effects` を `instruction_effects_for<bc::opcode>` の `if constexpr` 列へ展開し、`halt` までの全 opcode をハンドラ表としてテンプレート実体化するようにした。新 opcode を `halt` 前に追加して解析側の分岐を更新し忘れると、`static_assert`（「新しい bc_opcode が追加されました…」）でコンパイルできない。`bytecode_fwd.hpp` の `bc_opcode` 定義に追加時の注意コメントを明記。生成コード・既存挙動の変更なし。
 
 - `fix(codegen): Glaze 有効/無効で非 reflectable アグリゲート構造体の value_empty 判定を一致させる（#120）` — `codegen_helpers.hpp` の `value_empty` が Glaze 有効時は `ct_glz_reflectable` のみを構造体判定にしていたため、`glz::specified` 等で reflectable でないアグリゲート構造体が Glaze 有効時は空（`true`）、Glaze 無効時は非空（`false`）と食い違っていた。アグリゲート構造体の非空判定を Glaze 有無の共通分岐に統一し、Glaze 有効時は `ct_glz_reflectable` 分岐も維持して明示 `glz::meta` を持つ非アグリゲート reflectable 構造体の非空判定を保持した。`test_codegen_live.cpp` と `test_codegen_noglaze.cpp` にそれぞれ `static_assert` を追加し、両構成で非空になることと非アグリゲート reflectable 型の回帰がないことを固定。README / SYNTAX に AOT の構造体真偽規則を明記。
