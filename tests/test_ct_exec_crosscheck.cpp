@@ -77,9 +77,9 @@ TEST_CASE("ct_exec cross-check: complex templates (VM fallback)", "[ct_exec][cro
 TEST_CASE("ct_exec cross-check: comments containing braces", "[ct_exec][crosscheck][comment]") {
   auto d = make_data();
 
-  // コメント内に {{ }} を含む場合も、VM の前処理 (strip_bang_comments) と
-  // CT パーサ (ct_parse_into) で同じコメント終端判定をする。
-  // CT 側はネストした {{ }} を考慮してスキップする（ct_parse.hpp の仕様）。
+  // コメント内に {{ }} を含む場合も、VM (compile_body_impl) と
+  // CT パーサ (ct_parse_into) で共通の find_bang_comment_end により同じ終端判定をする。
+  // 両者ともネストした {{ }} を考慮してスキップする。
   CROSSCHECK("{{#name}}{{! a }}y{{/name}}");
   CROSSCHECK("{{! {{name}} }}x");
   CROSSCHECK("{{#name}}{{! {{/name}} }}z{{/name}}");

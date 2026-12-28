@@ -710,6 +710,18 @@ struct section_filter_op {
     if (tag_pos == std::string_view::npos) {
       break;
     }
+    // {{{ raw }}} は本体パースと同じく }}} までスキップ（未閉鎖は 1 バイト進める）
+    if (tag_pos + 2 < body.size() && body[tag_pos + 2] == '{') {
+      auto raw_end = constexpr_find(body, "}}}", tag_pos + 3);
+      pos = (raw_end == std::string_view::npos) ? tag_pos + 1 : raw_end + 3;
+      continue;
+    }
+    // コメントはネストした {{ }} を考慮してスキップ（本体パースと同じ）
+    if (auto bang = find_comment_bang(body, tag_pos); bang != std::string_view::npos) {
+      auto comment_end = find_bang_comment_end(body, bang);
+      pos = (comment_end == std::string_view::npos) ? tag_pos + 1 : comment_end;
+      continue;
+    }
     auto end = constexpr_find(body, "}}", tag_pos + 2);
     if (end == std::string_view::npos) {
       break;
@@ -1041,8 +1053,9 @@ template <class ConstMap>
     if (auto bang = find_comment_bang(tmpl, tag); bang != std::string_view::npos) {
       auto comment_end = find_bang_comment_end(tmpl, bang);
       if (comment_end == std::string_view::npos) {
-        out.copy(tmpl.substr(pos), pos);
-        break;
+        out.copy(tmpl.substr(pos, tag - pos + 1), pos);
+        pos = tag + 1;
+        continue;
       }
       out.copy(tmpl.substr(pos, comment_end - pos), pos);
       pos = comment_end;
@@ -1093,6 +1106,18 @@ template <class ConstMap>
     if (tag == std::string_view::npos) {
       out.copy(tmpl.substr(pos), pos);
       break;
+    }
+    /** コメント内は exists 変換の対象外（ネストタグや未閉鎖コメント後の #exists を壊さない） */
+    if (auto bang = find_comment_bang(tmpl, tag); bang != std::string_view::npos) {
+      auto comment_end = find_bang_comment_end(tmpl, bang);
+      if (comment_end == std::string_view::npos) {
+        out.copy(tmpl.substr(pos, tag - pos + 1), pos);
+        pos = tag + 1;
+        continue;
+      }
+      out.copy(tmpl.substr(pos, comment_end - pos), pos);
+      pos = comment_end;
+      continue;
     }
     out.copy(tmpl.substr(pos, tag - pos), pos);
     auto end = tmpl.find("}}", tag + 2);

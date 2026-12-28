@@ -74,6 +74,20 @@ TEST_CASE("ct_comment_forms_match_vm", "[injamm][ct][comment]") {
   expect_comment_parity<"A{{! unclosed {{name}} B">("A{{! unclosed X B");
   expect_comment_parity<"A{{ ! unclosed {{name}} B">("A{{ ! unclosed X B");
   expect_comment_parity<"A{{~! unclosed {{name}} B">("A{{~! unclosed X B");
+  // 未閉鎖コメント後のチルダタグも通常タグとして処理される
+  expect_comment_parity<"A{{! unclosed {{~ name ~}} B">("A{{! unclosed X B");
+  expect_comment_parity<"A{{! unclosed {{~#name~}}y{{~/name~}} B">("A{{! unclosed y B");
+  expect_comment_parity<"A{{ ~! unclosed {{~ name ~}} B">("A{{ ~! unclosed X B");
+  // コメント内のネストタグ / 未閉鎖コメント後の #exists を壊さない
+  expect_comment_parity<"{{#exists name}}{{! {{x}} {{/exists}} }}ok{{/exists}}">("ok");
+  expect_comment_parity<"{{#exists name}}{{! {{x}} {{#exists a}} }}ok{{/exists}}">("ok");
+  expect_comment_parity<"{{! unclosed {{#exists name}}ok{{/exists}}">("{{! unclosed ok");
+  // コメント内の {{else}} / 未閉鎖コメント後の {{else}} の扱いを CT find_toplevel_else と統一
+  expect_comment_parity<"{{#if name}}{{! {{x}} {{else}} }}yes{{else}}no{{/if}}">("yes");
+  expect_comment_parity<"{{#if name}}{{! {{x}} {{#if name}} }}yes{{else}}no{{/if}}">("yes");
+  expect_comment_parity<"{{#if name}}{{! unclosed {{else}}no{{/if}}">("{{! unclosed ");
+  expect_comment_parity<"{{#if 0}}{{! {{x}} {{else}} }}yes{{else}}no{{/if}}">("no");
+  expect_comment_parity<"{{#if 1}}{{! {{x}} {{else}} }}yes{{else}}no{{/if}}">("yes");
 }
 
 TEST_CASE("ct_comment_like_invalid_forms_match_vm_error", "[injamm][ct][comment]") {
