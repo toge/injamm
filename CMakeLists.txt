@@ -203,6 +203,7 @@ if(BUILD_TEST)
       tests/test_injamm_part2f.cpp
       tests/test_injamm_part2g.cpp
       tests/test_injamm_if_filter_negation.cpp
+      tests/test_injamm_nested_forward_iterable.cpp
       tests/test_injamm_proxy_vec.cpp
       tests/test_injamm_single_pass.cpp
       tests/test_injamm_ja.cpp
