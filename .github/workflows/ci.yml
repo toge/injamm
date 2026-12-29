@@ -613,4 +613,11 @@ jobs:
         run: |
           source /opt/emsdk/emsdk_env.sh
           cmake -B build -S . -G Ninja \
-            -DCMAKE_TOOLCHAIN_FILE=$HOME/vcpkg/scripts/
+            -DCMAKE_TOOLCHAIN_FILE=$HOME/vcpkg/scripts/buildsystems/vcpkg.cmake \
+            -DVCPKG_TARGET_TRIPLET=wasm32-emscripten \
+            -DVCPKG_CHAINLOAD_TOOLCHAIN_FILE=$EMSDK/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake \
+            -DCMAKE_CXX_FLAGS="-O3 -msimd128" \
+            -DCMAKE_C_FLAGS="-O3 -msimd128" \
+            -DBUILD_EXAMPLE=OFF \
+            -DBUILD_FUZZ=OFF
+      
