@@ -370,7 +370,7 @@ if(BUILD_UTIL)
     add_test(NAME codegen_nosimd_test COMMAND test_codegen_nosimd)
 
     # AVX2 有効ビルド専用の 1 パス cased 変換 32B 境界テスト（x86 ホストのみ）
-    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|i[3-6]86)$" AND
+    if(NOT CMAKE_CROSSCOMPILING AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|i[3-6]86)$" AND
        (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" OR MSVC))
       add_executable(test_codegen_avx2
         test_codegen/test_codegen_avx2.cpp
@@ -378,11 +378,11 @@ if(BUILD_UTIL)
       target_link_libraries(test_codegen_avx2 PRIVATE injamm)
       target_include_directories(test_codegen_avx2 PRIVATE include test_codegen)
       target_compile_features(test_codegen_avx2 PRIVATE cxx_std_23)
-      if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+      if(MSVC)
+        target_compile_options(test_codegen_avx2 PRIVATE /arch:AVX2 /utf-8)
+      elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(test_codegen_avx2 PRIVATE -mavx2 -Wall -Wextra -Werror
           -Wno-unused-parameter -Wno-unused-but-set-variable -Wno-missing-field-initializers)
-      elseif(MSVC)
-        target_compile_options(test_codegen_avx2 PRIVATE /arch:AVX2 /utf-8)
       endif()
       add_test(NAME codegen_avx2_test COMMAND test_codegen_avx2)
     endif()

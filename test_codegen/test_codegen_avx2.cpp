@@ -33,9 +33,11 @@ void check(bool ok, std::string const& what) {
 template <bool Upper>
 char ref_case(char c) noexcept {
   if constexpr (Upper) {
-    if (c >= 'a' && c <= 'z') return static_cast<char>(c - 32);
+    if (c >= 'a' && c <= 'z')
+      return static_cast<char>(c - 32);
   } else {
-    if (c >= 'A' && c <= 'Z') return static_cast<char>(c + 32);
+    if (c >= 'A' && c <= 'Z')
+      return static_cast<char>(c + 32);
   }
   return c;
 }
@@ -44,7 +46,8 @@ template <bool Upper>
 std::string ref_cased(std::string_view s) {
   std::string out;
   out.reserve(s.size());
-  for (char c : s) out.push_back(ref_case<Upper>(c));
+  for (char c : s)
+    out.push_back(ref_case<Upper>(c));
   return out;
 }
 
@@ -53,46 +56,65 @@ std::string ref_escaped(std::string_view s) {
   out.reserve(s.size() + 16);
   for (char c : s) {
     switch (c) {
-    case '&':  out += "&amp;"; break;
-    case '<':  out += "&lt;"; break;
-    case '>':  out += "&gt;"; break;
-    case '"':  out += "&quot;"; break;
-    case '\'': out += "&#x27;"; break;
-    default:   out.push_back(c); break;
+    case '&':
+      out += "&amp;";
+      break;
+    case '<':
+      out += "&lt;";
+      break;
+    case '>':
+      out += "&gt;";
+      break;
+    case '"':
+      out += "&quot;";
+      break;
+    case '\'':
+      out += "&#x27;";
+      break;
+    default:
+      out.push_back(c);
+      break;
     }
   }
   return out;
 }
 
 std::string make_mixed(std::size_t n) {
-  static constexpr unsigned char pattern[] = {'a', 'Z', '0', '9', '!', '@', '{', '}', '[', ']', '~', '<', '>',
-                                              '&', '"', '\'', ' ', '\t', 0x80, 0xE3, 0xFF, 'm', 'N'};
-  std::string s;
+  static constexpr unsigned char pattern[] = {'a', 'Z', '0', '9', '!', '@', '{', '}', '[', ']', '~', '<', '>', '&', '"', '\'', ' ', '\t', 0x80, 0xE3, 0xFF, 'm', 'N'};
+  std::string                    s;
   s.resize(n);
-  for (std::size_t i = 0; i < n; ++i) s[i] = static_cast<char>(pattern[i % (sizeof(pattern) / sizeof(pattern[0]))]);
+  for (std::size_t i = 0; i < n; ++i)
+    s[i] = static_cast<char>(pattern[i % (sizeof(pattern) / sizeof(pattern[0]))]);
   return s;
 }
 
 std::string make_safe(std::size_t n) {
-  static constexpr char pattern[] = {'a', 'Z', '0', '9', '!', '@', '{', '}', '[', ']', '~', ' ', '\t', 'm', 'N'};
-  std::string s;
+  static constexpr unsigned char pattern[] = {'a', 'Z', '0', '9', '!', '@', '{', '}', '[', ']', '~', ' ', '\t', 0x80, 0xE3, 0xFF, 'm', 'N'};
+  std::string                    s;
   s.resize(n);
-  for (std::size_t i = 0; i < n; ++i) s[i] = pattern[i % (sizeof(pattern) / sizeof(pattern[0]))];
+  for (std::size_t i = 0; i < n; ++i)
+    s[i] = static_cast<char>(pattern[i % (sizeof(pattern) / sizeof(pattern[0]))]);
   return s;
+}
+
+bool check_guard(std::vector<char> const& dst, std::size_t n) {
+  for (std::size_t i = 0; i < 32; ++i) {
+    if (dst[i] != '\x7f' || dst[32 + n + i] != '\x7f')
+      return false;
+  }
+  return true;
 }
 
 template <bool Upper>
 void test_copy_cased() {
-  static constexpr std::size_t lengths[] = {0,  1,  7,  15, 16, 17, 31, 32, 33, 47, 48, 49,
-                                            63, 64, 65, 95, 96, 97, 127, 128, 129, 255, 256, 257};
+  static constexpr std::size_t lengths[] = {0, 1, 7, 15, 16, 17, 31, 32, 33, 47, 48, 49, 63, 64, 65, 95, 96, 97, 127, 128, 129, 255, 256, 257};
   for (std::size_t n : lengths) {
-    std::string const     src = make_mixed(n);
-    std::string const     exp = ref_cased<Upper>(src);
-    std::vector<char>     dst(n + 64, '\x7f');
+    std::string const src = make_mixed(n);
+    std::string const exp = ref_cased<Upper>(src);
+    std::vector<char> dst(n + 64, '\x7f');
     codegen_copy_cased<Upper>(src.data(), dst.data() + 32, n);
     check(std::string_view{dst.data() + 32, n} == std::string_view{exp}, "copy_cased len=" + std::to_string(n));
-    check(dst[31] == '\x7f', "copy_cased left sentinel len=" + std::to_string(n));
-    check(dst[32 + n] == '\x7f', "copy_cased right sentinel len=" + std::to_string(n));
+    check(check_guard(dst, n), "copy_cased guard len=" + std::to_string(n));
   }
 }
 
@@ -106,33 +128,30 @@ void test_until_escape() {
       std::vector<char> dst(n + 64, '\x7f');
       std::size_t const esc = codegen_copy_cased_until_escape<Upper>(safe.data(), dst.data() + 32, n);
       check(esc == n, "until_escape no escape len=" + std::to_string(n));
-      check(std::string_view{dst.data() + 32, n} == std::string_view{ref_cased<Upper>(safe)},
-            "until_escape no escape text len=" + std::to_string(n));
-      check(dst[31] == '\x7f' && dst[32 + n] == '\x7f', "until_escape sentinel len=" + std::to_string(n));
+      check(std::string_view{dst.data() + 32, n} == std::string_view{ref_cased<Upper>(safe)}, "until_escape no escape text len=" + std::to_string(n));
+      check(check_guard(dst, n), "until_escape guard len=" + std::to_string(n));
     }
-    for (std::size_t pos : {std::size_t{0}, std::size_t{1}, std::size_t{15}, std::size_t{16}, std::size_t{17},
-                            std::size_t{30}, std::size_t{31}, std::size_t{32}, std::size_t{33}, std::size_t{34},
-                            std::size_t{47}, std::size_t{48}, std::size_t{49}, n > 0 ? n - 1 : 0, n}) {
-      if (pos >= n) continue;
-      char const esc_char = escapes[(pos + n) % (sizeof(escapes) / sizeof(escapes[0]))];
-      std::string src     = safe;
-      src[pos]            = esc_char;
-      std::vector<char> dst(n + 64, '\x7f');
-      std::size_t const esc = codegen_copy_cased_until_escape<Upper>(src.data(), dst.data() + 32, n);
-      check(esc == pos, "until_escape return pos=" + std::to_string(pos) + " len=" + std::to_string(n));
-      check(std::string_view{dst.data() + 32, esc} ==
-                std::string_view{ref_cased<Upper>(std::string_view{src}.substr(0, pos))},
-            "until_escape prefix pos=" + std::to_string(pos) + " len=" + std::to_string(n));
-      check(dst[31] == '\x7f' && dst[32 + n] == '\x7f',
-            "until_escape escaped sentinel pos=" + std::to_string(pos) + " len=" + std::to_string(n));
+    for (std::size_t pos : {std::size_t{0}, std::size_t{1}, std::size_t{15}, std::size_t{16}, std::size_t{17}, std::size_t{30}, std::size_t{31}, std::size_t{32}, std::size_t{33}, std::size_t{34},
+                            std::size_t{47}, std::size_t{48}, std::size_t{49}, std::size_t{63}, std::size_t{64}, n > 0 ? n - 1 : 0, n}) {
+      if (pos >= n)
+        continue;
+      for (char esc_char : escapes) {
+        std::string src = safe;
+        src[pos]        = esc_char;
+        std::vector<char> dst(n + 64, '\x7f');
+        std::size_t const esc = codegen_copy_cased_until_escape<Upper>(src.data(), dst.data() + 32, n);
+        check(esc == pos, "until_escape return pos=" + std::to_string(pos) + " len=" + std::to_string(n));
+        check(std::string_view{dst.data() + 32, esc} == std::string_view{ref_cased<Upper>(std::string_view{src}.substr(0, pos))},
+              "until_escape prefix pos=" + std::to_string(pos) + " len=" + std::to_string(n));
+        check(check_guard(dst, n), "until_escape escaped guard pos=" + std::to_string(pos) + " len=" + std::to_string(n));
+      }
     }
   }
 }
 
 template <bool Upper>
 void test_append_cased() {
-  static constexpr std::size_t lengths[] = {0,  1,  15, 16, 17, 31, 32, 33, 47, 48, 49,
-                                            63, 64, 65, 127, 255, 256, 257, 300};
+  static constexpr std::size_t lengths[] = {0, 1, 15, 16, 17, 31, 32, 33, 47, 48, 49, 63, 64, 65, 127, 255, 256, 257, 300};
   for (std::size_t n : lengths) {
     std::string const mixed = make_mixed(n);
     for (bool raw : {false, true}) {
@@ -146,17 +165,13 @@ void test_append_cased() {
       }
     }
   }
-  if constexpr (Upper) {
-    for (std::size_t pos : {std::size_t{0}, std::size_t{1}, std::size_t{15}, std::size_t{16}, std::size_t{17},
-                            std::size_t{30}, std::size_t{31}, std::size_t{32}, std::size_t{33}, std::size_t{34},
-                            std::size_t{47}, std::size_t{48}, std::size_t{63}, std::size_t{64}, std::size_t{65},
-                            std::size_t{255}, std::size_t{256}, std::size_t{257}}) {
-      std::string src = make_safe(300);
-      src[pos]        = '<';
-      std::string out = "PRE";
-      codegen_append_cased<true, false>(out, src);
-      check(out == "PRE" + ref_escaped(ref_cased<true>(src)), "append escape boundary pos=" + std::to_string(pos));
-    }
+  for (std::size_t pos : {std::size_t{0}, std::size_t{1}, std::size_t{15}, std::size_t{16}, std::size_t{17}, std::size_t{30}, std::size_t{31}, std::size_t{32}, std::size_t{33}, std::size_t{34},
+                          std::size_t{47}, std::size_t{48}, std::size_t{63}, std::size_t{64}, std::size_t{65}, std::size_t{255}, std::size_t{256}, std::size_t{257}}) {
+    std::string src = make_safe(300);
+    src[pos]        = '<';
+    std::string out = "PRE";
+    codegen_append_cased<Upper, false>(out, src);
+    check(out == "PRE" + ref_escaped(ref_cased<Upper>(src)), "append escape boundary pos=" + std::to_string(pos));
   }
 }
 
