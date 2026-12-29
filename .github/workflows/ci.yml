@@ -39,6 +39,8 @@ jobs:
       CC: ${{ matrix.compiler == 'gcc' && 'gcc' || 'clang' }}
       CXX: ${{ matrix.compiler == 'gcc' && 'g++' || 'clang++' }}
       CCACHE_DIR: /root/.ccache
+      CCACHE_MAXSIZE: 500M
+      CCACHE_COMPILERCHECK: content
 
     steps:
       - uses: actions/checkout@v4
@@ -92,7 +94,7 @@ jobs:
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
 
       - name: Build
-        # テンプレート実体化のメモリ消費を抑えるため並列度 1 でビルド・テストする。
+        # 重いターゲットのテンプレート実体化による OOM 対策は CMakeLists.txt の JOB_POOLS で制御する。
         run: |
           cmake --build build --parallel
           ccache -s
@@ -117,6 +119,8 @@ jobs:
 
     env:
       CCACHE_DIR: /root/.ccache
+      CCACHE_MAXSIZE: 500M
+      CCACHE_COMPILERCHECK: content
 
     steps:
       - uses: actions/checkout@v4
@@ -197,11 +201,7 @@ jobs:
         shell: cmd
 
       - name: Configure
-        run: |
-          cmake -B build -S . -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_TOOLCHAIN_FILE=C:\vcpkg\scripts\buildsystems\vcpkg.cmake \
-            -DBUILD_UTIL=ON
+        run: cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=C:\vcpkg\scripts\buildsystems\vcpkg.cmake -DBUILD_UTIL=ON
 
       - name: Build
         run: cmake --build build --parallel
@@ -214,6 +214,8 @@ jobs:
 
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 500M
+      CCACHE_COMPILERCHECK: content
 
     steps:
       - uses: actions/checkout@v4
@@ -278,6 +280,8 @@ jobs:
       CC: gcc
       CXX: g++
       CCACHE_DIR: /root/.ccache
+      CCACHE_MAXSIZE: 500M
+      CCACHE_COMPILERCHECK: content
 
     steps:
       - uses: actions/checkout@v4
@@ -296,17 +300,17 @@ jobs:
           path: |
             ~/vcpkg
             build-arm64/vcpkg_installed
-          key: ${{ runner.os }}-arm64-vcpkg-${{ hashFiles('vcpkg.json') }}
+          key: ${{ runner.os }}-fedora-45-arm64-vcpkg-${{ hashFiles('vcpkg.json') }}
           restore-keys: |
-            ${{ runner.os }}-arm64-vcpkg-
+            ${{ runner.os }}-fedora-45-arm64-vcpkg-
 
       - name: Restore ccache
         uses: actions/cache@v4
         with:
           path: /root/.ccache
-          key: ccache-arm64-${{ github.sha }}
+          key: ccache-fedora-45-arm64-${{ github.sha }}
           restore-keys: |
-            ccache-arm64-
+            ccache-fedora-45-arm64-
 
       - name: Install vcpkg
         run: |
@@ -340,6 +344,8 @@ jobs:
       CC: gcc
       CXX: g++
       CCACHE_DIR: /root/.ccache
+      CCACHE_MAXSIZE: 500M
+      CCACHE_COMPILERCHECK: content
 
     steps:
       - uses: actions/checkout@v4
@@ -403,6 +409,8 @@ jobs:
       CC: gcc
       CXX: g++
       CCACHE_DIR: /root/.ccache
+      CCACHE_MAXSIZE: 500M
+      CCACHE_COMPILERCHECK: content
 
     steps:
       - uses: actions/checkout@v4
@@ -487,11 +495,7 @@ jobs:
         shell: cmd
 
       - name: Configure
-        run: |
-          cmake -B build-noenum -S . -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_TOOLCHAIN_FILE=C:\vcpkg\scripts\buildsystems\vcpkg.cmake \
-            -DENABLE_ENUM=OFF
+        run: cmake -B build-noenum -S . -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=C:\vcpkg\scripts\buildsystems\vcpkg.cmake -DENABLE_ENUM=OFF
 
       - name: Build
         run: cmake --build build-noenum --parallel
@@ -506,6 +510,8 @@ jobs:
 
     env:
       CCACHE_DIR: /root/.ccache
+      CCACHE_MAXSIZE: 500M
+      CCACHE_COMPILERCHECK: content
 
     steps:
       - uses: actions/checkout@v4
@@ -522,17 +528,17 @@ jobs:
           path: |
             ~/vcpkg
             build-noenum/vcpkg_installed
-          key: ${{ runner.os }}-clang-noenum-vcpkg-${{ hashFiles('vcpkg.json') }}
+          key: ${{ runner.os }}-fedora-45-clang-noenum-vcpkg-${{ hashFiles('vcpkg.json') }}
           restore-keys: |
-            ${{ runner.os }}-clang-noenum-vcpkg-
+            ${{ runner.os }}-fedora-45-clang-noenum-vcpkg-
 
       - name: Restore ccache
         uses: actions/cache@v4
         with:
           path: /root/.ccache
-          key: ccache-clang-noenum-${{ github.sha }}
+          key: ccache-fedora-45-clang-noenum-${{ github.sha }}
           restore-keys: |
-            ccache-clang-noenum-
+            ccache-fedora-45-clang-noenum-
 
       - name: Install vcpkg
         run: |
@@ -650,9 +656,9 @@ jobs:
           path: |
             ~/vcpkg
             build/vcpkg_installed
-          key: ${{ runner.os }}-wasip1-vcpkg-${{ hashFiles('vcpkg.json') }}
+          key: ${{ runner.os }}-fedora-45-wasip1-vcpkg-${{ hashFiles('vcpkg.json') }}
           restore-keys: |
-            ${{ runner.os }}-wasip1-vcpkg-
+            ${{ runner.os }}-fedora-45-wasip1-vcpkg-
 
       - name: Install vcpkg
         run: |
@@ -728,9 +734,9 @@ jobs:
           path: |
             ~/vcpkg
             build/vcpkg_installed
-          key: ${{ runner.os }}-wasip2-vcpkg-${{ hashFiles('vcpkg.json') }}
+          key: ${{ runner.os }}-fedora-45-wasip2-vcpkg-${{ hashFiles('vcpkg.json') }}
           restore-keys: |
-            ${{ runner.os }}-wasip2-vcpkg-
+            ${{ runner.os }}-fedora-45-wasip2-vcpkg-
 
       - name: Install vcpkg
         run: |
@@ -771,6 +777,8 @@ jobs:
 
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 500M
+      CCACHE_COMPILERCHECK: content
 
     steps:
       - uses: actions/checkout@v4
@@ -830,6 +838,8 @@ jobs:
 
     env:
       CCACHE_DIR: /root/.ccache
+      CCACHE_MAXSIZE: 500M
+      CCACHE_COMPILERCHECK: content
 
     steps:
       - uses: actions/checkout@v4
@@ -846,17 +856,17 @@ jobs:
           path: |
             ~/vcpkg
             build/vcpkg_installed
-          key: ${{ runner.os }}-clang-sanitizer-vcpkg-${{ hashFiles('vcpkg.json') }}
+          key: ${{ runner.os }}-fedora-45-clang-sanitizer-vcpkg-${{ hashFiles('vcpkg.json') }}
           restore-keys: |
-            ${{ runner.os }}-clang-sanitizer-vcpkg-
+            ${{ runner.os }}-fedora-45-clang-sanitizer-vcpkg-
 
       - name: Restore ccache
         uses: actions/cache@v4
         with:
           path: /root/.ccache
-          key: ccache-clang-sanitizer-${{ github.sha }}
+          key: ccache-fedora-45-clang-sanitizer-${{ github.sha }}
           restore-keys: |
-            ccache-clang-sanitizer-
+            ccache-fedora-45-clang-sanitizer-
 
       - name: Install vcpkg
         run: |
@@ -900,6 +910,8 @@ jobs:
       CC: ${{ matrix.compiler == 'gcc' && 'gcc' || 'clang' }}
       CXX: ${{ matrix.compiler == 'gcc' && 'g++' || 'clang++' }}
       CCACHE_DIR: /root/.ccache
+      CCACHE_MAXSIZE: 500M
+      CCACHE_COMPILERCHECK: content
 
     steps:
       - uses: actions/checkout@v4
