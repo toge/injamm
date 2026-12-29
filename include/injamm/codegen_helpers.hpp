@@ -1694,8 +1694,9 @@ inline void codegen_copy_cased(char const* src, char* dst, std::size_t n) noexce
  *  @details 最初のエスケープを検出した時点で即座に返す（dst[0..返値-1] は変換済み）。 */
 template <bool Upper>
 inline std::size_t codegen_copy_cased_until_escape(char const* src, char* dst, std::size_t n) noexcept {
+#if !defined(INJAMM_CODEGEN_DISABLE_SIMD) && (defined(__AVX2__) || defined(__SSE2__))
   std::size_t i = 0;
-#if !defined(INJAMM_CODEGEN_DISABLE_SIMD) && defined(__AVX2__)
+#if defined(__AVX2__)
   for (; i + 32 <= n; i += 32) {
     __m256i const v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(src + i));
     _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + i), codegen_case_vec256<Upper>(v));
@@ -1709,7 +1710,7 @@ inline std::size_t codegen_copy_cased_until_escape(char const* src, char* dst, s
     if (mask != 0) return i + static_cast<std::size_t>(std::countr_zero(mask));
     i += 16;
   }
-#elif !defined(INJAMM_CODEGEN_DISABLE_SIMD) && defined(__SSE2__)
+#else
   for (; i + 16 <= n; i += 16) {
     __m128i const v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src + i));
     _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + i), codegen_case_vec128<Upper>(v));
@@ -1717,23 +1718,22 @@ inline std::size_t codegen_copy_cased_until_escape(char const* src, char* dst, s
     if (mask != 0) return i + static_cast<std::size_t>(std::countr_zero(mask));
   }
 #endif
-#if !defined(INJAMM_CODEGEN_DISABLE_SIMD) && (defined(__AVX2__) || defined(__SSE2__))
   for (; i < n; ++i) {
     char const           c     = codegen_case_char<Upper>(src[i]);
     volatile char* const dst_v = dst + i;
     *dst_v                     = c;
     if (codegen_is_html_escape_char(c)) return i;
   }
+  return n;
 #else
   /** no-simd / 非 x86 ではエスケープ位置を先に探索し、変換コピーは
    *  `codegen_copy_cased` の自動ベクタ化可能なループへ委譲する。 */
   if (n == 0) return 0;
   auto const        pos = std::string_view{src, n}.find_first_of("<>&\"'");
   std::size_t const esc = pos == std::string_view::npos ? n : pos;
-  codegen_copy_cased<Upper>(src, dst, esc < n ? esc + 1 : n);
+  codegen_copy_cased<Upper>(src, dst, esc);
   return esc;
 #endif
-  return n;
 }
 
 template <bool Upper, class Buffer>
