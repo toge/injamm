@@ -3225,17 +3225,17 @@ public:
    */
   std::expected<void, error_ctx> execute() { return execute_impl(0, bc_.instructions.size()); }
 
-  /** @brief 指定範囲が直線の変数/リテラル出力のみで構成されているか（セクション子ボディ高速パス用） */
+  /** @brief 指定範囲が直線の litvar/リテラル出力のみで構成されているか（セクション子ボディ高速パス用） */
   static bool is_section_simple_range(bytecode const& bc, std::size_t start, std::size_t end) noexcept {
     for (std::size_t i = start; i < end; ++i) {
       switch (bc.instructions[i].op) {
       case bc_opcode::emit_literal:
-      case bc_opcode::emit_var:
-      case bc_opcode::emit_var_raw:
       case bc_opcode::emit_litvar:
       case bc_opcode::emit_litvar_raw:
         break;
       default:
+        /** 通常の emit_var / emit_var_raw を含むボディは execute_section_simple_range より
+         *  execute_impl の threaded dispatch の方が速い（Config テンプレート回帰 #132）。 */
         return false;
       }
     }

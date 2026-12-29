@@ -50,6 +50,28 @@ struct glz::meta<RootLoopTeam> {
   static constexpr auto value = object(&T::title, &T::members);
 };
 
+/// Config テンプレート回帰確認用: key/value 文字列の単純セクション
+struct ConfigEntry {
+  std::string key;
+  std::string value;
+};
+
+template <>
+struct glz::meta<ConfigEntry> {
+  using T = ConfigEntry;
+  static constexpr auto value = object("key", &T::key, "value", &T::value);
+};
+
+struct ConfigStencil {
+  std::vector<ConfigEntry> entries;
+};
+
+template <>
+struct glz::meta<ConfigStencil> {
+  using T = ConfigStencil;
+  static constexpr auto value = object("entries", &T::entries);
+};
+
 /// P3 確認用: 20フィールド構造体
 struct WideStruct {
   std::string f0, f1, f2, f3, f4, f5, f6, f7, f8, f9;
@@ -246,6 +268,27 @@ static int bench_section_loop() {
 
   auto us = elapsed_us(start, end);
   std::printf("  section_loop x %d: %.0f us  (%.1f ns/call)\n", ITERS, us, us * 1000.0 / ITERS);
+  return 0;
+}
+
+static int bench_config_like() {
+  ConfigStencil config;
+  for (int i = 0; i < 10; ++i)
+    config.entries.push_back({"key" + std::to_string(i), "value_" + std::to_string(i)});
+  auto eng = injamm::engine<ConfigStencil>("{{#entries}}{{key}}={{value}}\n{{/entries}}");
+  for (int i = 0; i < 1000; ++i)
+    (void)eng.render(config);
+  constexpr int ITERS = 50000;
+  volatile std::size_t sink = 0;
+  auto start = std::chrono::high_resolution_clock::now();
+  for (int i = 0; i < ITERS; ++i) {
+    auto r = eng.render(config);
+    sink += r ? r->size() : 0;
+  }
+  auto end = std::chrono::high_resolution_clock::now();
+  (void)sink;
+  auto us = elapsed_us(start, end);
+  std::printf("  config_like(10 entries) x %d: %.0f us  (%.1f ns/call)\n", ITERS, us, us * 1000.0 / ITERS);
   return 0;
 }
 
@@ -495,6 +538,7 @@ int main() {
   std::printf("\n--- section loop ---\n");
   bench_section_loop();
   bench_section_loop_large();
+  bench_config_like();
   bench_implicit_root();
 
   std::printf("\n--- filter dispatch micro-benchmark ---\n");
