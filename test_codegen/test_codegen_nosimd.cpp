@@ -30,7 +30,7 @@ struct TestSink {
   void        append(std::string_view v) { s.append(v); }
   void        append(char const* p, std::size_t n) { s.append(p, n); }
 };
-} // namespace
+}  // namespace
 
 int main() {
   // append_number: Glaze 利用時は float/double を zmij で出力する（VM と同一）
@@ -205,8 +205,7 @@ int main() {
   {
     std::string s = "1.23";
     filter_float_round(s, 2147483647);
-    check(s.size() == 32 && s.starts_with("1.2") && s.find("nan") == std::string::npos,
-          "round huge precision clamps");
+    check(s.size() == 32 && s.starts_with("1.2") && s.find("nan") == std::string::npos, "round huge precision clamps");
     std::string s309 = "1.23";
     filter_float_round(s309, 309);
     check(s309 == s, "round(309) clamps to 30");
@@ -218,12 +217,10 @@ int main() {
     check(sneg == "1", "round negative precision");
     std::string sbig = "1e290";
     filter_float_round(sbig, 30);
-    check(sbig.size() > 300 && sbig.find("inf") == std::string::npos && sbig.ends_with(std::string(30, '0')),
-          "round large finite value keeps finite");
+    check(sbig.size() > 300 && sbig.find("inf") == std::string::npos && sbig.ends_with(std::string(30, '0')), "round large finite value keeps finite");
     std::string sneglarge = "1e290";
     filter_float_round(sneglarge, -1);
-    check(sneglarge.size() == 291 && sneglarge[0] == '1' && sneglarge.find('e') == std::string::npos,
-          "round negative precision on large finite keeps fixed output");
+    check(sneglarge.size() == 291 && sneglarge[0] == '1' && sneglarge.find('e') == std::string::npos, "round negative precision on large finite keeps fixed output");
   }
   {
     std::string s = "1.23";
@@ -300,40 +297,25 @@ int main() {
   }
 
   {
-    check(codegen_compare(injamm::detail::bc_opcode::emit_if_lt,
-                          injamm::detail::compare_operand_kind::string_literal,
-                          std::string_view{"a"}, std::string_view{"a==b"}),
+    check(codegen_compare(injamm::detail::bc_opcode::emit_if_lt, injamm::detail::compare_operand_kind::string_literal, std::string_view{"a"}, std::string_view{"a==b"}),
           "string literal order compare");
-    check(codegen_compare(injamm::detail::bc_opcode::emit_if_gte,
-                          injamm::detail::compare_operand_kind::variable,
-                          std::string_view{"b"}, std::string_view{"a"}),
-          "string variable order compare");
-    check(!codegen_compare(injamm::detail::bc_opcode::emit_if_lte,
-                           injamm::detail::compare_operand_kind::variable,
-                           std::string_view{"b"}, std::string_view{"a"}),
+    check(codegen_compare(injamm::detail::bc_opcode::emit_if_gte, injamm::detail::compare_operand_kind::variable, std::string_view{"b"}, std::string_view{"a"}), "string variable order compare");
+    check(!codegen_compare(injamm::detail::bc_opcode::emit_if_lte, injamm::detail::compare_operand_kind::variable, std::string_view{"b"}, std::string_view{"a"}),
           "string variable order compare false");
-    check(codegen_compare(injamm::detail::bc_opcode::emit_if_eq,
-                          injamm::detail::compare_operand_kind::string_literal,
-                          std::string_view{"a\"==b"}, std::string_view{"a\"==b"}),
+    check(codegen_compare(injamm::detail::bc_opcode::emit_if_eq, injamm::detail::compare_operand_kind::string_literal, std::string_view{"a\"==b"}, std::string_view{"a\"==b"}),
           "string literal escaped quote compare");
-    check(codegen_compare(injamm::detail::bc_opcode::emit_if_eq,
-                          injamm::detail::compare_operand_kind::string_literal,
-                          std::string_view{"a||b"}, std::string_view{"a||b"}),
+    check(codegen_compare(injamm::detail::bc_opcode::emit_if_eq, injamm::detail::compare_operand_kind::string_literal, std::string_view{"a||b"}, std::string_view{"a||b"}),
           "string literal logical-or compare");
-    check(codegen_compare(injamm::detail::bc_opcode::emit_if_eq,
-                          injamm::detail::compare_operand_kind::string_literal,
-                          std::string_view{"a&&b"}, std::string_view{"a&&b"}),
+    check(codegen_compare(injamm::detail::bc_opcode::emit_if_eq, injamm::detail::compare_operand_kind::string_literal, std::string_view{"a&&b"}, std::string_view{"a&&b"}),
           "string literal logical-and compare");
-    check(codegen_compare(injamm::detail::bc_opcode::emit_if_lt,
-                          injamm::detail::compare_operand_kind::string_literal,
-                          std::string_view{"a\"==b"}, std::string_view{"a\"==z"}),
+    check(codegen_compare(injamm::detail::bc_opcode::emit_if_lt, injamm::detail::compare_operand_kind::string_literal, std::string_view{"a\"==b"}, std::string_view{"a\"==z"}),
           "string literal escaped quote order");
   }
 
   {
-    char text[] = "ok";
+    char        text[]     = "ok";
     char const* const_text = text;
-    char const raw[] = "raw";
+    char const  raw[]      = "raw";
     static_assert(codegen_c_string_pointer_v<decltype(const_text)>);
     static_assert(codegen_c_string_pointer_v<char*>);
     static_assert(!codegen_c_string_pointer_v<decltype(raw)>);
@@ -371,9 +353,11 @@ int main() {
     codegen_append_cased<true, false>(out, empty);
     check(out == "X", "cased no-simd empty optional");
     std::string dense;
-    for (int i = 0; i < 128; ++i) dense += "aB<>&\"'";
+    for (int i = 0; i < 128; ++i)
+      dense += "aB<>&\"'";
     std::string exp_dense;
-    for (int i = 0; i < 128; ++i) exp_dense += "AB&lt;&gt;&amp;&quot;&#x27;";
+    for (int i = 0; i < 128; ++i)
+      exp_dense += "AB&lt;&gt;&amp;&quot;&#x27;";
     out.clear();
     codegen_append_cased<true, false>(out, dense);
     check(out == exp_dense, "cased no-simd dense escapes");
@@ -385,9 +369,74 @@ int main() {
     codegen_append_cased<true, true>(out, true);
     check(out == "TRUE", "cased no-simd bool fallback");
     char const* cstr = nullptr;
-    out = "Z";
+    out              = "Z";
     codegen_append_cased<true, false>(out, cstr);
     check(out == "Z", "cased no-simd null cstr");
+  }
+
+  // 出力 std::string と入力 view が同一バッファを指す場合のエイリアスガード
+  {
+    std::string orig = "prefix" + std::string(300, 'a') + "Z";
+    std::string out  = orig;
+    out.shrink_to_fit();
+    std::string exp = orig + "PREFIX" + std::string(300, 'A') + "Z";
+    codegen_append_cased<true, true>(out, out);
+    check(out == exp, "cased self alias raw upper");
+
+    exp = orig + "PREFIX" + std::string(300, 'A') + "Z";
+    out = orig;
+    out.shrink_to_fit();
+    codegen_append_cased<true, false>(out, out);
+    check(out == exp, "cased self alias escaped upper");
+
+    orig      = std::string(300, 'a');
+    orig[123] = '<';
+    out       = orig;
+    out.shrink_to_fit();
+    std::string up(300, 'A');
+    up[123]         = '<';
+    std::string esc = up;
+    esc.replace(123, 1, "&lt;");
+    codegen_append_cased<true, false>(out, out);
+    check(out == orig + esc, "cased self alias escaped middle escape");
+
+    std::string base(400, 'a');
+    out = base;
+    out.shrink_to_fit();
+    std::string_view view(out.data(), 300);
+    codegen_append_cased<true, false>(out, view);
+    check(out == base + std::string(300, 'A'), "cased string_view alias escaped");
+
+    out = std::string(300, 'A');
+    out.shrink_to_fit();
+    orig            = out;
+    char const* ptr = out.c_str();
+    codegen_append_cased<false, true>(out, ptr);
+    check(out == orig + std::string(300, 'a'), "cased cstr alias raw lower");
+
+    // <=256B の SSO / ヒープ文字列・部分 view・先頭エスケープのエイリアス
+    orig = "aaaaaaa<bbbbbbb";
+    out  = orig;
+    codegen_append_cased<true, false>(out, out);
+    check(out == orig + "AAAAAAA&lt;BBBBBBB", "cased sso alias escaped");
+
+    orig = std::string(40, 'a') + "<" + std::string(59, 'b');
+    out  = orig;
+    out.shrink_to_fit();
+    codegen_append_cased<true, false>(out, out);
+    check(out == orig + std::string(40, 'A') + "&lt;" + std::string(59, 'B'), "cased heap alias escaped");
+
+    orig = std::string(10, 'a') + "<" + std::string(20, 'b') + std::string(69, 'c');
+    out  = orig;
+    out.shrink_to_fit();
+    view = std::string_view(out).substr(5, 40);
+    codegen_append_cased<true, false>(out, view);
+    check(out == orig + std::string(5, 'A') + "&lt;" + std::string(20, 'B') + std::string(14, 'C'), "cased short string_view alias escaped");
+
+    orig = "<" + std::string(20, 'a');
+    out  = orig;
+    codegen_append_cased<true, false>(out, out);
+    check(out == orig + "&lt;" + std::string(20, 'A'), "cased leading escape alias");
   }
 
   if (failures == 0) {

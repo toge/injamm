@@ -175,6 +175,69 @@ void test_append_cased() {
   }
 }
 
+template <bool Upper>
+void test_alias_cases() {
+  {
+    std::string out = make_mixed(300);
+    out.shrink_to_fit();
+    std::string const orig = out;
+    codegen_append_cased<Upper, true>(out, out);
+    check(out == orig + ref_cased<Upper>(orig), "alias self raw");
+  }
+  {
+    std::string out = make_mixed(300);
+    out.shrink_to_fit();
+    std::string const orig = out;
+    codegen_append_cased<Upper, false>(out, out);
+    check(out == orig + ref_escaped(ref_cased<Upper>(orig)), "alias self escaped");
+  }
+  {
+    std::string out = make_mixed(400);
+    out.shrink_to_fit();
+    std::string const orig   = out;
+    std::string_view  view   = std::string_view{out}.substr(5, 300);
+    std::string const target = std::string{std::string_view{orig}.substr(5, 300)};
+    codegen_append_cased<Upper, false>(out, view);
+    check(out == orig + ref_escaped(ref_cased<Upper>(target)), "alias string_view escaped");
+  }
+  {
+    std::string out = make_mixed(300);
+    out.shrink_to_fit();
+    std::string const orig = out;
+    char const*       ptr  = out.c_str();
+    codegen_append_cased<Upper, true>(out, ptr);
+    check(out == orig + ref_cased<Upper>(orig), "alias cstr raw");
+  }
+  {
+    std::string       out  = "aaaaaaa<bbbbbbb";
+    std::string const orig = out;
+    codegen_append_cased<Upper, false>(out, out);
+    check(out == orig + ref_escaped(ref_cased<Upper>(orig)), "alias sso escaped");
+  }
+  {
+    std::string out = std::string(40, 'a') + "<" + std::string(59, 'b');
+    out.shrink_to_fit();
+    std::string const orig = out;
+    codegen_append_cased<Upper, false>(out, out);
+    check(out == orig + ref_escaped(ref_cased<Upper>(orig)), "alias heap escaped");
+  }
+  {
+    std::string out = std::string(10, 'a') + "<" + std::string(20, 'b') + std::string(69, 'c');
+    out.shrink_to_fit();
+    std::string const orig   = out;
+    std::string_view  view   = std::string_view{out}.substr(5, 40);
+    std::string const target = std::string{std::string_view{orig}.substr(5, 40)};
+    codegen_append_cased<Upper, false>(out, view);
+    check(out == orig + ref_escaped(ref_cased<Upper>(target)), "alias short string_view escaped");
+  }
+  {
+    std::string       out  = "<" + std::string(20, 'a');
+    std::string const orig = out;
+    codegen_append_cased<Upper, false>(out, out);
+    check(out == orig + ref_escaped(ref_cased<Upper>(orig)), "alias leading escape");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -184,6 +247,8 @@ int main() {
   test_until_escape<false>();
   test_append_cased<true>();
   test_append_cased<false>();
+  test_alias_cases<true>();
+  test_alias_cases<false>();
   if (failures == 0) {
     std::cout << "codegen avx2 1-pass cased boundaries: all checks passed\n";
     return 0;
