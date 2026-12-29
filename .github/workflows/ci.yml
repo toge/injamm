@@ -334,12 +334,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # PR では最新 Clang (Fedora 44) のみ、main push / 手動実行では全バージョン
+        # PR では最新 Clang (Fedora 45) のみ、main push / 手動実行では全バージョン
+        # clang 23 : Fedora 45
         # clang 22 : Fedora 44
         # clang 21 : Fedora 43
         # clang 20 : Fedora 42
         # clang 19 : Fedora 41
-        fedora_version: ${{ github.event_name == 'pull_request' && fromJSON('["44"]') || fromJSON('["44", "43", "42", "41"]') }}
+        fedora_version: ${{ github.event_name == 'pull_request' && fromJSON('["45"]') || fromJSON('["45", "44", "43", "42", "41"]') }}
 
     container: fedora:${{ matrix.fedora_version }}
 
