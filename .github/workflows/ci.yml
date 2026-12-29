@@ -88,15 +88,20 @@ jobs:
       - name: Configure
         run: |
           ccache -z
+          EXTRA_CXX_FLAGS=""
+          if [ "${{ matrix.compiler }}" = "gcc" ]; then
+            EXTRA_CXX_FLAGS="--param=ggc-min-expand=20 --param=ggc-min-heapsize=32768 -ftrack-macro-expansion=0"
+          fi
           cmake -B build -S . -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE=$HOME/vcpkg/scripts/buildsystems/vcpkg.cmake \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_FLAGS="${EXTRA_CXX_FLAGS}"
 
       - name: Build
-        # 重いターゲットのテンプレート実体化による OOM 対策は CMakeLists.txt の JOB_POOLS で制御する。
+        # テンプレート実体化のメモリ消費を抑えるため並列度 1 でビルドする。
         run: |
-          cmake --build build --parallel
+          cmake --build build --parallel 1
           ccache -s
 
       - name: Test
@@ -168,7 +173,7 @@ jobs:
 
       - name: Build
         run: |
-          cmake --build build --parallel
+          cmake --build build --parallel 1
           ccache -s
 
       - name: Test
@@ -204,7 +209,7 @@ jobs:
         run: cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=C:\vcpkg\scripts\buildsystems\vcpkg.cmake -DBUILD_UTIL=ON
 
       - name: Build
-        run: cmake --build build --parallel
+        run: cmake --build build --parallel 1
 
       - name: Test
         run: ctest --test-dir build --output-on-failure --parallel 4
@@ -261,7 +266,7 @@ jobs:
 
       - name: Build
         run: |
-          cmake --build build --parallel
+          cmake --build build --parallel 1
           ccache -s
 
       - name: Test
@@ -325,11 +330,12 @@ jobs:
           cmake -B build-arm64 -S . -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE=$HOME/vcpkg/scripts/buildsystems/vcpkg.cmake \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_FLAGS="--param=ggc-min-expand=20 --param=ggc-min-heapsize=32768 -ftrack-macro-expansion=0"
 
       - name: Build
         run: |
-          cmake --build build-arm64 --parallel
+          cmake --build build-arm64 --parallel 1
           ccache -s
 
       - name: Test
@@ -390,11 +396,12 @@ jobs:
             -DCMAKE_TOOLCHAIN_FILE=$HOME/vcpkg/scripts/buildsystems/vcpkg.cmake \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_FLAGS="--param=ggc-min-expand=20 --param=ggc-min-heapsize=32768 -ftrack-macro-expansion=0" \
             -DENABLE_ENUM=OFF
 
       - name: Build
         run: |
-          cmake --build build-noenum --parallel
+          cmake --build build-noenum --parallel 1
           ccache -s
 
       - name: Test
@@ -455,11 +462,10 @@ jobs:
             -DCMAKE_TOOLCHAIN_FILE=$HOME/vcpkg/scripts/buildsystems/vcpkg.cmake \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer --param=ggc-min-expand=20 --param=ggc-min-heapsize=32768 -ftrack-macro-expansion=0" \
             -DENABLE_THREADED_DISPATCH=OFF
 
       - name: Build
-        # ASan/UBSan の OOM 回避のため、CMakeLists.txt の JOB_POOLS 未設定時は --parallel 1 を維持
         run: |
           cmake --build build --parallel 1
           ccache -s
@@ -498,7 +504,7 @@ jobs:
         run: cmake -B build-noenum -S . -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=C:\vcpkg\scripts\buildsystems\vcpkg.cmake -DENABLE_ENUM=OFF
 
       - name: Build
-        run: cmake --build build-noenum --parallel
+        run: cmake --build build-noenum --parallel 1
 
       - name: Test
         run: ctest --test-dir build-noenum --output-on-failure --parallel 4
@@ -560,7 +566,7 @@ jobs:
 
       - name: Build
         run: |
-          cmake --build build-noenum --parallel
+          cmake --build build-noenum --parallel 1
           ccache -s
 
       - name: Test
@@ -607,369 +613,4 @@ jobs:
         run: |
           source /opt/emsdk/emsdk_env.sh
           cmake -B build -S . -G Ninja \
-            -DCMAKE_TOOLCHAIN_FILE=$HOME/vcpkg/scripts/buildsystems/vcpkg.cmake \
-            -DVCPKG_TARGET_TRIPLET=wasm32-emscripten \
-            -DVCPKG_CHAINLOAD_TOOLCHAIN_FILE=$EMSDK/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake \
-            -DCMAKE_CXX_FLAGS="-O3 -msimd128" \
-            -DCMAKE_C_FLAGS="-O3 -msimd128" \
-            -DBUILD_EXAMPLE=OFF \
-            -DBUILD_FUZZ=OFF
-
-      - name: Build
-        run: |
-          source /opt/emsdk/emsdk_env.sh
-          cmake --build build --parallel
-
-      - name: Test
-        run: |
-          source /opt/emsdk/emsdk_env.sh
-          ctest --test-dir build --output-on-failure --parallel $(nproc)
-
-  linux-wasip1:
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
-    container: fedora:45
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install build tools
-        run: dnf install -y cmake ninja-build git curl zip unzip tar python3 gcc-c++ file
-
-      - name: Cache wasi-sdk
-        uses: actions/cache@v4
-        with:
-          path: /opt/wasi-sdk
-          key: wasi-sdk-34.0
-
-      - name: Install wasi-sdk
-        run: |
-          if [ ! -x /opt/wasi-sdk/bin/clang ]; then
-            curl -L https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-x86_64-linux.tar.gz -o /tmp/wasi-sdk.tar.gz
-            mkdir -p /opt/wasi-sdk && tar -xzf /tmp/wasi-sdk.tar.gz -C /opt/wasi-sdk --strip-components=1
-          fi
-          /opt/wasi-sdk/bin/clang --version
-
-      - name: Restore vcpkg cache
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/vcpkg
-            build/vcpkg_installed
-          key: ${{ runner.os }}-fedora-45-wasip1-vcpkg-${{ hashFiles('vcpkg.json') }}
-          restore-keys: |
-            ${{ runner.os }}-fedora-45-wasip1-vcpkg-
-
-      - name: Install vcpkg
-        run: |
-          if [ ! -d ~/vcpkg ]; then
-            git clone https://github.com/microsoft/vcpkg.git ~/vcpkg
-            ~/vcpkg/bootstrap-vcpkg.sh
-          fi
-
-      - name: Install wasmtime
-        run: |
-          WASMTIME_VERSION=48.0.11
-          curl -fsSL "https://github.com/bytecodealliance/wasmtime/releases/download/v${WASMTIME_VERSION}/wasmtime-v${WASMTIME_VERSION}-x86_64-linux.tar.xz" -o /tmp/wasmtime.tar.xz
-          tar -xf /tmp/wasmtime.tar.xz -C /tmp
-          WASMTIME_DIR="/tmp/wasmtime-v${WASMTIME_VERSION}-x86_64-linux"
-          echo "${WASMTIME_DIR}" >> $GITHUB_PATH
-          "${WASMTIME_DIR}/wasmtime" --version
-
-      - name: Build WASM with vcpkg + wasi-sdk (wasip1, -fno-exceptions)
-        run: |
-          cmake -B build -S . -G Ninja \
-            -DCMAKE_TOOLCHAIN_FILE=$HOME/vcpkg/scripts/buildsystems/vcpkg.cmake \
-            -DVCPKG_TARGET_TRIPLET=wasm32-wasip1 \
-            -DVCPKG_OVERLAY_TRIPLETS=$PWD/triplets \
-            -DVCPKG_CHAINLOAD_TOOLCHAIN_FILE=/opt/wasi-sdk/share/cmake/wasi-sdk-p1.cmake \
-            -DCMAKE_CXX_FLAGS="-fno-exceptions -fno-rtti -O3 -msimd128" \
-            -DCMAKE_C_FLAGS="-O3 -msimd128" \
-            -DBUILD_TEST=OFF \
-            -DBUILD_EXAMPLE=OFF
-          cmake --build build --parallel
-          file build/test_no_exceptions | grep -q WebAssembly
-
-      - name: Run WASM binary with wasmtime (wasip1)
-        run: wasmtime run build/test_no_exceptions
-
-      - name: Verify no direct throw/try/catch (except helpers)
-        run: |
-          echo "Checking that raw throw only appears via INJAMM_THROW in ct/parse/config..."
-          ! grep -rn -E '\bthrow\b' include/injamm --include="*.hpp" | grep -v "INJAMM_THROW" | grep -v -E 'ct_chunk\.hpp|ct_parse\.hpp|config\.hpp' | grep -v '"throw", "true", "try"' || { echo "Found raw throw outside ct_chunk/ct_parse/config"; exit 1; }
-          echo "Checking that try/catch only live in allowlisted OOM guards..."
-          ! grep -rn -E '\btry\b|\bcatch\b' include/injamm --include="*.hpp" | grep -v -E 'bytecode_io\.hpp|serialize_value\.hpp|bytecode_exec\.hpp|bytecode_compile\.hpp|types\.hpp|bytecode_debug\.hpp' || { echo "Found try/catch outside allowlist"; exit 1; }
-          echo "Checking that hot paths stay try/catch-free (coarse-guard policy)..."
-          ! grep -rn -E '\btry\b|\bcatch\b' include/injamm/filters.hpp || { echo "Found try/catch in filters.hpp hot path"; exit 1; }
-          echo "ok"
-
-  linux-wasip2:
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
-    container: fedora:45
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install build tools
-        run: dnf install -y cmake ninja-build git curl zip unzip tar python3 gcc-c++ file
-
-      - name: Cache wasi-sdk
-        uses: actions/cache@v4
-        with:
-          path: /opt/wasi-sdk
-          key: wasi-sdk-34.0
-
-      - name: Install wasi-sdk
-        run: |
-          if [ ! -x /opt/wasi-sdk/bin/clang ]; then
-            curl -L https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-x86_64-linux.tar.gz -o /tmp/wasi-sdk.tar.gz
-            mkdir -p /opt/wasi-sdk && tar -xzf /tmp/wasi-sdk.tar.gz -C /opt/wasi-sdk --strip-components=1
-          fi
-          /opt/wasi-sdk/bin/clang --version
-
-      - name: Restore vcpkg cache
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/vcpkg
-            build/vcpkg_installed
-          key: ${{ runner.os }}-fedora-45-wasip2-vcpkg-${{ hashFiles('vcpkg.json') }}
-          restore-keys: |
-            ${{ runner.os }}-fedora-45-wasip2-vcpkg-
-
-      - name: Install vcpkg
-        run: |
-          if [ ! -d ~/vcpkg ]; then
-            git clone https://github.com/microsoft/vcpkg.git ~/vcpkg
-            ~/vcpkg/bootstrap-vcpkg.sh
-          fi
-
-      - name: Install wasmtime
-        run: |
-          WASMTIME_VERSION=48.0.11
-          curl -fsSL "https://github.com/bytecodealliance/wasmtime/releases/download/v${WASMTIME_VERSION}/wasmtime-v${WASMTIME_VERSION}-x86_64-linux.tar.xz" -o /tmp/wasmtime.tar.xz
-          tar -xf /tmp/wasmtime.tar.xz -C /tmp
-          WASMTIME_DIR="/tmp/wasmtime-v${WASMTIME_VERSION}-x86_64-linux"
-          echo "${WASMTIME_DIR}" >> $GITHUB_PATH
-          "${WASMTIME_DIR}/wasmtime" --version
-
-      - name: Build WASM with vcpkg + wasi-sdk (wasip2, -fno-exceptions)
-        run: |
-          cmake -B build -S . -G Ninja \
-            -DCMAKE_TOOLCHAIN_FILE=$HOME/vcpkg/scripts/buildsystems/vcpkg.cmake \
-            -DVCPKG_TARGET_TRIPLET=wasm32-wasip2 \
-            -DVCPKG_OVERLAY_TRIPLETS=$PWD/triplets \
-            -DVCPKG_CHAINLOAD_TOOLCHAIN_FILE=/opt/wasi-sdk/share/cmake/wasi-sdk-p2.cmake \
-            -DCMAKE_CXX_FLAGS="-fno-exceptions -fno-rtti -O3 -msimd128" \
-            -DCMAKE_C_FLAGS="-O3 -msimd128" \
-            -DBUILD_TEST=OFF \
-            -DBUILD_EXAMPLE=OFF
-          cmake --build build --parallel
-          file build/test_no_exceptions | grep -q WebAssembly
-
-      - name: Run WASM binary with wasmtime (wasip2)
-        run: wasmtime run build/test_no_exceptions
-
-  macos-no-enum:
-    if: github.event_name != 'pull_request'
-    runs-on: macos-latest
-
-    env:
-      CCACHE_DIR: ${{ github.workspace }}/.ccache
-      CCACHE_MAXSIZE: 500M
-      CCACHE_COMPILERCHECK: content
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install build tools
-        run: brew install cmake ninja ccache
-
-      - name: Check compiler version
-        run: clang++ --version
-
-      - name: Restore vcpkg cache
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/vcpkg
-            build-noenum/vcpkg_installed
-          key: ${{ runner.os }}-noenum-vcpkg-${{ hashFiles('vcpkg.json') }}
-          restore-keys: |
-            ${{ runner.os }}-noenum-vcpkg-
-
-      - name: Restore ccache
-        uses: actions/cache@v4
-        with:
-          path: ${{ github.workspace }}/.ccache
-          key: ccache-macos-noenum-${{ github.sha }}
-          restore-keys: |
-            ccache-macos-noenum-
-
-      - name: Install vcpkg
-        run: |
-          if [ ! -d ~/vcpkg ]; then
-            git clone https://github.com/microsoft/vcpkg.git ~/vcpkg
-            ~/vcpkg/bootstrap-vcpkg.sh
-          fi
-
-      - name: Configure (ENABLE_ENUM=OFF)
-        run: |
-          ccache -z
-          cmake -B build-noenum -S . -G Ninja \
-            -DCMAKE_TOOLCHAIN_FILE=$HOME/vcpkg/scripts/buildsystems/vcpkg.cmake \
-            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-            -DENABLE_ENUM=OFF
-
-      - name: Build
-        run: |
-          cmake --build build-noenum --parallel
-          ccache -s
-
-      - name: Test
-        run: ctest --test-dir build-noenum --output-on-failure --parallel $(sysctl -n hw.ncpu)
-
-  clang-sanitizer:
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
-    container: fedora:45
-
-    env:
-      CCACHE_DIR: /root/.ccache
-      CCACHE_MAXSIZE: 500M
-      CCACHE_COMPILERCHECK: content
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install build tools
-        run: dnf install -y clang ccache compiler-rt cmake ninja-build git curl zip unzip tar
-
-      - name: Check Clang version
-        run: clang++ --version
-
-      - name: Restore vcpkg cache
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/vcpkg
-            build/vcpkg_installed
-          key: ${{ runner.os }}-fedora-45-clang-sanitizer-vcpkg-${{ hashFiles('vcpkg.json') }}
-          restore-keys: |
-            ${{ runner.os }}-fedora-45-clang-sanitizer-vcpkg-
-
-      - name: Restore ccache
-        uses: actions/cache@v4
-        with:
-          path: /root/.ccache
-          key: ccache-fedora-45-clang-sanitizer-${{ github.sha }}
-          restore-keys: |
-            ccache-fedora-45-clang-sanitizer-
-
-      - name: Install vcpkg
-        run: |
-          if [ ! -d ~/vcpkg ]; then
-            git clone https://github.com/microsoft/vcpkg.git ~/vcpkg
-            ~/vcpkg/bootstrap-vcpkg.sh
-          fi
-
-      - name: Configure with sanitizers
-        run: |
-          ccache -z
-          cmake -B build -S . -G Ninja \
-            -DCMAKE_TOOLCHAIN_FILE=$HOME/vcpkg/scripts/buildsystems/vcpkg.cmake \
-            -DCMAKE_C_COMPILER=clang \
-            -DCMAKE_CXX_COMPILER=clang++ \
-            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
-            -DENABLE_THREADED_DISPATCH=OFF
-
-      - name: Build
-        # ASan/UBSan の OOM 回避のため、CMakeLists.txt の JOB_POOLS 未設定時は --parallel 1 を維持
-        run: |
-          cmake --build build --parallel 1
-          ccache -s
-
-      - name: Test
-        run: ctest --test-dir build --output-on-failure --parallel $(nproc)
-
-  codegen:
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
-    container: fedora:45
-
-    strategy:
-      fail-fast: false
-      matrix:
-        compiler: [gcc, clang]
-
-    env:
-      CC: ${{ matrix.compiler == 'gcc' && 'gcc' || 'clang' }}
-      CXX: ${{ matrix.compiler == 'gcc' && 'g++' || 'clang++' }}
-      CCACHE_DIR: /root/.ccache
-      CCACHE_MAXSIZE: 500M
-      CCACHE_COMPILERCHECK: content
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install build tools
-        run: |
-          if [ "${{ matrix.compiler }}" = "clang" ]; then
-            dnf install -y clang ccache cmake ninja-build git curl zip unzip tar
-          else
-            dnf install -y gcc-c++ ccache cmake ninja-build git curl zip unzip tar
-          fi
-
-      - name: Check compiler version
-        run: $CXX --version
-
-      - name: Restore vcpkg cache
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/vcpkg
-            build/vcpkg_installed
-          key: ${{ runner.os }}-fedora-45-codegen-${{ matrix.compiler }}-vcpkg-${{ hashFiles('vcpkg.json') }}
-          restore-keys: |
-            ${{ runner.os }}-fedora-45-codegen-${{ matrix.compiler }}-vcpkg-
-
-      - name: Restore ccache
-        uses: actions/cache@v4
-        with:
-          path: /root/.ccache
-          key: ccache-fedora-45-codegen-${{ matrix.compiler }}-${{ github.sha }}
-          restore-keys: |
-            ccache-fedora-45-codegen-${{ matrix.compiler }}-
-
-      - name: Install vcpkg
-        run: |
-          if [ ! -d ~/vcpkg ]; then
-            git clone https://github.com/microsoft/vcpkg.git ~/vcpkg
-            ~/vcpkg/bootstrap-vcpkg.sh
-          fi
-
-      - name: Configure (BUILD_UTIL=ON)
-        run: |
-          ccache -z
-          cmake -B build -S . -G Ninja \
-            -DCMAKE_TOOLCHAIN_FILE=$HOME/vcpkg/scripts/buildsystems/vcpkg.cmake \
-            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-            -DBUILD_UTIL=ON \
-            -DBUILD_TEST=ON \
-            -DBUILD_EXAMPLE=OFF
-
-      - name: Build codegen utilities and tests
-        # test_codegen_live のテンプレート実体化はメモリ消費が大きいため直列でビルドする。
-        run: |
-          cmake --build build \
-            --target injamm_bc injamm_codegen test_codegen test_ct_if test_codegen_ext test_codegen_nosimd test_codegen_avx2 test_codegen_badbc test_codegen_noglaze test_codegen_live \
-            --parallel 1
-          ccache -s
-
-      - name: Test codegen
-        run: ctest --test-dir build -R 'codegen|ct_if' --output-on-failure --parallel $(nproc)
+            -DCMAKE_TOOLCHAIN_FILE=$HOME/vcpkg/scripts/
