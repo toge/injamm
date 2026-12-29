@@ -1212,12 +1212,87 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
     return {.keep = keep, .exhausted = false};
   }
 
-  /** @brief ウィンドウ内で kept() を満たす要素数 */
+  /** @brief 出力要素数をフィルタ列の長さ変換から O(1) 解析計算する */
   static std::uint32_t kept_count(bc_var_ref const& ref, std::uint32_t sz) noexcept {
-    std::uint32_t c = 0;
-    for (std::uint32_t i = 0; i < sz; ++i)
-      if (kept(ref, i, sz)) ++c;
-    return c;
+    std::uint32_t len = sz;
+    for (std::uint8_t k = 0; k < ref.section_op_count; ++k) {
+      auto const& op = ref.section_ops[k];
+      auto        n  = op.arg < 0 ? 0u : static_cast<std::uint32_t>(op.arg);
+      switch (op.kind) {
+        case section_filter_op_kind::take:
+        case section_filter_op_kind::take_last:
+          if (len > n) len = n;
+          break;
+        case section_filter_op_kind::skip:
+        case section_filter_op_kind::skip_last:
+          len = len > n ? len - n : 0u;
+          break;
+        case section_filter_op_kind::stride: {
+          auto t     = static_cast<std::uint32_t>(std::max(op.arg, 0));
+          auto s     = static_cast<std::uint32_t>(std::max(op.arg2, 0));
+          auto block = t + s;
+          if (block == 0) {
+            len = 0;
+            break;
+          }
+          len = t == 0 ? 0u : (len / block) * t + std::min(t, len % block);
+          break;
+        }
+        case section_filter_op_kind::reverse:
+        case section_filter_op_kind::join:
+          break;
+      }
+    }
+    return len;
+  }
+
+  /** @brief stride を含まないフィルタ列を連続スライス [lo, hi) と走査方向へ O(1) で畳み込む
+   *  @return stride を含む場合は false（呼び出し側は kept() スキャンへフォールバック） */
+  static bool compute_contiguous_window(bc_var_ref const& ref, std::uint32_t sz, std::uint32_t& lo, std::uint32_t& hi,
+                                        bool& rev) noexcept {
+    lo  = 0;
+    hi  = sz;
+    rev = false;
+    for (std::uint8_t k = 0; k < ref.section_op_count; ++k) {
+      auto const& op = ref.section_ops[k];
+      auto        n  = op.arg < 0 ? 0u : static_cast<std::uint32_t>(op.arg);
+      switch (op.kind) {
+        case section_filter_op_kind::stride:
+          return false;
+        case section_filter_op_kind::reverse:
+          rev = !rev;
+          break;
+        case section_filter_op_kind::join:
+          break;
+        case section_filter_op_kind::take:
+        case section_filter_op_kind::take_last: {
+          auto const len  = hi - lo;
+          auto const keep = len < n ? len : n;
+          if (op.kind == section_filter_op_kind::take) {
+            if (rev) lo = hi - keep;
+            else hi = lo + keep;
+          } else {
+            if (rev) hi = lo + keep;
+            else lo = hi - keep;
+          }
+          break;
+        }
+        case section_filter_op_kind::skip:
+        case section_filter_op_kind::skip_last: {
+          auto const len  = hi - lo;
+          auto const drop = len < n ? len : n;
+          if (op.kind == section_filter_op_kind::skip) {
+            if (rev) hi -= drop;
+            else lo += drop;
+          } else {
+            if (rev) lo += drop;
+            else hi -= drop;
+          }
+          break;
+        }
+      }
+    }
+    return true;
   }
 
   /** @brief ループ状態の束縛フィールドのうちループ不変項目を一括設定するヘルパ */
@@ -1266,6 +1341,88 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
     }
   };
 
+  /** @brief フィルタ付きベクタセクションの実行本体
+   *  @details 非フィルタ経路の I-cache 圧迫を避けるため run_section_on_field から分離する。
+   *          stride を含まないフィルタ列は compute_contiguous_window の連続スライスを直接走査し、
+   *          kept() の線形スキャンを排除する。 */
+  template <class FieldT>
+  INJAMM_NOINLINE static std::expected<void, error_ctx> run_section_filtered_vec(
+      bc_executor& ex, bc_var_ref const& ref, FieldT const& field,
+      std::size_t pc, std::size_t body_end, std::uint32_t sz, std::string* shared) {
+    using elem_t = typename std::remove_cvref_t<FieldT>::value_type;
+    bool const simple_body = is_section_simple_range(ex.bc_, pc + 1, body_end - 1);
+    auto       w           = fold_section_ops(ref);
+    auto       count       = kept_count(ref, sz);
+    if (count == 0) return {};
+    std::uint32_t lo = 0, hi = 0;
+    bool          rev = false;
+    bool const    contiguous = compute_contiguous_window(ref, sz, lo, hi, rev);
+    if (contiguous) count = hi - lo;
+    if (count == 0) return {};
+    bc_loop_state ls;
+    ls.parent = ex.loop_;
+    ls.count  = count;
+    bind_loop_elem_init<elem_t>(ls, ref.key);
+    std::uint32_t src = w.bwd ? (sz - 1u) : 0u;
+    auto          select_index = [&](std::uint32_t out_idx) -> std::uint32_t {
+      if (contiguous) return rev ? (hi - 1u - out_idx) : (lo + out_idx);
+      while (!kept(ref, src, sz)) {
+        if (w.bwd) --src;
+        else ++src;
+      }
+      return src;
+    };
+    auto advance_src = [&]() noexcept {
+      if (!contiguous) {
+        if (w.bwd) --src;
+        else ++src;
+      }
+    };
+    if (w.has_join) {
+      /** join あり: 各要素の本体出力を一時バッファに受けて「描画出力の間だけ」
+       *  区切りを挟む（末尾要素が continue しても trailing delimiter を残さない） */
+      std::string join_scratch;
+      bc_executor<elem_t, RootT, std::string> child_exec(ex.bc_, ex.root_value_, &ls, join_scratch, shared);
+      bool rendered_any = false;
+      for (ls.index = 0; ls.index < count; ++ls.index) {
+        ls.continue_flag = false;
+        elem_t const& elem = field[select_index(ls.index)];
+        ls.binding_elem    = &elem;
+        child_exec.set_value(elem);
+        join_scratch.clear();
+        auto r2 = simple_body ? child_exec.execute_section_simple_range(pc + 1, body_end - 1)
+                              : child_exec.execute_impl(pc + 1, body_end - 1);
+        if (!r2) return r2;
+        /** continue した要素は出力も区切りも破棄する（非空出力の間だけ区切りを挟む） */
+        if (!ls.continue_flag && !join_scratch.empty()) {
+          if (rendered_any) {
+            if (!hot_append(ex.out_, w.join_sep)) return std::unexpected(error_ctx{.position = pc, .ec = error_code::out_of_memory});
+          }
+          if (!hot_append(ex.out_, join_scratch)) return std::unexpected(error_ctx{.position = pc, .ec = error_code::out_of_memory});
+          rendered_any = true;
+        }
+        advance_src();
+        if (ls.continue_flag) { ls.continue_flag = false; continue; }
+        if (ls.break_flag) break;
+      }
+    } else {
+      bc_executor<elem_t, RootT, Sink> child_exec(ex.bc_, ex.root_value_, &ls, ex.out_, shared);
+      for (ls.index = 0; ls.index < count; ++ls.index) {
+        ls.continue_flag = false;
+        elem_t const& elem = field[select_index(ls.index)];
+        ls.binding_elem    = &elem;
+        child_exec.set_value(elem);
+        auto r2 = simple_body ? child_exec.execute_section_simple_range(pc + 1, body_end - 1)
+                              : child_exec.execute_impl(pc + 1, body_end - 1);
+        if (!r2) return r2;
+        advance_src();
+        if (ls.continue_flag) { ls.continue_flag = false; continue; }
+        if (ls.break_flag) break;
+      }
+    }
+    return {};
+  }
+
   /** @brief セクション対象フィールドに対する実行本体（do_section とループ束縛解決で共用） */
   template <class FieldT>
   INJAMM_NOINLINE static std::expected<void, error_ctx> run_section_on_field(
@@ -1280,8 +1437,8 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
         auto const sz = static_cast<std::uint32_t>(field.size());
         using elem_t  = typename FT::value_type;
         std::string* shared = ex.filtered_shared_ ? ex.filtered_shared_ : &ex.filtered_scratch_;
-        bool const simple_body = is_section_simple_range(ex.bc_, pc + 1, body_end - 1);
         if (ref.section_op_count == 0) {
+          bool const simple_body = is_section_simple_range(ex.bc_, pc + 1, body_end - 1);
           /** セクション演算なし: fold/kept/join を省略し child_exec と束縛不変値をループ外へ括り出す */
           bc_loop_state ls;
           ls.parent = ex.loop_;
@@ -1301,58 +1458,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
           }
           return {};
         }
-        auto w = fold_section_ops(ref);
-        auto count = kept_count(ref, sz);
-        if (count == 0) return {};
-        bc_loop_state ls;
-        ls.parent = ex.loop_;
-        ls.count = count;
-        bind_loop_elem_init<elem_t>(ls, ref.key);
-        auto src = w.bwd ? (sz - 1u) : 0u;
-        if (w.has_join) {
-          /** join あり: 各要素の本体出力を一時バッファに受けて「描画出力の間だけ」
-           *  区切りを挟む（末尾要素が continue しても trailing delimiter を残さない） */
-          std::string join_scratch;
-          bc_executor<elem_t, RootT, std::string> child_exec(ex.bc_, ex.root_value_, &ls, join_scratch, shared);
-          bool rendered_any = false;
-          for (ls.index = 0; ls.index < count; ++ls.index) {
-            ls.continue_flag = false;
-            while (!kept(ref, src, sz)) { if (w.bwd) --src; else ++src; }
-            elem_t const& elem = field[src];
-            ls.binding_elem    = &elem;
-            child_exec.set_value(elem);
-            join_scratch.clear();
-            auto r2 = simple_body ? child_exec.execute_section_simple_range(pc + 1, body_end - 1)
-                                  : child_exec.execute_impl(pc + 1, body_end - 1);
-            if (!r2) return r2;
-            /** continue した要素は出力も区切りも破棄する（非空出力の間だけ区切りを挟む） */
-            if (!ls.continue_flag && !join_scratch.empty()) {
-              if (rendered_any) {
-                if (!hot_append(ex.out_, w.join_sep)) return std::unexpected(error_ctx{.position = pc, .ec = error_code::out_of_memory});
-              }
-              if (!hot_append(ex.out_, join_scratch)) return std::unexpected(error_ctx{.position = pc, .ec = error_code::out_of_memory});
-              rendered_any = true;
-            }
-            if (w.bwd) --src; else ++src;
-            if (ls.continue_flag) { ls.continue_flag = false; continue; }
-            if (ls.break_flag) break;
-          }
-        } else {
-          bc_executor<elem_t, RootT, Sink> child_exec(ex.bc_, ex.root_value_, &ls, ex.out_, shared);
-          for (ls.index = 0; ls.index < count; ++ls.index) {
-            ls.continue_flag = false;
-            while (!kept(ref, src, sz)) { if (w.bwd) --src; else ++src; }
-            elem_t const& elem = field[src];
-            ls.binding_elem    = &elem;
-            child_exec.set_value(elem);
-            auto r2 = simple_body ? child_exec.execute_section_simple_range(pc + 1, body_end - 1)
-                                  : child_exec.execute_impl(pc + 1, body_end - 1);
-            if (!r2) return r2;
-            if (w.bwd) --src; else ++src;
-            if (ls.continue_flag) { ls.continue_flag = false; continue; }
-            if (ls.break_flag) break;
-          }
-        }
+        return run_section_filtered_vec(ex, ref, field, pc, body_end, sz, shared);
       } else if constexpr (std::same_as<FT, bool>) {
         is_falsy = !field;
         if (field) { auto r2 = caller.call_current_body(nullptr); if (!r2) return r2; }
