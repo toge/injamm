@@ -1495,7 +1495,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
                 ++r_it;
                 continue;
               }
-              auto const& elem = *r_it;
+              elem_t const& elem = *r_it;
               ls.index = visited++;
               ls.continue_flag = false;
               bind_loop_elem(ls, ref.key, &elem);
@@ -1518,7 +1518,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
             for (std::uint32_t pos = sz; pos > 0 && emitted < count;) {
               --pos;
               if (!kept(ref, pos, sz)) continue;
-              auto const& elem = *temp[pos];
+              elem_t const& elem = *temp[pos];
               ls.index = visited++;
               ls.continue_flag = false;
               bind_loop_elem(ls, ref.key, &elem);
@@ -1532,10 +1532,11 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
         } else {
           std::uint32_t pos = 0;
           std::uint32_t visited = 0; /**< continue しても loop.index が重複しないよう訪問ごとに進める */
-          for (auto const& elem : field) {
+          for (auto const& elem_proxy : field) {
             if (pos >= sz) break;
             if (!kept(ref, pos, sz)) { ++pos; continue; }
             ++pos;
+            elem_t const& elem = elem_proxy;
             ls.index = visited++;
             ls.continue_flag = false;
             bind_loop_elem(ls, ref.key, &elem);
@@ -1619,7 +1620,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
               ++it;
               continue;
             }
-            auto const& elem = *it;
+            elem_t const& elem = *it;
             ls.index = visited++;
             ls.continue_flag = false;
             bind_loop_elem(ls, ref.key, &elem);
@@ -1665,7 +1666,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
             for (; pos > 0 && emitted < count;) {
               --pos;
               if (!kept(ref, pos, sz)) continue;
-              auto const& elem = *temp[pos];
+              elem_t const& elem = *temp[pos];
               ls.index = visited++;
               ls.continue_flag = false;
               bind_loop_elem(ls, ref.key, &elem);
@@ -1685,7 +1686,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
               if (pos >= sz) break;
               if (!kept(ref, pos, sz)) { ++pos; continue; }
               ++pos;
-              auto const& elem = *it;
+              elem_t const& elem = *it;
               ls.index = visited++;
               ls.continue_flag = false;
               bind_loop_elem(ls, ref.key, &elem);

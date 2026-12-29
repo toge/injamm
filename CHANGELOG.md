@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `fix: forward_iterable / set_like セクションのプロキシ参照要素を value_type の寿命拡張で安全化し回帰テストを追加する（#127）` — `include/injamm/bytecode_exec.hpp` の `set_like` / `forward_iterable` 分岐で `auto const& elem = *it;` としていた箇所を `elem_t const& elem = ...;` に変更し、要素型へ暗黙変換した一時オブジェクトの寿命をループ本体の間保持するようにした（`vector_like` 分岐と同じ安全化）。`std::vector<bool>` 等のプロキシ参照を返すレンジで `bc_executor` / ループ束縛がダングリング参照を読んでいた問題を修正。`tests/test_injamm_proxy_vec.cpp` に破棄時汚染を行う要素型で set_like（通常・reverse 一時経路・rbegin 経路・join・loop.index）と forward_iterable（通常・reverse・join・take・loop.index）の回帰テストを追加した。
+
 - `docs/test: 単一パス前方レンジの #if/^ 真偽判定がカーソルを消費する制限を文書化し回帰テストを追加する（#126）` — `size()` / `empty()` を持たない単一パス前方レンジは `#if` / `^` / `#if !` の判定で `begin() != end()` を呼ぶため `begin()` を 1 回消費し、同じレンジを後続セクションで再走査すると `begin()` が 2 回呼ばれる（型により assert や先頭要素の読み飛ばしが起きる）ことを README / SYNTAX に明記。`tests/test_injamm_single_pass.cpp` に `{{#if sp}}{{#sp}}...` / `#if !sp` / `^sp` / 空レンジで `begin_calls == 2` になること、`size()` を持つレンジは判定に `size()` を使い `begin_calls == 1` で済むことを固定するテストを追加した（実装変更なし）。
 
 - `test: ネストドットパス中間階層が forward_iterable + reflectable な型の VM/NTTP パリティテストを追加する（#125）` — `tests/test_injamm_nested_forward_iterable.cpp` を追加し、中間フィールドが iterable-only / vector_like の双方で reflectable な型について `{{iter.label}}` / `{{vec.label}}`、フィルタ付き（`upper`）、`#if` / セクション / 逆セクション、`.size` / 数値インデックス、存在しないキーの空出力、およびルート自身が forward_iterable の場合の空出力が VM / NTTP で一致することを固定した（実装変更なし）。
