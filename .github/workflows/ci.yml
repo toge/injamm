@@ -80,7 +80,7 @@ jobs:
 
   build-arm64:
     runs-on: ubuntu-24.04-arm
-    container: fedora:44
+    container: fedora:45
 
     env:
       CC: gcc
@@ -104,9 +104,9 @@ jobs:
           path: |
             ~/vcpkg
             build-arm64/vcpkg_installed
-          key: ${{ runner.os }}-arm64-vcpkg-${{ hashFiles('vcpkg.json') }}
+          key: ${{ runner.os }}-fedora-45-arm64-vcpkg-${{ hashFiles('vcpkg.json') }}
           restore-keys: |
-            ${{ runner.os }}-arm64-vcpkg-
+            ${{ runner.os }}-fedora-45-arm64-vcpkg-
 
       - name: Install vcpkg
         run: |
@@ -129,7 +129,7 @@ jobs:
 
   no-enum:
     runs-on: ubuntu-latest
-    container: fedora:44
+    container: fedora:45
 
     env:
       CC: gcc
@@ -152,9 +152,9 @@ jobs:
           path: |
             ~/vcpkg
             build-noenum/vcpkg_installed
-          key: ${{ runner.os }}-fedora-44-noenum-vcpkg-${{ hashFiles('vcpkg.json') }}
+          key: ${{ runner.os }}-fedora-45-noenum-vcpkg-${{ hashFiles('vcpkg.json') }}
           restore-keys: |
-            ${{ runner.os }}-fedora-44-noenum-vcpkg-
+            ${{ runner.os }}-fedora-45-noenum-vcpkg-
 
       - name: Install vcpkg
         run: |
@@ -179,7 +179,7 @@ jobs:
   sanitizer:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
-    container: fedora:44
+    container: fedora:45
 
     env:
       CC: gcc
@@ -202,9 +202,9 @@ jobs:
           path: |
             ~/vcpkg
             build/vcpkg_installed
-          key: ${{ runner.os }}-fedora-44-sanitizer-vcpkg-${{ hashFiles('vcpkg.json') }}
+          key: ${{ runner.os }}-fedora-45-sanitizer-vcpkg-${{ hashFiles('vcpkg.json') }}
           restore-keys: |
-            ${{ runner.os }}-fedora-44-sanitizer-vcpkg-
+            ${{ runner.os }}-fedora-45-sanitizer-vcpkg-
 
       - name: Install vcpkg
         run: |
@@ -744,16 +744,12 @@ jobs:
   codegen:
     name: codegen (${{ matrix.compiler }})
     runs-on: ubuntu-latest
-    container: fedora:${{ matrix.fedora_version }}
+    container: fedora:45
 
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - compiler: gcc
-            fedora_version: "45"
-          - compiler: clang
-            fedora_version: "45"
+        compiler: [gcc, clang]
 
     env:
       CC: ${{ matrix.compiler == 'gcc' && 'gcc' || 'clang' }}
@@ -779,9 +775,9 @@ jobs:
           path: |
             ~/vcpkg
             build/vcpkg_installed
-          key: ${{ runner.os }}-fedora-${{ matrix.fedora_version }}-codegen-${{ matrix.compiler }}-vcpkg-${{ hashFiles('vcpkg.json') }}
+          key: ${{ runner.os }}-fedora-45-codegen-${{ matrix.compiler }}-vcpkg-${{ hashFiles('vcpkg.json') }}
           restore-keys: |
-            ${{ runner.os }}-fedora-${{ matrix.fedora_version }}-codegen-${{ matrix.compiler }}-vcpkg-
+            ${{ runner.os }}-fedora-45-codegen-${{ matrix.compiler }}-vcpkg-
 
       - name: Install vcpkg
         run: |
