@@ -751,7 +751,7 @@ jobs:
       matrix:
         include:
           - compiler: gcc
-            fedora_version: "44"
+            fedora_version: "45"
           - compiler: clang
             fedora_version: "45"
 
