@@ -8,6 +8,7 @@
 #include <cmath>
 #include <concepts>
 #include <cstdio>
+#include <functional>
 #include <injamm/bytecode_fwd.hpp>
 #include <injamm/compare_ops.hpp>
 #if !defined(INJAMM_CODEGEN_HAS_GLAZE)
@@ -1754,8 +1755,26 @@ inline void codegen_append_cased_escaped_chunks(Buffer& out, std::string_view sv
   }
 }
 
+/** @brief 入力 view が出力 std::string の内部バッファと重なるか（同一オブジェクト・部分 view を含む） */
+inline bool codegen_cased_view_aliases_string(std::string const& out, std::string_view sv) noexcept {
+  if (sv.empty()) return false;
+  auto const*            begin = out.data();
+  auto const*            end   = begin + out.size();
+  std::less<char const*> less;
+  return !less(sv.data(), begin) && less(sv.data(), end);
+}
+
 template <bool Upper, bool Raw, class Buffer>
 inline void codegen_append_cased_view(Buffer& out, std::string_view sv) {
+  if constexpr (std::same_as<Buffer, std::string>) {
+    /** resize_and_overwrite は再確保で入力 view を無効化し得るため、>256B の
+     *  エイリアス時のみ入力全体を複製してから追記する（通常の生成コードでは非該当）。 */
+    if (sv.size() > 256 && codegen_cased_view_aliases_string(out, sv)) {
+      std::string const copy(sv);
+      codegen_append_cased_view<Upper, Raw>(out, std::string_view{copy});
+      return;
+    }
+  }
   if constexpr (Raw) {
     if constexpr (std::same_as<Buffer, std::string>) {
       if (sv.size() > 256) {
