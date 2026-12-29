@@ -9,7 +9,7 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
@@ -236,6 +236,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # CMakeLists.txt にテストターゲットを追加したら、この targets / test_regex も更新する。
         include:
           - group: tests
             targets: injamm_tests
@@ -272,13 +273,13 @@ jobs:
         shell: cmd
 
       - name: Configure
-        run: cmake -B build -S . -DCMAKE_TOOLCHAIN_FILE=C:\vcpkg\scripts\buildsystems\vcpkg.cmake -DBUILD_UTIL=ON
+        run: cmake -B build -S . -DCMAKE_TOOLCHAIN_FILE=C:\vcpkg\scripts\buildsystems\vcpkg.cmake -DBUILD_UTIL=${{ matrix.group == 'codegen' && 'ON' || 'OFF' }}
 
       - name: Build
         run: cmake --build build --config Release --parallel 1 --target ${{ matrix.targets }}
 
       - name: Test
-        run: ctest --test-dir build -V -C Release -j1 -R '${{ matrix.test_regex }}'
+        run: ctest --test-dir build -V -C Release -j1 --no-tests=error -R '${{ matrix.test_regex }}'
 
   windows-no-enum:
     name: windows-no-enum (${{ matrix.group }})
@@ -287,6 +288,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # CMakeLists.txt にテストターゲットを追加したら、この targets / test_regex も更新する。
         include:
           - group: tests
             targets: injamm_tests
@@ -326,7 +328,7 @@ jobs:
         run: cmake --build build-noenum --config Release --parallel 1 --target ${{ matrix.targets }}
 
       - name: Test
-        run: ctest --test-dir build-noenum -V -C Release -j1 -R '${{ matrix.test_regex }}'
+        run: ctest --test-dir build-noenum -V -C Release -j1 --no-tests=error -R '${{ matrix.test_regex }}'
 
   linux-clang:
     runs-on: ubuntu-latest
