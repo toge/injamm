@@ -18,11 +18,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # main push では全バージョン、PR / 手動実行では最新 GCC (Fedora 44) のみ
-        # gcc 16 : Fedora 44
+        # main push では全バージョン、PR / 手動実行では最新 GCC (Fedora 45) のみ
+        # gcc 16 : Fedora 45
         # gcc 15 : Fedora 43
         # gcc 14 : Fedora 41
-        fedora_version: ${{ github.event_name == 'push' && fromJSON('["44", "43", "41"]') || fromJSON('["44"]') }}
+        fedora_version: ${{ github.event_name == 'push' && fromJSON('["45", "43", "41"]') || fromJSON('["45"]') }}
         compiler: [gcc]
 
     container: fedora:${{ matrix.fedora_version }}
