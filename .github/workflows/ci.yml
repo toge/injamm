@@ -385,7 +385,7 @@ jobs:
 
   clang-no-enum:
     runs-on: ubuntu-latest
-    container: fedora:44
+    container: fedora:45
 
     steps:
       - uses: actions/checkout@v4
@@ -402,9 +402,9 @@ jobs:
           path: |
             ~/vcpkg
             build-noenum/vcpkg_installed
-          key: ${{ runner.os }}-clang-noenum-vcpkg-${{ hashFiles('vcpkg.json') }}
+          key: ${{ runner.os }}-fedora-45-clang-noenum-vcpkg-${{ hashFiles('vcpkg.json') }}
           restore-keys: |
-            ${{ runner.os }}-clang-noenum-vcpkg-
+            ${{ runner.os }}-fedora-45-clang-noenum-vcpkg-
 
       - name: Install vcpkg
         run: |
@@ -693,7 +693,7 @@ jobs:
 
   clang-sanitizer:
     runs-on: ubuntu-latest
-    container: fedora:44
+    container: fedora:45
 
     steps:
       - uses: actions/checkout@v4
@@ -710,9 +710,9 @@ jobs:
           path: |
             ~/vcpkg
             build/vcpkg_installed
-          key: ${{ runner.os }}-clang-sanitizer-vcpkg-${{ hashFiles('vcpkg.json') }}
+          key: ${{ runner.os }}-fedora-45-clang-sanitizer-vcpkg-${{ hashFiles('vcpkg.json') }}
           restore-keys: |
-            ${{ runner.os }}-clang-sanitizer-vcpkg-
+            ${{ runner.os }}-fedora-45-clang-sanitizer-vcpkg-
 
       - name: Install vcpkg
         run: |
@@ -740,13 +740,18 @@ jobs:
         run: ctest --test-dir build -V -j1
 
   codegen:
+    name: codegen (${{ matrix.compiler }})
     runs-on: ubuntu-latest
-    container: fedora:44
+    container: fedora:${{ matrix.fedora_version }}
 
     strategy:
       fail-fast: false
       matrix:
-        compiler: [gcc, clang]
+        include:
+          - compiler: gcc
+            fedora_version: "44"
+          - compiler: clang
+            fedora_version: "45"
 
     env:
       CC: ${{ matrix.compiler == 'gcc' && 'gcc' || 'clang' }}
@@ -772,9 +777,9 @@ jobs:
           path: |
             ~/vcpkg
             build/vcpkg_installed
-          key: ${{ runner.os }}-fedora-44-codegen-${{ matrix.compiler }}-vcpkg-${{ hashFiles('vcpkg.json') }}
+          key: ${{ runner.os }}-fedora-${{ matrix.fedora_version }}-codegen-${{ matrix.compiler }}-vcpkg-${{ hashFiles('vcpkg.json') }}
           restore-keys: |
-            ${{ runner.os }}-fedora-44-codegen-${{ matrix.compiler }}-vcpkg-
+            ${{ runner.os }}-fedora-${{ matrix.fedora_version }}-codegen-${{ matrix.compiler }}-vcpkg-
 
       - name: Install vcpkg
         run: |
