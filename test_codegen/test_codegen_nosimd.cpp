@@ -407,12 +407,36 @@ int main() {
     codegen_append_cased<true, false>(out, view);
     check(out == base + std::string(300, 'A'), "cased string_view alias escaped");
 
-    out = std::string(300, 'a');
+    out = std::string(300, 'A');
     out.shrink_to_fit();
     orig            = out;
     char const* ptr = out.c_str();
     codegen_append_cased<false, true>(out, ptr);
-    check(out == orig + orig, "cased cstr alias raw lower");
+    check(out == orig + std::string(300, 'a'), "cased cstr alias raw lower");
+
+    // <=256B の SSO / ヒープ文字列・部分 view・先頭エスケープのエイリアス
+    orig = "aaaaaaa<bbbbbbb";
+    out  = orig;
+    codegen_append_cased<true, false>(out, out);
+    check(out == orig + "AAAAAAA&lt;BBBBBBB", "cased sso alias escaped");
+
+    orig = std::string(40, 'a') + "<" + std::string(59, 'b');
+    out  = orig;
+    out.shrink_to_fit();
+    codegen_append_cased<true, false>(out, out);
+    check(out == orig + std::string(40, 'A') + "&lt;" + std::string(59, 'B'), "cased heap alias escaped");
+
+    orig = std::string(10, 'a') + "<" + std::string(20, 'b') + std::string(69, 'c');
+    out  = orig;
+    out.shrink_to_fit();
+    view = std::string_view(out).substr(5, 40);
+    codegen_append_cased<true, false>(out, view);
+    check(out == orig + std::string(5, 'A') + "&lt;" + std::string(20, 'B') + std::string(14, 'C'), "cased short string_view alias escaped");
+
+    orig = "<" + std::string(20, 'a');
+    out  = orig;
+    codegen_append_cased<true, false>(out, out);
+    check(out == orig + "&lt;" + std::string(20, 'A'), "cased leading escape alias");
   }
 
   if (failures == 0) {

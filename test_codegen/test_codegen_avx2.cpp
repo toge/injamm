@@ -208,6 +208,34 @@ void test_alias_cases() {
     codegen_append_cased<Upper, true>(out, ptr);
     check(out == orig + ref_cased<Upper>(orig), "alias cstr raw");
   }
+  {
+    std::string       out  = "aaaaaaa<bbbbbbb";
+    std::string const orig = out;
+    codegen_append_cased<Upper, false>(out, out);
+    check(out == orig + ref_escaped(ref_cased<Upper>(orig)), "alias sso escaped");
+  }
+  {
+    std::string out = std::string(40, 'a') + "<" + std::string(59, 'b');
+    out.shrink_to_fit();
+    std::string const orig = out;
+    codegen_append_cased<Upper, false>(out, out);
+    check(out == orig + ref_escaped(ref_cased<Upper>(orig)), "alias heap escaped");
+  }
+  {
+    std::string out = std::string(10, 'a') + "<" + std::string(20, 'b') + std::string(69, 'c');
+    out.shrink_to_fit();
+    std::string const orig   = out;
+    std::string_view  view   = std::string_view{out}.substr(5, 40);
+    std::string const target = std::string{std::string_view{orig}.substr(5, 40)};
+    codegen_append_cased<Upper, false>(out, view);
+    check(out == orig + ref_escaped(ref_cased<Upper>(target)), "alias short string_view escaped");
+  }
+  {
+    std::string       out  = "<" + std::string(20, 'a');
+    std::string const orig = out;
+    codegen_append_cased<Upper, false>(out, out);
+    check(out == orig + ref_escaped(ref_cased<Upper>(orig)), "alias leading escape");
+  }
 }
 
 }  // namespace
