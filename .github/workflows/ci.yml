@@ -755,7 +755,7 @@ jobs:
         # test_codegen_live のテンプレート実体化はメモリ消費が大きいため直列でビルドする。
         run: |
           cmake --build build \
-            --target injamm_bc injamm_codegen test_codegen test_ct_if test_codegen_ext test_codegen_nosimd test_codegen_badbc test_codegen_noglaze test_codegen_live \
+            --target injamm_bc injamm_codegen test_codegen test_ct_if test_codegen_ext test_codegen_nosimd test_codegen_avx2 test_codegen_badbc test_codegen_noglaze test_codegen_live \
             --parallel 1
 
       - name: Test codegen
