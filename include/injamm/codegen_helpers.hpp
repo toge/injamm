@@ -1678,11 +1678,16 @@ inline void codegen_copy_cased(char const* src, char* dst, std::size_t n) noexce
     _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + i), codegen_case_vec128<Upper>(v));
   }
 #endif
-  // 末尾スカラーループは自動ベクタ化させない（境界外書き込みの誤最適化・警告を防ぐ）
+#if !defined(INJAMM_CODEGEN_DISABLE_SIMD) && (defined(__AVX2__) || defined(__SSE2__))
+  // SIMD 有効時の末尾テールは自動ベクタ化させない（境界外書き込みの誤最適化・警告を防ぐ）。
+  // no-simd / 非 x86 はスカラーループ全体が対象になるため通常書き込みにして性能劣化を避ける。
   for (; i < n; ++i) {
     volatile char* const dst_v = dst + i;
     *dst_v                     = codegen_case_char<Upper>(src[i]);
   }
+#else
+  for (; i < n; ++i) dst[i] = codegen_case_char<Upper>(src[i]);
+#endif
 }
 
 /** @brief src を変換コピーしつつ最初の HTML エスケープ対象位置を返す（無ければ n）
@@ -1712,12 +1717,22 @@ inline std::size_t codegen_copy_cased_until_escape(char const* src, char* dst, s
     if (mask != 0) return i + static_cast<std::size_t>(std::countr_zero(mask));
   }
 #endif
+#if !defined(INJAMM_CODEGEN_DISABLE_SIMD) && (defined(__AVX2__) || defined(__SSE2__))
   for (; i < n; ++i) {
-    char const            c     = codegen_case_char<Upper>(src[i]);
-    volatile char* const  dst_v = dst + i;
-    *dst_v                      = c;
+    char const           c     = codegen_case_char<Upper>(src[i]);
+    volatile char* const dst_v = dst + i;
+    *dst_v                     = c;
     if (codegen_is_html_escape_char(c)) return i;
   }
+#else
+  /** no-simd / 非 x86 ではエスケープ位置を先に探索し、変換コピーは
+   *  `codegen_copy_cased` の自動ベクタ化可能なループへ委譲する。 */
+  if (n == 0) return 0;
+  auto const        pos = std::string_view{src, n}.find_first_of("<>&\"'");
+  std::size_t const esc = pos == std::string_view::npos ? n : pos;
+  codegen_copy_cased<Upper>(src, dst, esc < n ? esc + 1 : n);
+  return esc;
+#endif
   return n;
 }
 
