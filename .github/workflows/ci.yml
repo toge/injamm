@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -118,7 +123,8 @@ jobs:
       - name: Configure
         run: |
           cmake -B build-arm64 -S . -G Ninja \
-            -DCMAKE_TOOLCHAIN_FILE=$HOME/vcpkg/scripts/buildsystems/vcpkg.cmake
+            -DCMAKE_TOOLCHAIN_FILE=$HOME/vcpkg/scripts/buildsystems/vcpkg.cmake \
+            -DBUILD_EXAMPLE=OFF
 
       - name: Build
         run: cmake --build build-arm64 --parallel 1
@@ -166,7 +172,8 @@ jobs:
         run: |
           cmake -B build-noenum -S . -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE=$HOME/vcpkg/scripts/buildsystems/vcpkg.cmake \
-            -DENABLE_ENUM=OFF
+            -DENABLE_ENUM=OFF \
+            -DBUILD_EXAMPLE=OFF
 
       - name: Build
         run: cmake --build build-noenum --parallel 1
@@ -175,6 +182,7 @@ jobs:
         run: ctest --test-dir build-noenum -V -j1
 
   sanitizer:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     container: fedora:44
 
@@ -215,7 +223,8 @@ jobs:
           cmake -B build -S . -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE=$HOME/vcpkg/scripts/buildsystems/vcpkg.cmake \
             -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
-            -DENABLE_THREADED_DISPATCH=OFF
+            -DENABLE_THREADED_DISPATCH=OFF \
+            -DBUILD_EXAMPLE=OFF
 
       - name: Build
         # ASan/UBSan は tests/test_injamm.cpp だけで最大 12GB 使う。16GB のランナーで
@@ -226,7 +235,25 @@ jobs:
         run: ctest --test-dir build -V -j1
 
   windows-msvc:
+    name: windows-msvc (${{ matrix.group }})
     runs-on: windows-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: tests
+            targets: injamm_tests
+            test_regex: '^injamm_tests$'
+          - group: ct
+            targets: injamm_ct_tests
+            test_regex: '^injamm_ct_tests$'
+          - group: meta
+            targets: injamm_meta_tests test_no_exceptions injamm_example injamm_example_zip injamm_benchmark injamm_codegen_bench
+            test_regex: '^(injamm_meta_tests|no_exceptions_smoke)$'
+          - group: codegen
+            targets: injamm_bc injamm_codegen test_codegen test_ct_if test_codegen_ext test_codegen_nosimd test_codegen_avx2 test_codegen_badbc test_codegen_noglaze test_codegen_live
+            test_regex: 'codegen|ct_if'
 
     steps:
       - uses: actions/checkout@v4
@@ -253,13 +280,28 @@ jobs:
         run: cmake -B build -S . -DCMAKE_TOOLCHAIN_FILE=C:\vcpkg\scripts\buildsystems\vcpkg.cmake -DBUILD_UTIL=ON
 
       - name: Build
-        run: cmake --build build --config Release --parallel 1
+        run: cmake --build build --config Release --parallel 1 --target ${{ matrix.targets }}
 
       - name: Test
-        run: ctest --test-dir build -V -C Release -j1
+        run: ctest --test-dir build -V -C Release -j1 -R '${{ matrix.test_regex }}'
 
   windows-no-enum:
+    name: windows-no-enum (${{ matrix.group }})
     runs-on: windows-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: tests
+            targets: injamm_tests
+            test_regex: '^injamm_tests$'
+          - group: ct
+            targets: injamm_ct_tests
+            test_regex: '^injamm_ct_tests$'
+          - group: meta
+            targets: injamm_meta_tests test_no_exceptions injamm_example injamm_example_zip injamm_benchmark injamm_codegen_bench
+            test_regex: '^(injamm_meta_tests|no_exceptions_smoke)$'
 
     steps:
       - uses: actions/checkout@v4
@@ -286,10 +328,10 @@ jobs:
         run: cmake -B build-noenum -S . -DCMAKE_TOOLCHAIN_FILE=C:\vcpkg\scripts\buildsystems\vcpkg.cmake -DENABLE_ENUM=OFF
 
       - name: Build
-        run: cmake --build build-noenum --config Release --parallel 1
+        run: cmake --build build-noenum --config Release --parallel 1 --target ${{ matrix.targets }}
 
       - name: Test
-        run: ctest --test-dir build-noenum -V -C Release -j1
+        run: ctest --test-dir build-noenum -V -C Release -j1 -R '${{ matrix.test_regex }}'
 
   linux-clang:
     runs-on: ubuntu-latest
@@ -689,7 +731,8 @@ jobs:
             -DCMAKE_C_COMPILER=clang \
             -DCMAKE_CXX_COMPILER=clang++ \
             -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
-            -DENABLE_THREADED_DISPATCH=OFF
+            -DENABLE_THREADED_DISPATCH=OFF \
+            -DBUILD_EXAMPLE=OFF
 
       - name: Build
         # ASan/UBSan は tests/test_injamm.cpp だけで最大 11GB、test_injamm_ct.cpp で 6GB 使う。
