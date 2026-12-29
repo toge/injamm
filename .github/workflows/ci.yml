@@ -475,7 +475,7 @@ jobs:
 
   linux-wasip1:
     runs-on: ubuntu-latest
-    container: fedora:44
+    container: fedora:45
 
     steps:
       - uses: actions/checkout@v4
@@ -503,9 +503,9 @@ jobs:
           path: |
             ~/vcpkg
             build/vcpkg_installed
-          key: ${{ runner.os }}-wasip1-vcpkg-${{ hashFiles('vcpkg.json') }}
+          key: ${{ runner.os }}-fedora-45-wasip1-vcpkg-${{ hashFiles('vcpkg.json') }}
           restore-keys: |
-            ${{ runner.os }}-wasip1-vcpkg-
+            ${{ runner.os }}-fedora-45-wasip1-vcpkg-
 
       - name: Install vcpkg
         run: |
@@ -552,7 +552,7 @@ jobs:
 
   linux-wasip2:
     runs-on: ubuntu-latest
-    container: fedora:44
+    container: fedora:45
 
     steps:
       - uses: actions/checkout@v4
@@ -580,9 +580,9 @@ jobs:
           path: |
             ~/vcpkg
             build/vcpkg_installed
-          key: ${{ runner.os }}-wasip2-vcpkg-${{ hashFiles('vcpkg.json') }}
+          key: ${{ runner.os }}-fedora-45-wasip2-vcpkg-${{ hashFiles('vcpkg.json') }}
           restore-keys: |
-            ${{ runner.os }}-wasip2-vcpkg-
+            ${{ runner.os }}-fedora-45-wasip2-vcpkg-
 
       - name: Install vcpkg
         run: |
