@@ -378,7 +378,7 @@ auto bc3 = injamm::engine<Data>("before{{#users}}{{name}}{{else}}empty{{/users}}
 
 フィルタは**左から右に畳み込まれます**。各フィルタは直前のフィルタの結果シーケンスに対して適用されるため、`stride(1,1) | skip(1)` は「stride 結果 `[1,3,5]` の先頭 1 を捨てる」=`[3,5]` になります。
 
-`begin()` を複数回呼べない単一パス前方レンジ（`injamm::detail::is_single_pass_range_v<T> = true` を特殊化した型）は、事前走査・再走査をせず 1 本のイテレータで前方ストリーミングします（VM `engine<T>` の `forward_iterable` 分岐のみ対応。NTTP / AOT は非対応）。`take` / `skip` / `stride` / `join` は先頭基準で適用でき、`take` の上限到達後は残りを読み切りません。`reverse` / `take_last` / `skip_last` は `type_mismatch` エラー、`size()` を持たない単一パスレンジの `.size` 参照も `type_mismatch` エラーになります（比較式・真偽判定・ループ束縛経由の `.size` を含む）。`size()` を持たない場合は総数が不明なため、ループ内では `loop.size` / `loop.is_last` は確定しません（`size()` を持つ場合は確定します）。
+`begin()` を複数回呼べない単一パス前方レンジ（`injamm::detail::is_single_pass_range_v<T> = true` を特殊化した型）は、事前走査・再走査をせず 1 本のイテレータで前方ストリーミングします（VM `engine<T>` の `forward_iterable` 分岐のみ対応。NTTP / AOT は非対応）。`take` / `skip` / `stride` / `join` は先頭基準で適用でき、`take` の上限到達後は残りを読み切りません。`reverse` / `take_last` / `skip_last` は `type_mismatch` エラー、`size()` を持たない単一パスレンジの `.size` 参照も `type_mismatch` エラーになります（比較式・真偽判定・ループ束縛経由の `.size` を含む）。`size()` を持たない場合は総数が不明なため、ループ内では `loop.size` / `loop.is_last` は確定しません（`size()` を持つ場合は確定します）。**注意**: `size()` / `empty()` を持たない単一パス前方レンジの `#if` / `^`（および `#if !`）は `begin() != end()` で真偽を判定するため、判定時に `begin()` を 1 回呼び出してカーソルを消費します。判定後に同じレンジを `{{#sp}}` 等で再走査すると `begin()` が 2 回呼ばれ、型によっては assert や先頭要素の読み飛ばしが発生します（同じ単一パスレンジを条件判定と描画に併用しないでください）。`size()` または `empty()` を持つ単一パスレンジはそちらで判定するため `begin()` を消費しません。
 
 **種別が混在するフィルタチェーン**（数値フィルタと文字列フィルタの混合）も
 記述どおり左から右に適用されます（v7）。

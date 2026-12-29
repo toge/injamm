@@ -576,7 +576,7 @@ auto r3 = injamm::render<"{{title}}: {{status}}">(Task{"fix bug", Status::Active
 
 複数フィルタは左から右に畳み込まれます（各フィルタは直前のフィルタ結果に対して適用）。
 
-`begin()` を 1 回しか呼べない単一パス前方レンジ（`injamm::detail::is_single_pass_range_v<T> = true` を特殊化した型）は、再走査せず取得済みイテレータで前方ストリーミングします（VM `engine<T>` の `forward_iterable` 分岐のみ対応。NTTP / AOT は非対応）。`take` / `skip` / `stride` / `join` は利用できますが、末尾要素や逆順走査が必要な `reverse` / `take_last` / `skip_last` は `type_mismatch` エラーになります。`size()` を持たない場合は `.size` 参照も `type_mismatch` エラーになり、総数が不明なためループ内の `loop.size` / `loop.is_last` は確定しません。
+`begin()` を 1 回しか呼べない単一パス前方レンジ（`injamm::detail::is_single_pass_range_v<T> = true` を特殊化した型）は、再走査せず取得済みイテレータで前方ストリーミングします（VM `engine<T>` の `forward_iterable` 分岐のみ対応。NTTP / AOT は非対応）。`take` / `skip` / `stride` / `join` は利用できますが、末尾要素や逆順走査が必要な `reverse` / `take_last` / `skip_last` は `type_mismatch` エラーになります。`size()` を持たない場合は `.size` 参照も `type_mismatch` エラーになり、総数が不明なためループ内の `loop.size` / `loop.is_last` は確定しません。また `size()` / `empty()` を持たない単一パス前方レンジの `#if` / `^`（および `#if !`）の真偽判定は `begin() != end()` で行うため、判定時に `begin()` を 1 回呼んでカーソルを消費します。判定後に同じレンジをセクション `{{#sp}}` で再走査すると `begin()` が 2 回呼ばれ、型によっては assert や先頭要素の読み飛ばしが発生します（同じ単一パスレンジを判定用と描画用に併用しないでください）。`size()` または `empty()` を持つ単一パスレンジはそちらで判定するため `begin()` を消費しません。
 
 ### フィルターのチェーン
 
