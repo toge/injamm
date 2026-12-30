@@ -295,6 +295,46 @@ TEST_CASE("section child_exec reuse parity for map/set/forward_list", "[injamm][
   check("{{#refl | take(0)}}X{{/refl}}", "");
 }
 
+TEST_CASE("section simple body flag is precomputed and round-tripped", "[injamm][section][bytecode_io]") {
+  HoistSectionData d;
+  auto eng = injamm::engine<HoistSectionData>("{{#mp}}X{{/mp}}{{#mp}}{{#if loop.key}}Y{{/if}}{{/mp}}");
+  auto simple_ops = [](injamm::detail::bytecode const& bc) {
+    std::vector<bool> flags;
+    for (std::size_t i = 0; i < bc.instructions.size(); ++i) {
+      if (bc.instructions[i].op == injamm::detail::bc_opcode::emit_section) flags.push_back(bc.is_section_simple_body(i));
+    }
+    return flags;
+  };
+  auto flags = simple_ops(eng.get_bytecode());
+  REQUIRE(flags.size() == 2);
+  CHECK(flags[0]);
+  CHECK_FALSE(flags[1]);
+
+  auto r = eng.render(d);
+  REQUIRE(r.has_value());
+  CHECK(*r == "XXXYYY");
+
+  std::vector<std::uint8_t> bytes;
+  REQUIRE(injamm::save_bytecode(eng.get_bytecode(), bytes) == injamm::error_code::none);
+  auto loaded = injamm::load_bytecode<HoistSectionData>(std::span<std::uint8_t const>{bytes});
+  REQUIRE(loaded.has_value());
+  auto loaded_flags = simple_ops(*loaded);
+  REQUIRE(loaded_flags.size() == 2);
+  CHECK(loaded_flags[0]);
+  CHECK_FALSE(loaded_flags[1]);
+  auto r2 = injamm::engine<HoistSectionData>(std::move(*loaded)).render(d);
+  REQUIRE(r2.has_value());
+  CHECK(*r2 == "XXXYYY");
+
+  auto filtered = injamm::engine<HoistSectionData>("{{#mp | take(2)}}X{{/mp}}");
+  auto fflags   = simple_ops(filtered.get_bytecode());
+  REQUIRE(fflags.size() == 1);
+  CHECK(fflags[0]);
+  auto r3 = filtered.render(d);
+  REQUIRE(r3.has_value());
+  CHECK(*r3 == "XX");
+}
+
 TEST_CASE("forward_list size placeholder", "[injamm][size]") {
   FlIntData d;
   auto out = injamm::engine<FlIntData>("{{fl.size}}").render(d);

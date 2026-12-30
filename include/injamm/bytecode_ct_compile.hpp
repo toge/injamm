@@ -344,6 +344,7 @@ bytecode to_bytecode(ct_bytecode<N, PoolN, LitN> const& ct) {
       }
     }
   }
+  bc.recompute_section_simple_flags_recursive();
   bc.error = ct.error;
   return bc;
 }

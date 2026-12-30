@@ -1983,6 +1983,7 @@ class bc_compiler {
         }
       }
     }
+    bc_.recompute_section_simple_flags_recursive();
     return finish();
   }
 };
