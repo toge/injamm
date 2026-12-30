@@ -337,6 +337,16 @@ struct bc_var_ref {
   bool compare_rhs_has_dot = false;        /**< 右オペランドがドット区切りパスか */
   bool compare_rhs_root = false;           /**< 右オペランドが明示 root.X（値側を走査しない） */
   double compare_rhs_float = 0.0;          /**< 右オペランドの浮動小数リテラル値（float_literal 種別用） */
+  /** @brief 64bit 整数リテラル RHS の事前パース値（シリアライズせず読み込み時に再構築） */
+  union {
+    std::int64_t  compare_rhs_int64 = 0;
+    std::uint64_t compare_rhs_uint64;
+  };
+  special_var_kind compare_rhs_special = special_var_kind::none; /**< loop_special / parent_loop_special の事前分類 */
+  bool compare_rhs_is_size = false;        /**< 変数 RHS が `.size` 終端（基底サイズ解決）か */
+  /** @brief 比較 RHS ドット区切りパスの階層別フィールドインデックス（事前解決・型なし検証付き） */
+  std::array<std::uint32_t, 4> compare_rhs_path_indices{};
+  std::uint8_t compare_rhs_path_hint_len = 0;
   /** @brief コンパイル時に事前計算されたフィルタ特殊フラグ（ホットパスのループ排除用）
    *  bit 0: json フィルタ含有
    *  bit 1: chrono format フィルタ含有

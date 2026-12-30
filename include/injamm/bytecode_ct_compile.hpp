@@ -237,7 +237,15 @@ bytecode to_bytecode(ct_bytecode<N, PoolN, LitN> const& ct) {
         ref.compare_rhs_text = unescape_string_literal(ref.compare_rhs_text);
       }
       if (ct.var_refs[i].compare_rhs_int_kind != 0) {
-        /** 64bit 整数リテラル: 文字列/変数分類は行わない */
+        /** 64bit 整数リテラル: 文字列/変数分類は行わない。事前パース値をキャッシュする */
+        std::string_view const t{ref.compare_rhs_text};
+        if (ref.compare_rhs_kind == compare_operand_kind::int64_literal) {
+          long long v = 0;
+          if (parse_int_strict(t, v)) ref.compare_rhs_int64 = v;
+        } else {
+          unsigned long long v = 0;
+          if (parse_u64_strict(t, v)) ref.compare_rhs_uint64 = v;
+        }
       } else if (ct.var_refs[i].compare_rhs_is_var) {
         ref.compare_rhs_has_dot = (ref.compare_rhs_text.find('.') != std::string::npos);
         auto const sp = classify_special_var(ref.compare_rhs_text);
@@ -250,9 +258,14 @@ bytecode to_bytecode(ct_bytecode<N, PoolN, LitN> const& ct) {
           ref.compare_rhs_kind = ref.compare_rhs_text.starts_with("loop.parent.")
                                      ? compare_operand_kind::parent_loop_special
                                      : compare_operand_kind::loop_special;
+          ref.compare_rhs_special = sp;
         } else {
           ref.compare_rhs_kind = compare_operand_kind::variable;
           ref.compare_rhs_field_index = UINT32_MAX;  /**< 変数 RHS は実行時走査（CT はルート型しか知らない） */
+          if (sp == special_var_kind::none && ref.compare_rhs_text.size() > 5 &&
+              std::string_view{ref.compare_rhs_text}.ends_with(".size")) {
+            ref.compare_rhs_is_size = true;
+          }
         }
       } else {
         ref.compare_rhs_kind = compare_operand_kind::string_literal;
