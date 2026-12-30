@@ -1212,37 +1212,40 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
     return {.keep = keep, .exhausted = false};
   }
 
+  /** @brief 1 つのセクションフィルタ op を適用した後の要素数 */
+  static std::uint32_t section_op_next_len(bc_var_ref::section_op const& op, std::uint32_t len) noexcept {
+    auto n = op.arg < 0 ? 0u : static_cast<std::uint32_t>(op.arg);
+    switch (op.kind) {
+      case section_filter_op_kind::take:
+      case section_filter_op_kind::take_last:
+        if (len > n) len = n;
+        break;
+      case section_filter_op_kind::skip:
+      case section_filter_op_kind::skip_last:
+        len = len > n ? len - n : 0u;
+        break;
+      case section_filter_op_kind::stride: {
+        auto t     = static_cast<std::uint32_t>(std::max(op.arg, 0));
+        auto s     = static_cast<std::uint32_t>(std::max(op.arg2, 0));
+        auto block = t + s;
+        if (block == 0) {
+          len = 0;
+          break;
+        }
+        len = t == 0 ? 0u : (len / block) * t + std::min(t, len % block);
+        break;
+      }
+      case section_filter_op_kind::reverse:
+      case section_filter_op_kind::join:
+        break;
+    }
+    return len;
+  }
+
   /** @brief 出力要素数をフィルタ列の長さ変換から O(1) 解析計算する */
   static std::uint32_t kept_count(bc_var_ref const& ref, std::uint32_t sz) noexcept {
     std::uint32_t len = sz;
-    for (std::uint8_t k = 0; k < ref.section_op_count; ++k) {
-      auto const& op = ref.section_ops[k];
-      auto        n  = op.arg < 0 ? 0u : static_cast<std::uint32_t>(op.arg);
-      switch (op.kind) {
-        case section_filter_op_kind::take:
-        case section_filter_op_kind::take_last:
-          if (len > n) len = n;
-          break;
-        case section_filter_op_kind::skip:
-        case section_filter_op_kind::skip_last:
-          len = len > n ? len - n : 0u;
-          break;
-        case section_filter_op_kind::stride: {
-          auto t     = static_cast<std::uint32_t>(std::max(op.arg, 0));
-          auto s     = static_cast<std::uint32_t>(std::max(op.arg2, 0));
-          auto block = t + s;
-          if (block == 0) {
-            len = 0;
-            break;
-          }
-          len = t == 0 ? 0u : (len / block) * t + std::min(t, len % block);
-          break;
-        }
-        case section_filter_op_kind::reverse:
-        case section_filter_op_kind::join:
-          break;
-      }
-    }
+    for (std::uint8_t k = 0; k < ref.section_op_count; ++k) len = section_op_next_len(ref.section_ops[k], len);
     return len;
   }
 
@@ -1351,32 +1354,52 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
       std::size_t pc, std::size_t body_end, std::uint32_t sz, std::string* shared) {
     using elem_t = typename std::remove_cvref_t<FieldT>::value_type;
     bool const simple_body = is_section_simple_range(ex.bc_, pc + 1, body_end - 1);
-    auto       w           = fold_section_ops(ref);
-    auto       count       = kept_count(ref, sz);
-    if (count == 0) return {};
+    auto w = fold_section_ops(ref);
     std::uint32_t lo = 0, hi = 0;
     bool          rev = false;
     bool const    contiguous = compute_contiguous_window(ref, sz, lo, hi, rev);
-    if (contiguous) count = hi - lo;
+    std::array<std::uint32_t, bc_var_ref::max_section_ops + 1> op_len{};
+    op_len[0] = sz;
+    std::uint32_t count = 0;
+    if (contiguous) {
+      count = hi - lo;
+    } else {
+      for (std::uint8_t k = 0; k < ref.section_op_count; ++k) op_len[k + 1] = section_op_next_len(ref.section_ops[k], op_len[k]);
+      count = op_len[ref.section_op_count];
+    }
     if (count == 0) return {};
     bc_loop_state ls;
     ls.parent = ex.loop_;
     ls.count  = count;
     bind_loop_elem_init<elem_t>(ls, ref.key);
-    std::uint32_t src = w.bwd ? (sz - 1u) : 0u;
-    auto          select_index = [&](std::uint32_t out_idx) -> std::uint32_t {
+    auto select_index = [&](std::uint32_t out_idx) -> std::uint32_t {
       if (contiguous) return rev ? (hi - 1u - out_idx) : (lo + out_idx);
-      while (!kept(ref, src, sz)) {
-        if (w.bwd) --src;
-        else ++src;
+      /** stride を含むフィルタ列は出力 index から各 op を逆順に O(ops) で逆算する */
+      std::uint32_t j = out_idx;
+      for (std::size_t k = ref.section_op_count; k-- > 0;) {
+        auto const& op = ref.section_ops[k];
+        auto const  n  = op.arg < 0 ? 0u : static_cast<std::uint32_t>(op.arg);
+        switch (op.kind) {
+          case section_filter_op_kind::reverse:
+            j = op_len[k] - 1u - j;
+            break;
+          case section_filter_op_kind::skip:
+            j += n;
+            break;
+          case section_filter_op_kind::take_last:
+            j += op_len[k] > n ? op_len[k] - n : 0u;
+            break;
+          case section_filter_op_kind::stride: {
+            auto const t = static_cast<std::uint32_t>(std::max(op.arg, 0));
+            auto const s = static_cast<std::uint32_t>(std::max(op.arg2, 0));
+            if (t != 0) j += (j / t) * s;
+            break;
+          }
+          default:
+            break;
+        }
       }
-      return src;
-    };
-    auto advance_src = [&]() noexcept {
-      if (!contiguous) {
-        if (w.bwd) --src;
-        else ++src;
-      }
+      return j;
     };
     if (w.has_join) {
       /** join あり: 各要素の本体出力を一時バッファに受けて「描画出力の間だけ」
@@ -1401,7 +1424,6 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
           if (!hot_append(ex.out_, join_scratch)) return std::unexpected(error_ctx{.position = pc, .ec = error_code::out_of_memory});
           rendered_any = true;
         }
-        advance_src();
         if (ls.continue_flag) { ls.continue_flag = false; continue; }
         if (ls.break_flag) break;
       }
@@ -1415,7 +1437,6 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
         auto r2 = simple_body ? child_exec.execute_section_simple_range(pc + 1, body_end - 1)
                               : child_exec.execute_impl(pc + 1, body_end - 1);
         if (!r2) return r2;
-        advance_src();
         if (ls.continue_flag) { ls.continue_flag = false; continue; }
         if (ls.break_flag) break;
       }
@@ -1491,7 +1512,8 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
         std::uint32_t emitted = 0;
         /** join あり: 本体出力を一時バッファに受けて「描画出力の間だけ」区切りを挟む
          *  （vector_like 分岐と同一規則。末尾 continue 時に trailing delimiter を残さない） */
-        std::string join_scratch;
+        std::optional<std::string> join_scratch;
+        if (w.has_join) join_scratch.emplace();
         bool rendered_any = false;
         auto visit = [&](auto const& k, auto const& v) -> std::expected<void, error_ctx> {
           if (emitted >= count) return {};
@@ -1500,16 +1522,16 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
           using val_t = std::remove_cvref_t<decltype(v)>;
           bind_loop_elem(ls, ref.key, &v);
           if (w.has_join) {
-            join_scratch.clear();
-            bc_executor<val_t, RootT, std::string> child_exec(ex.bc_, v, ex.root_value_, &ls, join_scratch, ex.filtered_shared_ ? ex.filtered_shared_ : &ex.filtered_scratch_);
+            join_scratch->clear();
+            bc_executor<val_t, RootT, std::string> child_exec(ex.bc_, v, ex.root_value_, &ls, *join_scratch, ex.filtered_shared_ ? ex.filtered_shared_ : &ex.filtered_scratch_);
             auto r2 = child_exec.execute_impl(pc + 1, body_end - 1);
             if (!r2) return r2;
             /** continue した要素は出力も区切りも破棄する（非空出力の間だけ区切りを挟む） */
-            if (!ls.continue_flag && !join_scratch.empty()) {
+            if (!ls.continue_flag && !join_scratch->empty()) {
               if (rendered_any) {
                 if (!hot_append(ex.out_, w.join_sep)) return std::unexpected(error_ctx{.position = pc, .ec = error_code::out_of_memory});
               }
-              if (!hot_append(ex.out_, join_scratch)) return std::unexpected(error_ctx{.position = pc, .ec = error_code::out_of_memory});
+              if (!hot_append(ex.out_, *join_scratch)) return std::unexpected(error_ctx{.position = pc, .ec = error_code::out_of_memory});
               rendered_any = true;
             }
             ++emitted;
@@ -1569,20 +1591,21 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
         ls.count = count;
         std::uint32_t emitted = 0;
         /** join あり: 本体出力を一時バッファに受けて「描画出力の間だけ」区切りを挟む（vector_like 分岐と同一規則） */
-        std::string join_scratch;
+        std::optional<std::string> join_scratch;
+        if (w.has_join) join_scratch.emplace();
         bool rendered_any = false;
         auto run_elem = [&](auto const& elem) -> std::expected<void, error_ctx> {
           if (w.has_join) {
-            join_scratch.clear();
-            bc_executor<elem_t, RootT, std::string> child_exec(ex.bc_, elem, ex.root_value_, &ls, join_scratch, ex.filtered_shared_ ? ex.filtered_shared_ : &ex.filtered_scratch_);
+            join_scratch->clear();
+            bc_executor<elem_t, RootT, std::string> child_exec(ex.bc_, elem, ex.root_value_, &ls, *join_scratch, ex.filtered_shared_ ? ex.filtered_shared_ : &ex.filtered_scratch_);
             auto r2 = child_exec.execute_impl(pc + 1, body_end - 1);
             if (!r2) return r2;
             /** continue した要素は出力も区切りも破棄する（非空出力の間だけ区切りを挟む） */
-            if (!ls.continue_flag && !join_scratch.empty()) {
+            if (!ls.continue_flag && !join_scratch->empty()) {
               if (rendered_any) {
                 if (!hot_append(ex.out_, w.join_sep)) return std::unexpected(error_ctx{.position = pc, .ec = error_code::out_of_memory});
               }
-              if (!hot_append(ex.out_, join_scratch)) return std::unexpected(error_ctx{.position = pc, .ec = error_code::out_of_memory});
+              if (!hot_append(ex.out_, *join_scratch)) return std::unexpected(error_ctx{.position = pc, .ec = error_code::out_of_memory});
               rendered_any = true;
             }
             return {};
@@ -1684,20 +1707,21 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
         is_falsy = false;
         auto w = fold_section_ops(ref);
         /** join あり: 本体出力を一時バッファに受けて「描画出力の間だけ」区切りを挟む（vector_like 分岐と同一規則） */
-        std::string join_scratch;
+        std::optional<std::string> join_scratch;
+        if (w.has_join) join_scratch.emplace();
         bool rendered_any = false;
         auto run_elem = [&](auto const& elem) -> std::expected<void, error_ctx> {
           if (w.has_join) {
-            join_scratch.clear();
-            bc_executor<elem_t, RootT, std::string> child_exec(ex.bc_, elem, ex.root_value_, &ls, join_scratch, ex.filtered_shared_ ? ex.filtered_shared_ : &ex.filtered_scratch_);
+            join_scratch->clear();
+            bc_executor<elem_t, RootT, std::string> child_exec(ex.bc_, elem, ex.root_value_, &ls, *join_scratch, ex.filtered_shared_ ? ex.filtered_shared_ : &ex.filtered_scratch_);
             auto r2 = child_exec.execute_impl(pc + 1, body_end - 1);
             if (!r2) return r2;
             /** continue した要素は出力も区切りも破棄する（非空出力の間だけ区切りを挟む） */
-            if (!ls.continue_flag && !join_scratch.empty()) {
+            if (!ls.continue_flag && !join_scratch->empty()) {
               if (rendered_any) {
                 if (!hot_append(ex.out_, w.join_sep)) return std::unexpected(error_ctx{.position = pc, .ec = error_code::out_of_memory});
               }
-              if (!hot_append(ex.out_, join_scratch)) return std::unexpected(error_ctx{.position = pc, .ec = error_code::out_of_memory});
+              if (!hot_append(ex.out_, *join_scratch)) return std::unexpected(error_ctx{.position = pc, .ec = error_code::out_of_memory});
               rendered_any = true;
             }
             return {};
@@ -1817,7 +1841,8 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
           std::expected<void, error_ctx> res{};
           std::uint32_t emitted = 0;
           bool stop = false;
-          std::string join_scratch;
+          std::optional<std::string> join_scratch;
+          if (w.has_join) join_scratch.emplace();
           bool rendered_any = false;
           auto step = [&]<std::size_t Src>() {
             if (!res || stop) return;
@@ -1831,17 +1856,17 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
             ls.key  = glz::reflect<FT>::keys[Src];
             bind_loop_elem(ls, ref.key, &elem_ref);
             if (w.has_join) {
-              join_scratch.clear();
-              bc_executor<elem_t, RootT, std::string> child_exec(ex.bc_, elem_ref, ex.root_value_, &ls, join_scratch, ex.filtered_shared_ ? ex.filtered_shared_ : &ex.filtered_scratch_);
+              join_scratch->clear();
+              bc_executor<elem_t, RootT, std::string> child_exec(ex.bc_, elem_ref, ex.root_value_, &ls, *join_scratch, ex.filtered_shared_ ? ex.filtered_shared_ : &ex.filtered_scratch_);
               res = child_exec.execute_impl(pc + 1, body_end - 1);
               if (!res) return;
               /** continue した要素は出力も区切りも破棄する（vector_like 分岐と同一規則） */
-              if (!ls.continue_flag && !join_scratch.empty()) {
+              if (!ls.continue_flag && !join_scratch->empty()) {
                 if (rendered_any && !hot_append(ex.out_, w.join_sep)) {
                   res = std::unexpected(error_ctx{.position = pc, .ec = error_code::out_of_memory});
                   return;
                 }
-                if (!hot_append(ex.out_, join_scratch)) {
+                if (!hot_append(ex.out_, *join_scratch)) {
                   res = std::unexpected(error_ctx{.position = pc, .ec = error_code::out_of_memory});
                   return;
                 }
@@ -3473,7 +3498,7 @@ public:
      * switch 文と比較して分岐予測の精度が向上し実行が高速化する。
      * 対応: GCC のみ（Clang は computed goto をサポートしない）
      */
-    static void* dispatch_table[] = {
+    static void* const dispatch_table[] = {
         &&L_emit_literal,
         &&L_emit_var,
         &&L_emit_var_raw,
@@ -3527,7 +3552,7 @@ public:
     if (pc >= end)                                                         \
       goto L_halt;                                                         \
     auto _op = static_cast<unsigned>(bc_.instructions[pc].op);             \
-    if (_op >= std::size(dispatch_table))                                  \
+    if (_op >= std::size(dispatch_table)) [[unlikely]]                     \
       return std::unexpected(error_ctx{.position = pc, .ec = error_code::syntax_error}); \
     goto* dispatch_table[_op];                                             \
   } while (0)
