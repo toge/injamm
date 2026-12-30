@@ -81,40 +81,6 @@ inline compile_ctx_ops null_compile_ctx_ops() noexcept {
   };
 }
 
-/** @brief glaze リフレクションでフィールド名→インデックスを解決する（型消去版の実体） */
-template <class V>
-std::uint32_t compile_ctx_resolve_field(std::string_view key) noexcept {
-  if constexpr (ct_glz_reflectable<V>) {
-    constexpr auto sz = static_cast<std::size_t>(glz::reflect<V>::size);
-    for (std::size_t i = 0; i < sz; ++i) {
-      if (std::string_view{glz::reflect<V>::keys[i]} == key) {
-        return static_cast<std::uint32_t>(i);
-      }
-    }
-  }
-  return UINT32_MAX;
-}
-
-/** @brief フィールドインデックスからフィールド型で関数を呼ぶ（型消去版の実体） */
-template <class V, class F>
-void compile_ctx_with_field_type(std::uint32_t field_idx, F&& fn) {
-  if (field_idx == UINT32_MAX) {
-    return;
-  }
-  if constexpr (ct_glz_reflectable<V>) {
-    constexpr auto sz = static_cast<std::size_t>(glz::reflect<V>::size);
-    [&]<std::size_t... I>(std::index_sequence<I...>) {
-      (([&] {
-         if (I == field_idx) {
-           using FT = glz_field_t<V, I>;
-           fn.template operator()<FT>();
-         }
-       }()),
-       ...);
-    }(std::make_index_sequence<sz>{});
-  }
-}
-
 template <class V>
 compile_ctx_ops make_compile_ctx_ops();
 
@@ -152,30 +118,6 @@ compile_ctx_ops compile_ctx_section_child(std::string_view key) {
     });
   }
   return result;
-}
-
-/**
- * @brief ドット区切りパスの階層別フィールドインデックスを型チェーンに沿って解決する
- * @details 各階層でセグメント名をフィールドインデックスに変換し out に追記する。
- *          解決できない階層（ベクタ添字・型不明）に達したらそこで打ち切る。
- *          実行時は名前検証付きで使用されるため、途中までの解決でも安全。
- */
-template <class V>
-void compile_ctx_resolve_path(std::string_view path, std::vector<std::uint32_t>& out) {
-  if constexpr (ct_glz_reflectable<V>) {
-    auto const dot = path.find('.');
-    auto const seg = path.substr(0, dot);
-    auto const idx = compile_ctx_resolve_field<V>(seg);
-    out.push_back(idx);
-    if (dot == std::string_view::npos || idx == UINT32_MAX) {
-      return;
-    }
-    compile_ctx_with_field_type<V>(idx, [&]<class FT>() {
-      if constexpr (ct_glz_reflectable<FT>) {
-        compile_ctx_resolve_path<FT>(path.substr(dot + 1), out);
-      }
-    });
-  }
 }
 
 /** @brief enum フィールドの列挙子名→int 範囲内整数解決（型消去版の実体）
@@ -1329,10 +1271,12 @@ class bc_compiler {
             /** int 範囲外の符号付き整数リテラルは double へ丸めず 64bit のまま保持 */
             cmp_ref.compare_rhs_kind = compare_operand_kind::int64_literal;
             cmp_ref.compare_rhs_text.assign(rhs.data(), rhs.size());
+            cmp_ref.compare_rhs_int64 = i64;
           } else if (unsigned long long u64 = 0; parse_u64_strict(rhs, u64)) {
             /** LLONG_MAX 超の正値は unsigned 64bit のまま保持（UINT64_MAX 近傍の比較） */
             cmp_ref.compare_rhs_kind = compare_operand_kind::uint64_literal;
             cmp_ref.compare_rhs_text.assign(rhs.data(), rhs.size());
+            cmp_ref.compare_rhs_uint64 = u64;
           } else if (double flt_val = 0.0; parse_float_strict(rhs, flt_val)) {
             /** 浮動小数リテラル（{{#if price == 19.99}}） */
             cmp_ref.compare_rhs_kind = compare_operand_kind::float_literal;
@@ -1380,9 +1324,31 @@ class bc_compiler {
               cmp_ref.compare_rhs_kind = rhs_eff.starts_with("loop.parent.")
                                              ? compare_operand_kind::parent_loop_special
                                              : compare_operand_kind::loop_special;
+              cmp_ref.compare_rhs_special = rhs_special;
             } else {
               cmp_ref.compare_rhs_kind = compare_operand_kind::variable;
-              cmp_ref.compare_rhs_field_index = ctx_resolve(rhs_eff);
+              if (rhs_special == special_var_kind::none && rhs_eff.size() > 5 && rhs_eff.ends_with(".size")) {
+                cmp_ref.compare_rhs_is_size = true;
+              }
+              if (cmp_ref.compare_rhs_has_dot) {
+                std::vector<std::uint32_t> out;
+                if (!cmp_ref.compare_rhs_root) {
+                  ctx_stack_.back().resolve_path(rhs_eff, out);
+                  if (out.empty() || out[0] == UINT32_MAX) out.clear();
+                }
+                if (out.empty()) {
+                  compile_ctx_resolve_path<T>(rhs_eff, out);
+                  if (out.empty() || out[0] == UINT32_MAX) out.clear();
+                }
+                if (!out.empty()) {
+                  cmp_ref.compare_rhs_field_index = out[0];
+                  auto n = std::min<std::size_t>(out.size(), cmp_ref.compare_rhs_path_indices.size());
+                  for (std::size_t i = 0; i < n; ++i) cmp_ref.compare_rhs_path_indices[i] = out[i];
+                  cmp_ref.compare_rhs_path_hint_len = static_cast<std::uint8_t>(n);
+                }
+              } else {
+                cmp_ref.compare_rhs_field_index = cmp_ref.compare_rhs_root ? resolve_field_index<T>(rhs_eff) : ctx_resolve(rhs_eff);
+              }
             }
           }
 

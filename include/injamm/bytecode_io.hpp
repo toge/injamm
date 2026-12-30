@@ -19,6 +19,7 @@
 
 #include "config.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <bit>
@@ -430,15 +431,38 @@ void re_resolve_var_ref(bc_var_ref& ref) {
     ref.field_index = resolve_field_idx<T>(ref.key);
   }
 
+  /** シリアライズされない比較 RHS の実行時キャッシュを再構築する */
+  auto const rhs_text = std::string_view{ref.compare_rhs_text};
+  if (ref.compare_rhs_kind == compare_operand_kind::int64_literal) {
+    long long v = 0;
+    if (parse_int_strict(rhs_text, v)) ref.compare_rhs_int64 = v;
+  } else if (ref.compare_rhs_kind == compare_operand_kind::uint64_literal) {
+    unsigned long long v = 0;
+    if (parse_u64_strict(rhs_text, v)) ref.compare_rhs_uint64 = v;
+  } else if (ref.compare_rhs_kind == compare_operand_kind::loop_special ||
+             ref.compare_rhs_kind == compare_operand_kind::parent_loop_special) {
+    ref.compare_rhs_special = classify_special_var(rhs_text);
+  }
+
   // 比較演算子の右辺が変数 / 解決済みフィールドの場合も同様に解決
   if ((ref.compare_rhs_kind == compare_operand_kind::variable ||
-       ref.compare_rhs_kind == compare_operand_kind::field) && !ref.compare_rhs_text.empty()) {
+       ref.compare_rhs_kind == compare_operand_kind::field) && !rhs_text.empty()) {
+    if (rhs_text.size() > 5 && rhs_text.ends_with(".size") && classify_special_var(rhs_text) == special_var_kind::none) {
+      ref.compare_rhs_is_size = true;
+    }
     if (ref.compare_rhs_has_dot) {
-      auto dot = ref.compare_rhs_text.find('.');
-      auto first = std::string_view{ref.compare_rhs_text}.substr(0, dot);
+      auto dot = rhs_text.find('.');
+      auto first = rhs_text.substr(0, dot);
       ref.compare_rhs_field_index = resolve_field_idx<T>(first);
+      std::vector<std::uint32_t> out;
+      compile_ctx_resolve_path<T>(rhs_text, out);
+      if (!out.empty() && out[0] != UINT32_MAX) {
+        auto n = std::min<std::size_t>(out.size(), ref.compare_rhs_path_indices.size());
+        for (std::size_t i = 0; i < n; ++i) ref.compare_rhs_path_indices[i] = out[i];
+        ref.compare_rhs_path_hint_len = static_cast<std::uint8_t>(n);
+      }
     } else {
-      ref.compare_rhs_field_index = resolve_field_idx<T>(ref.compare_rhs_text);
+      ref.compare_rhs_field_index = resolve_field_idx<T>(rhs_text);
     }
   }
 }

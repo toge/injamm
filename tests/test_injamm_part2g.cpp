@@ -447,7 +447,26 @@ struct VmEnumFloatData {
   double      ratio_half = 1.5;
 };
 
+struct CmpDotInner {
+  int v{2};
+};
+
+struct CmpDotData {
+  CmpDotInner      inner{};
+  std::vector<int> nums{2, 3};
+};
+
 }  // namespace
+
+template <>
+struct glz::meta<CmpDotInner> {
+  static constexpr auto value = glz::object("v", &CmpDotInner::v);
+};
+
+template <>
+struct glz::meta<CmpDotData> {
+  static constexpr auto value = glz::object("inner", &CmpDotData::inner, "nums", &CmpDotData::nums);
+};
 
 template <>
 struct glz::meta<RootLoopParentField> {
@@ -531,4 +550,107 @@ TEST_CASE("vm compare rhs precedence, loop.index.size error, and enum float comp
                   .render(ed);
   REQUIRE(r_ef.has_value());
   CHECK(*r_ef == "AbCd");
+}
+
+/** @brief 比較 RHS の事前パース／特殊変数／.size／パスヒントキャッシュと .bc 往復の再構築 */
+TEST_CASE("compare rhs precomputed cache and bytecode roundtrip", "[injamm][compare][bytecode_io][v7]") {
+  auto render_roundtrip = [&]<class T>(injamm::engine<T> const& eng, T const& d, std::string_view expected) {
+    auto direct = eng.render(d);
+    REQUIRE(direct.has_value());
+    CHECK(*direct == expected);
+
+    std::vector<std::uint8_t> bytes;
+    REQUIRE(injamm::save_bytecode(eng.get_bytecode(), bytes) == injamm::error_code::none);
+    auto loaded = injamm::load_bytecode<T>(std::span<std::uint8_t const>{bytes});
+    REQUIRE(loaded.has_value());
+    auto from_loaded = injamm::engine<T>(std::move(*loaded)).render(d);
+    REQUIRE(from_loaded.has_value());
+    CHECK(*from_loaded == expected);
+  };
+
+  {
+    CmpWideData d;
+    d.items = {0, 1};
+    d.qty   = 2;
+    auto const tmpl =
+        "{{#if umax == 18446744073709551615}}A{{else}}a{{/if}}"
+        "{{#if umax2 == 18446744073709551615}}B{{else}}b{{/if}}"
+        "{{#if lmin == -9223372036854775808}}C{{else}}c{{/if}}"
+        "{{#if lmin == -9223372036854775807}}D{{else}}d{{/if}}"
+        "{{#if items.size == qty}}E{{else}}e{{/if}}"
+        "{{#if qty == items.size}}F{{else}}f{{/if}}"
+        "{{#items}}{{#if this == loop.index}}L{{else}}n{{/if}}{{/items}}";
+    auto eng = injamm::engine<CmpWideData>(tmpl);
+    bool saw_int64 = false, saw_uint64 = false, saw_loop = false, saw_size = false;
+    for (auto const& ref : eng.get_bytecode().var_refs) {
+      if (ref.compare_rhs_kind == injamm::detail::compare_operand_kind::int64_literal &&
+          ref.compare_rhs_int64 == std::numeric_limits<long long>::min())
+        saw_int64 = true;
+      if (ref.compare_rhs_kind == injamm::detail::compare_operand_kind::uint64_literal &&
+          ref.compare_rhs_uint64 == std::numeric_limits<unsigned long long>::max())
+        saw_uint64 = true;
+      if (ref.compare_rhs_kind == injamm::detail::compare_operand_kind::loop_special &&
+          ref.compare_rhs_special == injamm::detail::special_var_kind::loop_index)
+        saw_loop = true;
+      if (ref.compare_rhs_is_size && ref.compare_rhs_field_index != UINT32_MAX) saw_size = true;
+    }
+    CHECK(saw_int64);
+    CHECK(saw_uint64);
+    CHECK(saw_loop);
+    CHECK(saw_size);
+    render_roundtrip(eng, d, "AbCdEFLL");
+
+    std::vector<std::uint8_t> bytes;
+    REQUIRE(injamm::save_bytecode(eng.get_bytecode(), bytes) == injamm::error_code::none);
+    auto loaded = injamm::load_bytecode<CmpWideData>(std::span<std::uint8_t const>{bytes});
+    REQUIRE(loaded.has_value());
+    bool reloaded_int64 = false, reloaded_uint64 = false, reloaded_loop = false, reloaded_size = false;
+    for (auto const& ref : loaded->var_refs) {
+      if (ref.compare_rhs_kind == injamm::detail::compare_operand_kind::int64_literal &&
+          ref.compare_rhs_int64 == std::numeric_limits<long long>::min())
+        reloaded_int64 = true;
+      if (ref.compare_rhs_kind == injamm::detail::compare_operand_kind::uint64_literal &&
+          ref.compare_rhs_uint64 == std::numeric_limits<unsigned long long>::max())
+        reloaded_uint64 = true;
+      if (ref.compare_rhs_kind == injamm::detail::compare_operand_kind::loop_special &&
+          ref.compare_rhs_special == injamm::detail::special_var_kind::loop_index)
+        reloaded_loop = true;
+      if (ref.compare_rhs_is_size && ref.compare_rhs_field_index != UINT32_MAX) reloaded_size = true;
+    }
+    CHECK(reloaded_int64);
+    CHECK(reloaded_uint64);
+    CHECK(reloaded_loop);
+    CHECK(reloaded_size);
+  }
+
+  {
+    DotSizeData const d;
+    auto eng = injamm::engine<DotSizeData>("{{#items}}{{#if items.size == info.tags.size}}Y{{else}}N{{/if}}{{/items}}");
+    bool saw_dot_hint = false;
+    for (auto const& ref : eng.get_bytecode().var_refs) {
+      if (ref.compare_rhs_is_size && ref.compare_rhs_path_hint_len >= 2) saw_dot_hint = true;
+    }
+    CHECK(saw_dot_hint);
+    render_roundtrip(eng, d, "YY");
+  }
+
+  {
+    CmpDotData const d;
+    auto eng = injamm::engine<CmpDotData>("{{#nums}}{{#if this == inner.v}}Y{{else}}N{{/if}}{{/nums}}");
+    bool saw_dot_hint = false;
+    for (auto const& ref : eng.get_bytecode().var_refs) {
+      if (ref.compare_rhs_kind == injamm::detail::compare_operand_kind::variable && ref.compare_rhs_path_hint_len == 2)
+        saw_dot_hint = true;
+    }
+    CHECK(saw_dot_hint);
+    render_roundtrip(eng, d, "YN");
+  }
+
+  {
+    RootShadowData d;
+    d.items            = {{"it", {"it", "x"}}};
+    auto eng = injamm::engine<RootShadowData>(
+        "{{#items}}{{#tags}}{{#if this == items.name}}Y{{else}}N{{/if}}{{/tags}}{{/items}}");
+    render_roundtrip(eng, d, "YN");
+  }
 }

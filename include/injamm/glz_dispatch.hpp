@@ -7,6 +7,7 @@
 #include <tuple>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace injamm::detail {
 
@@ -260,5 +261,63 @@ constexpr decltype(auto) glz_get_field(V const& v) {
  */
 template <class V, std::size_t I>
 using glz_field_t = std::remove_cvref_t<decltype(glz_get_field<I>(std::declval<V const&>()))>;
+
+/** @brief glaze リフレクションでフィールド名→インデックスを解決する（型消去版の実体） */
+template <class V>
+std::uint32_t compile_ctx_resolve_field(std::string_view key) noexcept {
+  if constexpr (ct_glz_reflectable<V>) {
+    constexpr auto sz = static_cast<std::size_t>(glz::reflect<V>::size);
+    for (std::size_t i = 0; i < sz; ++i) {
+      if (std::string_view{glz::reflect<V>::keys[i]} == key) {
+        return static_cast<std::uint32_t>(i);
+      }
+    }
+  }
+  return UINT32_MAX;
+}
+
+/** @brief フィールドインデックスからフィールド型で関数を呼び出す（型消去版の実体） */
+template <class V, class F>
+void compile_ctx_with_field_type(std::uint32_t field_idx, F&& fn) {
+  if (field_idx == UINT32_MAX) {
+    return;
+  }
+  if constexpr (ct_glz_reflectable<V>) {
+    constexpr auto sz = static_cast<std::size_t>(glz::reflect<V>::size);
+    [&]<std::size_t... I>(std::index_sequence<I...>) {
+      (([&] {
+         if (I == field_idx) {
+           using FT = glz_field_t<V, I>;
+           fn.template operator()<FT>();
+         }
+       }()),
+       ...);
+    }(std::make_index_sequence<sz>{});
+  }
+}
+
+/**
+ * @brief ドット区切りパスの階層別フィールドインデックスを型チェーンに沿って解決する
+ * @details 各階層でセグメント名をフィールドインデックスに変換し out に追記する。
+ *          解決できない階層（ベクタ添字・型不明）に達したらそこで打ち切る。
+ *          実行時は名前検証付きで使用されるため、途中までの解決でも安全。
+ */
+template <class V>
+void compile_ctx_resolve_path(std::string_view path, std::vector<std::uint32_t>& out) {
+  if constexpr (ct_glz_reflectable<V>) {
+    auto const dot = path.find('.');
+    auto const seg = path.substr(0, dot);
+    auto const idx = compile_ctx_resolve_field<V>(seg);
+    out.push_back(idx);
+    if (dot == std::string_view::npos || idx == UINT32_MAX) {
+      return;
+    }
+    compile_ctx_with_field_type<V>(idx, [&]<class FT>() {
+      if constexpr (ct_glz_reflectable<FT>) {
+        compile_ctx_resolve_path<FT>(path.substr(dot + 1), out);
+      }
+    });
+  }
+}
 
 } // namespace injamm::detail
