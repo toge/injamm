@@ -1502,10 +1502,12 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
           if (!r2) return r2;
         }
       } else if constexpr (ct_is_map_like<FT>) {
-        if (!field.empty()) is_falsy = false;
+        if (field.empty()) return {};
+        is_falsy = false;
         auto const sz = static_cast<std::uint32_t>(field.size());
         auto w = fold_section_ops(ref);
         auto count = kept_count(ref, sz);
+        if (count == 0) return {};
         std::string* shared = ex.filtered_shared_ ? ex.filtered_shared_ : &ex.filtered_scratch_;
         bc_loop_state ls;
         ls.parent = ex.loop_;
@@ -1594,11 +1596,13 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
           if (!r) return r;
         }
       } else if constexpr (ct_is_set_like<FT>) {
-        if (!field.empty()) is_falsy = false;
+        if (field.empty()) return {};
+        is_falsy = false;
         using elem_t = typename FT::value_type;
         auto const sz = static_cast<std::uint32_t>(field.size());
         auto w = fold_section_ops(ref);
         auto count = kept_count(ref, sz);
+        if (count == 0) return {};
         std::string* shared = ex.filtered_shared_ ? ex.filtered_shared_ : &ex.filtered_scratch_;
         bc_loop_state ls;
         ls.parent = ex.loop_;
@@ -1722,15 +1726,18 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
                 .custom_error_message = "single-pass range does not support reverse/take_last/skip_last"});
           }
         }
+        auto it = field.begin();
+        auto end_field = field.end();
+        if (!(it != end_field)) return {};
+        is_falsy = false;
+        if constexpr (requires { field.size(); }) {
+          if (kept_count(ref, static_cast<std::uint32_t>(field.size())) == 0) return {};
+        }
         bc_loop_state ls;
         ls.parent = ex.loop_;
         ls.count = 0;
         ls.index = 0;
         bind_loop_elem_init<elem_t>(ls, ref.key);
-        auto it = field.begin();
-        auto end_field = field.end();
-        if (!(it != end_field)) return {};
-        is_falsy = false;
         auto w = fold_section_ops(ref);
         std::string* shared = ex.filtered_shared_ ? ex.filtered_shared_ : &ex.filtered_scratch_;
         /** join あり: 本体出力を一時バッファに受けて「描画出力の間だけ」区切りを挟む（vector_like 分岐と同一規則） */
@@ -1818,6 +1825,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
               sz = n;
             }
             auto count = kept_count(ref, sz);
+            if (count == 0) return {};
             ls.count = count;
             if (w.bwd) {
               /** 後方走査: 双方向イテレータが無いコンテナ（std::forward_list 等）は
@@ -1876,9 +1884,10 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
         if constexpr (sz == 0) {
           return {};
         } else {
-          auto fields = glz_prepare_fields(field);
           auto w = fold_section_ops(ref);
           auto count = kept_count(ref, static_cast<std::uint32_t>(sz));
+          if (count == 0) return {};
+          auto fields = glz_prepare_fields(field);
           std::string* shared = ex.filtered_shared_ ? ex.filtered_shared_ : &ex.filtered_scratch_;
           bc_loop_state ls;
           ls.parent = ex.loop_;
