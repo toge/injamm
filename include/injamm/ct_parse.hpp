@@ -174,6 +174,36 @@ struct ct_parse_context {
 };
 
 /**
+ * @brief 事前スキャン済み partialdef の本体終端を再利用する
+ *
+ * @details ct_parse_into が同じテンプレートを再走査して
+ *          constexpr_find_close_partialdef を呼び直すのを避ける。事前スキャン結果に
+ *          該当位置がなければ従来の探索へフォールバックする。
+ */
+template <std::size_t MaxChunks>
+constexpr std::size_t find_prescan_partialdef_end(ct_parse_context<MaxChunks> const& ctx,
+                                                  std::string_view tmpl, std::size_t pos,
+                                                  std::size_t source_offset) noexcept {
+  if (pos > tmpl.size()) return constexpr_find_close_partialdef(tmpl, pos);
+  std::size_t const abs = source_offset + pos;
+  std::size_t       lo  = 0;
+  std::size_t       hi  = ctx.tmpl.partial_count;
+  while (lo < hi) {
+    std::size_t const mid = lo + (hi - lo) / 2;
+    if (ctx.tmpl.partial_body_starts[mid] < abs)
+      lo = mid + 1;
+    else
+      hi = mid;
+  }
+  if (lo < ctx.tmpl.partial_count && ctx.tmpl.partial_body_starts[lo] == abs) {
+    auto const end = ctx.tmpl.partial_body_ends[lo];
+    if (end >= source_offset && end - source_offset <= tmpl.size())
+      return end - source_offset;
+  }
+  return constexpr_find_close_partialdef(tmpl, pos);
+}
+
+/**
  * @brief セクション / if 本体の閉じタグをスタック走査で探索する
  *
  * @details VM (bytecode_compile.hpp compile_body_impl の expected_close 検証) と
@@ -343,7 +373,8 @@ struct ct_parse_context {
  */
 template <std::size_t MaxChunks>
 constexpr void ct_parse_into(ct_parse_context<MaxChunks>& ctx, std::string_view tmpl,
-                             bool trim_blocks = false, bool lstrip_blocks = false, int depth = 0) {
+                             bool trim_blocks = false, bool lstrip_blocks = false, int depth = 0,
+                             std::size_t source_offset = 0) {
   if (depth > 256) {
     if (ctx.tmpl.parse_error.ec == error_code::none)
       ctx.tmpl.parse_error = error_ctx{0, error_code::syntax_error, "nesting too deep"};
@@ -359,6 +390,10 @@ constexpr void ct_parse_into(ct_parse_context<MaxChunks>& ctx, std::string_view 
     }
     return lstrip_blocks ? trim_tail_whitespace_for_lstrip(tail) : tail;
   };
+  auto sub_offset = [tmpl](std::string_view sub) -> std::size_t {
+    if (sub.data() == nullptr) return tmpl.size();
+    return static_cast<std::size_t>(sub.data() - tmpl.data());
+  };
 
   /** @brief 現在のパース位置（バイトオフセット） */
   std::size_t pos = 0;
@@ -368,12 +403,23 @@ constexpr void ct_parse_into(ct_parse_context<MaxChunks>& ctx, std::string_view 
     /** ネスト超過など致命的なパースエラー後は再帰展開・走査を続けない（最初のエラーを保持） */
     if (ctx.tmpl.parse_error.ec != error_code::none) return;
     /** @brief {# ... #} コメントをスキップ（{{# はセクション/if タグなので除外） */
-    auto comment_start = constexpr_find(tmpl, "{#", pos);
-    while (comment_start != std::string_view::npos && comment_start > 0 && tmpl[comment_start - 1] == '{') {
-      comment_start = constexpr_find(tmpl, "{#", comment_start + 2);
+    auto tag_start     = constexpr_find(tmpl, "{{", pos);
+    auto comment_limit = (tag_start == std::string_view::npos) ? tmpl.size() : tag_start;
+    auto comment_start = std::string_view::npos;
+    if (pos < comment_limit) {
+      auto rel = constexpr_find(tmpl.substr(pos, comment_limit - pos), "{#");
+      if (rel != std::string_view::npos) comment_start = pos + rel;
+      while (comment_start != std::string_view::npos && comment_start > 0 && tmpl[comment_start - 1] == '{') {
+        auto next_base = comment_start + 2;
+        if (next_base >= comment_limit) {
+          comment_start = std::string_view::npos;
+          break;
+        }
+        auto next = constexpr_find(tmpl.substr(next_base, comment_limit - next_base), "{#");
+        comment_start = (next == std::string_view::npos) ? std::string_view::npos : next_base + next;
+      }
     }
-    auto tag_start = constexpr_find(tmpl, "{{", pos);
-    if (comment_start != std::string_view::npos && (tag_start == std::string_view::npos || comment_start < tag_start)) {
+    if (comment_start != std::string_view::npos) {
       if (comment_start > pos)
         ctx.push_literal(tmpl.substr(pos, comment_start - pos));
       auto comment_end = constexpr_find(tmpl, "#}", comment_start + 2);
@@ -590,7 +636,7 @@ constexpr void ct_parse_into(ct_parse_context<MaxChunks>& ctx, std::string_view 
             }
           }
         }
-        auto close_tag = constexpr_find_close_partialdef(tmpl, pos);
+        auto close_tag = find_prescan_partialdef_end(ctx, tmpl, tag_end + 2, source_offset);
         if (close_tag != std::string_view::npos) {
           pos = close_tag + 15;
           if (trim_blocks && pos < tmpl.size()) { if (tmpl[pos] == '\n') ++pos; else if (tmpl[pos] == '\r') { if (pos + 1 < tmpl.size() && tmpl[pos + 1] == '\n') pos += 2; else ++pos; } }
@@ -714,12 +760,12 @@ constexpr void ct_parse_into(ct_parse_context<MaxChunks>& ctx, std::string_view 
             bool cond = negate_if ? (*int_val == 0) : (*int_val != 0);
             if (cond) {
               auto then_start = ctx.tmpl.size;
-              ct_parse_into(ctx, then_body, trim_blocks, lstrip_blocks, depth + 1);
+              ct_parse_into(ctx, then_body, trim_blocks, lstrip_blocks, depth + 1, source_offset + sub_offset(then_body));
               auto then_end = ctx.tmpl.size;
               ctx.update_if(chunk_idx, then_start, then_end, then_end, then_end);
             } else {
               auto else_start = ctx.tmpl.size;
-              ct_parse_into(ctx, else_body, trim_blocks, lstrip_blocks, depth + 1);
+              ct_parse_into(ctx, else_body, trim_blocks, lstrip_blocks, depth + 1, source_offset + sub_offset(else_body));
               auto else_end = ctx.tmpl.size;
               ctx.update_if(chunk_idx, else_start, else_start, else_start, else_end);
             }
@@ -729,12 +775,12 @@ constexpr void ct_parse_into(ct_parse_context<MaxChunks>& ctx, std::string_view 
         if (!constant_folded) {
           /** @brief then 節を再帰パース */
           auto then_start = ctx.tmpl.size;
-          ct_parse_into(ctx, then_body, trim_blocks, lstrip_blocks, depth + 1);
+          ct_parse_into(ctx, then_body, trim_blocks, lstrip_blocks, depth + 1, source_offset + sub_offset(then_body));
           auto then_end = ctx.tmpl.size;
 
           /** @brief else 節を再帰パース */
           auto else_start = ctx.tmpl.size;
-          ct_parse_into(ctx, else_body, trim_blocks, lstrip_blocks, depth + 1);
+          ct_parse_into(ctx, else_body, trim_blocks, lstrip_blocks, depth + 1, source_offset + sub_offset(else_body));
           auto else_end = ctx.tmpl.size;
 
           /** @brief 仮追加したチャンクの範囲を更新（check_expr で ! を除去） */
@@ -781,11 +827,11 @@ constexpr void ct_parse_into(ct_parse_context<MaxChunks>& ctx, std::string_view 
           /** @brief if_else チャンク（キー = loop.X）として登録し、本体を再帰パース */
           auto chunk_idx = ctx.push_if(key, 0, 0, 0, 0, {}, {}, {});
           auto body_start_idx = ctx.tmpl.size;
-          ct_parse_into(ctx, main_body, trim_blocks, lstrip_blocks, depth + 1);
+          ct_parse_into(ctx, main_body, trim_blocks, lstrip_blocks, depth + 1, source_offset + sub_offset(main_body));
           auto body_end_idx = ctx.tmpl.size;
           if (else_pos != std::string_view::npos) {
             auto else_start_idx = ctx.tmpl.size;
-            ct_parse_into(ctx, else_body, trim_blocks, lstrip_blocks, depth + 1);
+            ct_parse_into(ctx, else_body, trim_blocks, lstrip_blocks, depth + 1, source_offset + sub_offset(else_body));
             auto else_end_idx = ctx.tmpl.size;
             ctx.update_if(chunk_idx, body_start_idx, body_end_idx, else_start_idx, else_end_idx);
           } else {
@@ -874,12 +920,12 @@ constexpr void ct_parse_into(ct_parse_context<MaxChunks>& ctx, std::string_view 
         key = close_key;  // チャンクにはベースキーを格納
         auto chunk_idx = ctx.push_section(key, 0, 0, 0, 0, sec_ops);
         auto body_start_idx = ctx.tmpl.size;
-        ct_parse_into(ctx, main_body, trim_blocks, lstrip_blocks, depth + 1);
+        ct_parse_into(ctx, main_body, trim_blocks, lstrip_blocks, depth + 1, source_offset + sub_offset(main_body));
         auto body_end_idx = ctx.tmpl.size;
 
         if (else_pos != std::string_view::npos) {
           auto else_start_idx = ctx.tmpl.size;
-          ct_parse_into(ctx, else_body, trim_blocks, lstrip_blocks, depth + 1);
+          ct_parse_into(ctx, else_body, trim_blocks, lstrip_blocks, depth + 1, source_offset + sub_offset(else_body));
           auto else_end_idx = ctx.tmpl.size;
           ctx.update_section(chunk_idx, body_start_idx, body_end_idx, else_start_idx, else_end_idx);
         } else {
@@ -920,11 +966,11 @@ constexpr void ct_parse_into(ct_parse_context<MaxChunks>& ctx, std::string_view 
 
           auto chunk_idx = ctx.push_if(key, 0, 0, 0, 0, {}, {}, {});
           auto body_start_idx = ctx.tmpl.size;
-          ct_parse_into(ctx, main_body, trim_blocks, lstrip_blocks, depth + 1);
+          ct_parse_into(ctx, main_body, trim_blocks, lstrip_blocks, depth + 1, source_offset + sub_offset(main_body));
           auto body_end_idx = ctx.tmpl.size;
           if (else_pos != std::string_view::npos) {
             auto else_start_idx = ctx.tmpl.size;
-            ct_parse_into(ctx, else_body, trim_blocks, lstrip_blocks, depth + 1);
+            ct_parse_into(ctx, else_body, trim_blocks, lstrip_blocks, depth + 1, source_offset + sub_offset(else_body));
             auto else_end_idx = ctx.tmpl.size;
             ctx.update_if(chunk_idx, body_start_idx, body_end_idx, else_start_idx, else_end_idx);
           } else {
@@ -979,12 +1025,12 @@ constexpr void ct_parse_into(ct_parse_context<MaxChunks>& ctx, std::string_view 
 
         auto chunk_idx = ctx.push_inverted(key, 0, 0);
         auto body_start_idx = ctx.tmpl.size;
-        ct_parse_into(ctx, main_body, trim_blocks, lstrip_blocks, depth + 1);
+        ct_parse_into(ctx, main_body, trim_blocks, lstrip_blocks, depth + 1, source_offset + sub_offset(main_body));
         auto body_end_idx = ctx.tmpl.size;
 
         if (else_pos != std::string_view::npos) {
           auto else_start_idx = ctx.tmpl.size;
-          ct_parse_into(ctx, else_body, trim_blocks, lstrip_blocks, depth + 1);
+          ct_parse_into(ctx, else_body, trim_blocks, lstrip_blocks, depth + 1, source_offset + sub_offset(else_body));
           auto else_end_idx = ctx.tmpl.size;
           ctx.update_section(chunk_idx, body_start_idx, body_end_idx, else_start_idx, else_end_idx);
         } else {
