@@ -185,6 +185,28 @@ void test_alias_cases() {
     check(out == orig + ref_cased<Upper>(orig), "alias self raw");
   }
   {
+    std::string       out  = "aaaaaaa<bbbbbbb";
+    std::string const orig = out;
+    codegen_append_cased<Upper, true>(out, out);
+    check(out == orig + ref_cased<Upper>(orig), "alias sso raw");
+  }
+  {
+    std::string out = make_mixed(128);
+    out.shrink_to_fit();
+    std::string const orig = out;
+    codegen_append_cased<Upper, true>(out, out);
+    check(out == orig + ref_cased<Upper>(orig), "alias heap raw <=256");
+  }
+  {
+    std::string out = make_mixed(200);
+    out.shrink_to_fit();
+    std::string const orig   = out;
+    std::string_view  view   = std::string_view{out}.substr(5, 128);
+    std::string const target = std::string{std::string_view{orig}.substr(5, 128)};
+    codegen_append_cased<Upper, true>(out, view);
+    check(out == orig + ref_cased<Upper>(target), "alias string_view raw <=256");
+  }
+  {
     std::string out = make_mixed(300);
     out.shrink_to_fit();
     std::string const orig = out;

@@ -365,6 +365,10 @@ int main() {
     sink.s = "P";
     codegen_append_cased<true, false>(sink, std::string_view{"a<>&"});
     check(sink.s == "PA&lt;&gt;&amp;", "cased no-simd custom sink");
+    TestSink raw_sink;
+    raw_sink.s = "P";
+    codegen_append_cased<true, true>(raw_sink, std::string_view{"a<>&"});
+    check(raw_sink.s == "PA<>&", "cased no-simd custom sink raw");
     out.clear();
     codegen_append_cased<true, true>(out, true);
     check(out == "TRUE", "cased no-simd bool fallback");
@@ -382,6 +386,24 @@ int main() {
     std::string exp = orig + "PREFIX" + std::string(300, 'A') + "Z";
     codegen_append_cased<true, true>(out, out);
     check(out == exp, "cased self alias raw upper");
+
+    std::string       small_orig = "aaaaaaa<bbbbbbb";
+    std::string       small_out  = small_orig;
+    codegen_append_cased<true, true>(small_out, small_out);
+    check(small_out == small_orig + "AAAAAAA<BBBBBBB", "cased sso alias raw upper");
+
+    std::string       heap_orig = std::string(128, 'a') + "Z";
+    std::string       heap_out  = heap_orig;
+    heap_out.shrink_to_fit();
+    codegen_append_cased<true, true>(heap_out, heap_out);
+    check(heap_out == heap_orig + std::string(128, 'A') + "Z", "cased heap alias raw <=256 upper");
+
+    std::string const view_base = std::string(200, 'a');
+    out = view_base;
+    out.shrink_to_fit();
+    auto alias_view = std::string_view{out}.substr(5, 128);
+    codegen_append_cased<true, true>(out, alias_view);
+    check(out == view_base + std::string(128, 'A'), "cased string_view alias raw <=256");
 
     exp = orig + "PREFIX" + std::string(300, 'A') + "Z";
     out = orig;
