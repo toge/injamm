@@ -391,7 +391,7 @@ constexpr void ct_parse_into(ct_parse_context<MaxChunks>& ctx, std::string_view 
     return lstrip_blocks ? trim_tail_whitespace_for_lstrip(tail) : tail;
   };
   auto sub_offset = [tmpl](std::string_view sub) -> std::size_t {
-    if (sub.data() == nullptr) return tmpl.size();
+    if (sub.empty()) return tmpl.size();
     return static_cast<std::size_t>(sub.data() - tmpl.data());
   };
 
