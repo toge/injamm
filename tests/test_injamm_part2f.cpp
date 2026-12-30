@@ -201,6 +201,35 @@ TEST_CASE("forward_list reverse take_last", "[section][filter]") {
   CHECK(*out3 == "N");
 }
 
+struct HoistSectionData {
+  std::map<std::string, int> mp{{"a", 1}, {"b", 2}, {"c", 3}};
+  std::set<int>              st{1, 2, 3};
+  std::forward_list<int>     fl{1, 2, 3};
+};
+template <>
+struct glz::meta<HoistSectionData> {
+  static constexpr auto value = glz::object("mp", &HoistSectionData::mp, "st", &HoistSectionData::st, "fl", &HoistSectionData::fl);
+};
+
+TEST_CASE("section child_exec reuse parity for map/set/forward_list", "[injamm][section][hoist]") {
+  HoistSectionData d;
+  auto check = [&](std::string_view tmpl, std::string_view expected) {
+    auto r = injamm::engine<HoistSectionData>(std::string(tmpl)).render(d);
+    REQUIRE(r.has_value());
+    CHECK(*r == expected);
+  };
+  check("{{#mp}}{{loop.index}}/{{loop.size}}:{{loop.key}}={{this}};{{/mp}}", "0/3:a=1;1/3:b=2;2/3:c=3;");
+  check("{{#mp | reverse}}{{loop.index}}/{{loop.size}}:{{loop.key}}={{this}};{{/mp}}", "0/3:c=3;1/3:b=2;2/3:a=1;");
+  check("{{#mp}}{{#if loop.index == 1}}{{#continue}}{{/if}}{{loop.key}}{{/mp}}", "ac");
+  check("{{#mp | join(\"|\")}}{{loop.key}}={{this}}{{/mp}}", "a=1|b=2|c=3");
+  check("{{#st}}{{loop.index}}/{{loop.size}}:{{this}};{{/st}}", "0/3:1;1/3:2;2/3:3;");
+  check("{{#st | reverse}}{{loop.index}}/{{loop.size}}:{{this}};{{/st}}", "0/3:3;1/3:2;2/3:1;");
+  check("{{#st | join(\",\")}}{{this}}{{/st}}", "1,2,3");
+  check("{{#fl}}{{loop.index}}/{{loop.size}}:{{this}};{{/fl}}", "0/3:1;1/3:2;2/3:3;");
+  check("{{#fl | reverse | take(2)}}{{loop.index}}/{{loop.size}}:{{this}};{{/fl}}", "0/2:3;1/2:2;");
+  check("{{#fl}}{{#if loop.index == 1}}{{#continue}}{{/if}}{{this}}{{/fl}}", "13");
+}
+
 TEST_CASE("forward_list size placeholder", "[injamm][size]") {
   FlIntData d;
   auto out = injamm::engine<FlIntData>("{{fl.size}}").render(d);
