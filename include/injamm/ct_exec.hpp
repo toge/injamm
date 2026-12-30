@@ -69,13 +69,7 @@ constexpr bool ct_is_unrollable_var_ref(ct_bytecode<N, PoolN, LitN> const& bc, s
   if (ref_idx >= bc.var_ref_count) return false;
   auto const& ref = bc.var_refs[ref_idx];
   if (ref.key.size == 0) return false;
-  bool has_dot = false;
-  for (std::size_t k = 0; k < ref.key.size; ++k)
-    if (ref.key.data[k] == '.') {
-      has_dot = true;
-      break;
-    }
-  if (has_dot) {
+  if (ref.has_dot) {
     std::string_view sv{ref.key.data, ref.key.size};
     if (sv.starts_with("loop.") || sv == "root" || sv.starts_with("root.")) return false;
   } else {
@@ -98,8 +92,7 @@ constexpr std::size_t ct_filter_chain_end(ct_bytecode<N, PoolN, LitN> const& bc,
   if (ref.key.size == 0 || ref.field_index == UINT32_MAX) return start;
   if (ref.section_op_count != 0 || ref.is_size_ref || ref.is_explicit_root || ref.root_fallback != root_fb_none)
     return start;
-  for (std::size_t k = 0; k < ref.key.size; ++k)
-    if (ref.key.data[k] == '.') return start;
+  if (ref.has_dot) return start;
   std::string_view key{ref.key.data, ref.key.size};
   if (classify_special_var(key) != special_var_kind::none) return start;
   if (parse_string_literal(key).has_value()) return start;
@@ -246,14 +239,6 @@ constexpr std::string_view ct_literal() {
   return {Data::ct_bc.string_pool.data() + e.offset, e.size};
 }
 
-/** @brief キーにドットが含まれるか（MSVC 19.52 は constexpr ローカル参照をラムダ内から参照できないため関数化） */
-template <typename Key>
-constexpr bool ct_key_has_dot(Key const& key) {
-  for (std::size_t k = 0; k < key.size; ++k)
-    if (key.data[k] == '.') return true;
-  return false;
-}
-
 /** @brief 構造体型 V のフィールド名 segment をコンパイル時に検索する（見つからなければ UINT32_MAX） */
 template <class V>
 consteval std::uint32_t ct_find_field_index(std::string_view segment) {
@@ -347,8 +332,8 @@ void ct_emit_var(T const& value, std::string& out, bool raw) {
     (void)raw;
     return;
   }
-  constexpr auto&  ref     = Data::ct_bc.var_refs[VarRefIdx];
-  constexpr bool   has_dot = ct_key_has_dot(Data::ct_bc.var_refs[VarRefIdx].key);
+  constexpr auto& ref     = Data::ct_bc.var_refs[VarRefIdx];
+  constexpr bool  has_dot = ref.has_dot;
   if constexpr (has_dot) {
     if constexpr (ct_can_emit_nested_static<T, Data, VarRefIdx, 0>()) {
       ct_emit_nested_static<T, T, Data, VarRefIdx, 0>(value, out, raw);
@@ -665,7 +650,7 @@ consteval bool ct_vec_body_one_resolvable() {
     constexpr auto& ref = bc.var_refs[ref_idx];
     if constexpr (!ct_glz_reflectable<ElemT> || forward_iterable<ElemT> || runtime_field_accessible<ElemT>) {
       return false;
-    } else if constexpr (ct_key_has_dot(ref.key)) {
+    } else if constexpr (ref.has_dot) {
       return ct_can_emit_vec_nested_static<ElemT, Data, ref_idx, 0>();
     } else {
       std::string_view key{ref.key.data, ref.key.size};
@@ -835,7 +820,7 @@ void ct_emit_vec_body_one(ElemT const& elem, std::string& out) {
   } else if constexpr (op == bc_opcode::emit_var || op == bc_opcode::emit_var_raw) {
     constexpr std::uint32_t ref_idx = instr.operand;
     constexpr auto&         ref     = Data::ct_bc.var_refs[ref_idx];
-    if constexpr (ct_key_has_dot(ref.key)) {
+    if constexpr (ref.has_dot) {
       ct_emit_nested_static<Exec, ElemT, Data, ref_idx, 0>(elem, out, op == bc_opcode::emit_var_raw);
     } else {
       constexpr std::size_t idx   = ct_vec_body_var_index<Data, ElemT, I>();
@@ -846,7 +831,7 @@ void ct_emit_vec_body_one(ElemT const& elem, std::string& out) {
     out.append(ct_literal<Data, instr.operand>());
     constexpr std::uint32_t ref_idx = instr.operand2;
     constexpr auto&         ref     = Data::ct_bc.var_refs[ref_idx];
-    if constexpr (ct_key_has_dot(ref.key)) {
+    if constexpr (ref.has_dot) {
       ct_emit_nested_static<Exec, ElemT, Data, ref_idx, 0>(elem, out, op == bc_opcode::emit_litvar_raw);
     } else {
       constexpr std::size_t idx   = ct_vec_body_var_index<Data, ElemT, I>();

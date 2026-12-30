@@ -30,6 +30,8 @@ struct string_ref {
 struct ct_var_ref {
   string_ref key;
   std::uint32_t field_index = UINT32_MAX;
+  /** @brief key に '.' が含まれるか（add_var_ref 時に 1 回だけ計算） */
+  bool has_dot = false;
   /** @brief 比較演算子の RHS 整数値（emit_if_eq/ne 等で使用） */
   int compare_rhs = 0;
   /** @brief compare_rhs が有効かどうか */
@@ -85,6 +87,12 @@ struct ct_bytecode {
   error_ctx error{};
 };
 
+constexpr bool ct_string_ref_has_dot(string_ref key) noexcept {
+  for (std::size_t i = 0; i < key.size; ++i)
+    if (key.data[i] == '.') return true;
+  return false;
+}
+
 template <typename Bytecode>
 struct ct_bytecode_builder {
   Bytecode& bc;
@@ -105,9 +113,12 @@ struct ct_bytecode_builder {
   constexpr std::uint32_t add_var_ref(string_ref key, std::uint32_t field_index, std::uint8_t root_fb = root_fb_none,
                                       bool explicit_root = false) {
     auto idx = static_cast<std::uint32_t>(bc.var_ref_count);
-    bc.var_refs[bc.var_ref_count] = {key, field_index};
-    bc.var_refs[bc.var_ref_count].root_fallback = root_fb;
-    bc.var_refs[bc.var_ref_count].is_explicit_root = explicit_root;
+    auto& r  = bc.var_refs[bc.var_ref_count];
+    r.key = key;
+    r.field_index = field_index;
+    r.has_dot = ct_string_ref_has_dot(key);
+    r.root_fallback = root_fb;
+    r.is_explicit_root = explicit_root;
     ++bc.var_ref_count;
     return idx;
   }
@@ -116,8 +127,13 @@ struct ct_bytecode_builder {
   constexpr std::uint32_t add_var_ref_cmp(string_ref key, std::uint32_t field_index, int compare_rhs,
                                           std::uint8_t root_fb = root_fb_none) {
     auto idx = static_cast<std::uint32_t>(bc.var_ref_count);
-    bc.var_refs[bc.var_ref_count] = {key, field_index, compare_rhs, /*has_compare_rhs=*/true};
-    bc.var_refs[bc.var_ref_count].root_fallback = root_fb;
+    auto& r  = bc.var_refs[bc.var_ref_count];
+    r.key = key;
+    r.field_index = field_index;
+    r.has_dot = ct_string_ref_has_dot(key);
+    r.compare_rhs = compare_rhs;
+    r.has_compare_rhs = true;
+    r.root_fallback = root_fb;
     ++bc.var_ref_count;
     return idx;
   }
@@ -129,6 +145,7 @@ struct ct_bytecode_builder {
     auto& r  = bc.var_refs[bc.var_ref_count];
     r.key = key;
     r.field_index = field_index;
+    r.has_dot = ct_string_ref_has_dot(key);
     r.compare_rhs_float = compare_rhs_float;
     r.has_compare_rhs_float = true;
     r.root_fallback = root_fb;
@@ -144,6 +161,7 @@ struct ct_bytecode_builder {
     auto& r  = bc.var_refs[bc.var_ref_count];
     r.key = key;
     r.field_index = field_index;
+    r.has_dot = ct_string_ref_has_dot(key);
     r.compare_rhs_str = compare_rhs_str;
     r.has_compare_rhs_str = true;
     r.compare_rhs_is_var = is_var;
@@ -192,7 +210,7 @@ bytecode to_bytecode(ct_bytecode<N, PoolN, LitN> const& ct) {
     bc_var_ref ref;
     ref.key.assign(ct.var_refs[i].key.data, ct.var_refs[i].key.size);
     ref.field_index = ct.var_refs[i].field_index;
-    ref.has_dot = (ref.key.find('.') != std::string::npos);
+    ref.has_dot = ct.var_refs[i].has_dot;
     ref.is_explicit_root = ct.var_refs[i].is_explicit_root;
     ref.special = ref.is_explicit_root ? special_var_kind::none : classify_special_var(ref.key);
     ref.is_loop_parent = !ref.is_explicit_root && ref.key.starts_with("loop.parent.");

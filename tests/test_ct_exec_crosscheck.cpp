@@ -56,6 +56,18 @@ TEST_CASE("ct_exec cross-check: simple templates (unrolled path)", "[ct_exec][cr
   CROSSCHECK("{{name}} {{{name}}} {{& name}}");
 }
 
+TEST_CASE("ct_exec cross-check: ct_var_ref has_dot precomputed", "[ct_exec][crosscheck]") {
+  using D = injamm::detail::nttp_render_data<injamm::fixed_string{"{{name}}{{loop.parent.name}}"}, false, false, CrossData>;
+  static_assert(D::ct_bc.var_ref_count == 2);
+  static_assert(!D::ct_bc.var_refs[0].has_dot);
+  static_assert(D::ct_bc.var_refs[1].has_dot);
+
+  auto d = make_data();
+  auto r = injamm::render<injamm::fixed_string{"{{name}}{{root.name}}"}>(d);
+  REQUIRE(r.has_value());
+  CHECK(*r == "AliceAlice");
+}
+
 TEST_CASE("ct_exec cross-check: complex templates (VM fallback)", "[ct_exec][crosscheck]") {
   auto d = make_data();
 
