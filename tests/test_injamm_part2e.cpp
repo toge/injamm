@@ -346,7 +346,8 @@ TEST_CASE("section filter chain contiguous window matches reference", "[section]
   std::vector<FilterSpec> variants = {
       {FilterKind::take, 0},       {FilterKind::take, 2},         {FilterKind::skip, 2},        {FilterKind::skip, 99}, {FilterKind::take_last, 2},
       {FilterKind::take_last, 99}, {FilterKind::skip_last, 2},    {FilterKind::skip_last, 99},  {FilterKind::reverse},  {FilterKind::stride, 2, 1},
-      {FilterKind::stride, 0, 1},  {FilterKind::join, 0, 0, "-"}, {FilterKind::join, 0, 0, ""},
+      {FilterKind::stride, 1, 1000}, {FilterKind::stride, 3, 0}, {FilterKind::stride, 2, 3},  {FilterKind::stride, 0, 1},
+      {FilterKind::join, 0, 0, "-"}, {FilterKind::join, 0, 0, ""},
   };
   SectionFilterData5 data;
   for (auto const& op : variants)
@@ -366,4 +367,11 @@ TEST_CASE("section filter chain contiguous window matches reference", "[section]
   SectionFilterData5 empty;
   empty.items.clear();
   check_filter_window_chain({{FilterKind::take, 2}, {FilterKind::reverse}}, empty);
+
+  SectionFilterData5 large;
+  large.items.resize(10000);
+  for (std::size_t i = 0; i < large.items.size(); ++i) large.items[i] = static_cast<int>(i);
+  check_filter_window_chain({{FilterKind::stride, 1, 1000}}, large);
+  check_filter_window_chain({{FilterKind::reverse}, {FilterKind::stride, 1, 1000}, {FilterKind::skip, 1}}, large);
+  check_filter_window_chain({{FilterKind::stride, 2, 3}, {FilterKind::reverse}, {FilterKind::take, 4}}, large);
 }
