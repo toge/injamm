@@ -1,8 +1,11 @@
 #include "injamm.hpp"
+#include <algorithm>
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
 #include <climits>
 #include <forward_list>
+#include <memory>
+#include <string>
 #include <glaze/glaze.hpp>
 #include <map>
 #include <optional>
@@ -431,6 +434,93 @@ TEST_CASE("ct_partial_render_nested_inner_via_runtime_name", "[injamm][ct][parti
   // 存在しない nested 名 → エラー
   auto nope = injamm::render_partial<tmpl>(user, "nope");
   REQUIRE_FALSE(nope.has_value());
+}
+
+TEST_CASE("promote_nested_partials_dedup_order_and_local", "[injamm][ct][partial]") {
+  using namespace injamm::detail;
+
+  auto const first_marker  = std::make_shared<bytecode>();
+  auto const second_marker = std::make_shared<bytecode>();
+  auto const local_marker  = std::make_shared<bytecode>();
+
+  std::vector<partial_entry> entries;
+  entries.reserve(1);
+  for (int i = 0; i < 16; ++i) {
+    auto child = std::make_shared<bytecode>();
+    child->partial_entries.push_back({"n" + std::to_string(i), nullptr, false});
+    entries.push_back({"p" + std::to_string(i), std::move(child), false});
+  }
+  entries[0].bc->partial_entries.push_back({"dup", first_marker, false});
+  entries[1].bc->partial_entries.push_back({"dup", second_marker, false});
+  entries[2].bc->partial_entries.push_back({"local_only", local_marker, true});
+
+  promote_nested_partials(entries);
+  REQUIRE(entries.size() == 33);
+  CHECK(entries[16].name == "n0");
+  CHECK(entries[17].name == "dup");
+  CHECK(entries[17].bc == first_marker);
+  CHECK(entries[18].name == "n1");
+  CHECK(entries[32].name == "n15");
+  CHECK(std::none_of(entries.begin(), entries.end(), [](auto const& e) { return e.name == "local_only"; }));
+
+  // 閾値未満（線形経路）でも同じ重複判定・local 除外になる
+  std::vector<partial_entry> small;
+  auto                       parent = std::make_shared<bytecode>();
+  parent->partial_entries.push_back({"dup", first_marker, false});
+  parent->partial_entries.push_back({"dup", second_marker, false});
+  parent->partial_entries.push_back({"local_only", local_marker, true});
+  small.push_back({"p", parent, false});
+  promote_nested_partials(small);
+  REQUIRE(small.size() == 2);
+  CHECK(small[1].name == "dup");
+  CHECK(small[1].bc == first_marker);
+
+  // 閾値の途中跨ぎ（15 件からネスト昇格で 16 件以上になる経路）
+  std::vector<partial_entry> crossing;
+  auto                       crossing_first = std::make_shared<bytecode>();
+  crossing_first->partial_entries.push_back({"a", first_marker, false});
+  crossing_first->partial_entries.push_back({"b", second_marker, false});
+  crossing.push_back({"q0", crossing_first, false});
+  auto crossing_second = std::make_shared<bytecode>();
+  crossing_second->partial_entries.push_back({"a", local_marker, false});
+  crossing_second->partial_entries.push_back({"local_cross", local_marker, true});
+  crossing.push_back({"q1", crossing_second, false});
+  for (int i = 2; i < 15; ++i) crossing.push_back({"q" + std::to_string(i), nullptr, false});
+  promote_nested_partials(crossing);
+  REQUIRE(crossing.size() == 17);
+  CHECK(crossing[15].name == "a");
+  CHECK(crossing[15].bc == first_marker);
+  CHECK(crossing[16].name == "b");
+  CHECK(std::none_of(crossing.begin(), crossing.end(), [](auto const& e) { return e.name == "local_cross"; }));
+}
+
+TEST_CASE("ct_partialdef_in_section_preserves_following_content", "[injamm][ct][partial]") {
+  CtUsersData data{};
+  data.users.push_back(CtUser{"Bob", 25});
+  data.users.push_back(CtUser{"Charlie", 35});
+
+  auto constexpr plain = injamm::fixed_string("{{#users}}{{#partialdef p}}P{{/partialdef}}tail{{/users}}");
+  auto           r1    = injamm::render<plain>(data);
+  REQUIRE(r1.has_value());
+  CHECK(*r1 == "tailtail");
+
+  auto constexpr now = injamm::fixed_string("{{#users}}{{#partialdef p now}}P{{/partialdef}}tail{{/users}}");
+  auto           r2  = injamm::render<now>(data);
+  REQUIRE(r2.has_value());
+  CHECK(*r2 == "PtailPtail");
+
+  auto constexpr with_comment = injamm::fixed_string("{{#users}}{{#partialdef p}}P{{/partialdef}}{# c #}tail{{/users}}");
+  auto           r3           = injamm::render<with_comment>(data);
+  REQUIRE(r3.has_value());
+  CHECK(*r3 == "tailtail");
+}
+
+TEST_CASE("ct_partialdef_trim_blocks_prescan_reuse", "[injamm][ct][partial]") {
+  CtUser user{"Alice", 30};
+  auto constexpr tmpl = injamm::fixed_string("{{#partialdef p}}\nP\n{{/partialdef}}\ntail");
+  auto r              = injamm::render<tmpl, true, false>(user);
+  REQUIRE(r.has_value());
+  CHECK(*r == "tail");
 }
 
 TEST_CASE("ct_partial_render_nested_deep", "[injamm][ct][partial]") {

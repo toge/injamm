@@ -687,17 +687,7 @@ namespace detail {
       // ネストした partial 定義（コンパイラ内で抽出される）を bc.partial_entries に昇格させる。
       // これにより render_partial(t, "inner") で nttp_partial_bytecode_holder のキャッシュから
       // アクセス可能になる。
-      for (std::size_t ei = 0; ei < bc.partial_entries.size(); ++ei) {
-        auto const& entry = bc.partial_entries[ei];
-        if (!entry.bc) continue;
-        for (auto const& nested : entry.bc->partial_entries) {
-          if (nested.local) continue;
-          auto dup = std::find_if(bc.partial_entries.begin(), bc.partial_entries.end(),
-                                  [&](auto const& e) { return e.name == nested.name; });
-          if (dup == bc.partial_entries.end())
-            bc.partial_entries.push_back(nested);
-        }
-      }
+      promote_nested_partials(bc.partial_entries);
       // 外部レジストリ（ct_partials<...>）から、未定義の {{> }} 参照を名前解決して差し込む
       if constexpr (Data::partial_set::count > 0) {
         auto const& ext = detail::ct_partial_entries_trait<T, typename Data::partial_set>::get();

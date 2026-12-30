@@ -1,9 +1,11 @@
 #pragma once
 #include "detail/append_guard.hpp"
 
+#include <algorithm>
 #include <array>
 #include <string_view>
 #include <type_traits>
+#include <unordered_set>
 
 #include "bytecode.hpp"
 #include "compare_ops.hpp"
@@ -14,6 +16,34 @@
 // enum_io.hpp が enum_name_to_int と serialize_enum を提供する
 
 namespace injamm::detail {
+
+/**
+ * @brief ネストした partial 定義を親の partial_entries へ昇格させる
+ *
+ * @details local partial は除外し、同名 partial は先に登録されたものを優先する。
+ *          登録件数が閾値以上なら重複判定をローカル unordered_set で O(1) 化する。
+ */
+inline void promote_nested_partials(std::vector<partial_entry>& entries) {
+  constexpr std::size_t           linear_threshold = 16;
+  std::unordered_set<std::string> seen;
+  bool                            use_seen = false;
+  for (std::size_t ei = 0; ei < entries.size(); ++ei) {
+    auto const bc = entries[ei].bc;  // push_back による再確保後も安全なよう共有する
+    if (!bc) continue;
+    for (auto const& nested : bc->partial_entries) {
+      if (nested.local) continue;
+      if (!use_seen && entries.size() >= linear_threshold) {
+        seen.reserve(entries.size() * 2);
+        for (auto const& e : entries) seen.insert(e.name);
+        use_seen = true;
+      }
+      bool const duplicate = use_seen
+        ? !seen.insert(nested.name).second
+        : std::find_if(entries.begin(), entries.end(), [&](auto const& e) { return e.name == nested.name; }) != entries.end();
+      if (!duplicate) entries.push_back(nested);
+    }
+  }
+}
 
 /**
  * @brief コンパイル時コンテキスト型追跡用の型消去オペレーション
@@ -1861,17 +1891,7 @@ class bc_compiler {
       bc_.partial_entries[entry_base + idx].bc = std::make_shared<bytecode>(std::move(partial_bc));
     }
 
-    for (std::size_t ei = 0; ei < bc_.partial_entries.size(); ++ei) {
-      auto const& entry = bc_.partial_entries[ei];
-      if (!entry.bc) continue;
-      for (auto const& nested : entry.bc->partial_entries) {
-        if (nested.local) continue;
-        auto dup = std::find_if(bc_.partial_entries.begin(), bc_.partial_entries.end(),
-                                [&](auto const& e) { return e.name == nested.name; });
-        if (dup == bc_.partial_entries.end())
-          bc_.partial_entries.push_back(nested);
-      }
-    }
+    promote_nested_partials(bc_.partial_entries);
 
   }
 
