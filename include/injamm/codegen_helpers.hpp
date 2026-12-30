@@ -1766,11 +1766,12 @@ inline bool codegen_cased_view_aliases_string(std::string const& out, std::strin
 
 template <bool Upper, bool Raw, class Buffer>
 inline void codegen_append_cased_view(Buffer& out, std::string_view sv) {
+  if (sv.empty()) return;
   if constexpr (std::same_as<Buffer, std::string>) {
     /** resize_and_overwrite は再確保で入力 view を無効化し得る。また esc 区切りの
      *  追記ループ（Raw == false、256B 以下）も out.append が SSO/再確保で入力を
      *  無効化し得るため、エイリアス時は入力全体を複製してから追記する。 */
-    if ((!Raw || sv.size() > 256) && codegen_cased_view_aliases_string(out, sv)) {
+    if (codegen_cased_view_aliases_string(out, sv)) {
       std::string const copy(sv);
       codegen_append_cased_view<Upper, Raw>(out, std::string_view{copy});
       return;
@@ -1778,23 +1779,21 @@ inline void codegen_append_cased_view(Buffer& out, std::string_view sv) {
   }
   if constexpr (Raw) {
     if constexpr (std::same_as<Buffer, std::string>) {
-      if (sv.size() > 256) {
-        auto const base = out.size();
-        out.resize_and_overwrite(base + sv.size(), [&](char* p, std::size_t) -> std::size_t {
-          codegen_copy_cased<Upper>(sv.data(), p + base, sv.size());
-          return base + sv.size();
-        });
-        return;
+      auto const base = out.size();
+      out.resize_and_overwrite(base + sv.size(), [&](char* p, std::size_t) -> std::size_t {
+        codegen_copy_cased<Upper>(sv.data(), p + base, sv.size());
+        return base + sv.size();
+      });
+    } else {
+      char        buf[256];
+      std::size_t pos = 0;
+      while (pos < sv.size()) {
+        std::size_t const remaining = sv.size() - pos;
+        std::size_t const chunk     = remaining < 256 ? remaining : 256;
+        codegen_copy_cased<Upper>(sv.data() + pos, buf, chunk);
+        out.append(buf, chunk);
+        pos += chunk;
       }
-    }
-    char        buf[256];
-    std::size_t pos = 0;
-    while (pos < sv.size()) {
-      std::size_t const remaining = sv.size() - pos;
-      std::size_t const chunk     = remaining < 256 ? remaining : 256;
-      codegen_copy_cased<Upper>(sv.data() + pos, buf, chunk);
-      out.append(buf, chunk);
-      pos += chunk;
     }
     return;
   }
