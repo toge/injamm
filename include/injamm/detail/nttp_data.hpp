@@ -784,13 +784,19 @@ namespace detail {
     return result;
   }
 
+  /** @brief 指定 partial の推移的 closure を 1 回だけ計算して保持するキャッシュ */
+  template <typename Data, auto PartialName>
+  struct nttp_partial_closure_data {
+    static constexpr auto closure = compute_partial_closure(Data::parsed, Data::tmpl_sv, nttp_string_view(PartialName));
+  };
+
   // 指定 partial とその推移的依存だけをコンパイルし、それ以外を byte コードから捨てる。
   // fixed_string / FrozenString 両対応: nttp_string_view が橋渡しするため単一 auto テンプレートで足りる。
   template <typename Data, auto PartialName, typename T>
   detail::bytecode const& nttp_selected_partial_holder() {
     static auto const bc = [] {
-      constexpr auto target_sv = detail::nttp_string_view(PartialName);
-      constexpr auto closure = detail::compute_partial_closure(Data::parsed, Data::tmpl_sv, target_sv);
+      constexpr auto        target_sv = detail::nttp_string_view(PartialName);
+      constexpr auto const& closure   = nttp_partial_closure_data<Data, PartialName>::closure;
       detail::bytecode bc;
       if constexpr (!closure.found) {
         bc.error = error_ctx{0, error_code::unknown_key, target_sv};

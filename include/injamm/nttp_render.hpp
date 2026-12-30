@@ -467,8 +467,8 @@ template <fixed_string Tmpl, typename Reg, bool TrimBlocks = false, bool LstripB
 template <fixed_string Tmpl, fixed_string PartialName, std::same_as<bool> auto TrimBlocks = false, std::same_as<bool> auto LstripBlocks = false, typename T>
 [[nodiscard]] expected<std::string> render_partial(T const& value) {
   using D = detail::nttp_render_data<Tmpl, TrimBlocks != 0, LstripBlocks != 0, T>;
-  constexpr auto target_sv = detail::nttp_string_view(PartialName);
-  constexpr auto closure = detail::compute_partial_closure(D::parsed, D::tmpl_sv, target_sv);
+  using ClosureD = detail::nttp_partial_closure_data<D, PartialName>;
+  constexpr auto const& closure = ClosureD::closure;
   static_assert(closure.found, "injamm: {{#partialdef <PartialName>}} not found in the template.");
   if constexpr (D::ct_bc.error.ec != error_code::none)
     return std::unexpected(D::ct_bc.error);
@@ -482,8 +482,8 @@ template <fixed_string Tmpl, fixed_string PartialName, std::same_as<bool> auto T
   requires (detail::output_sink<Sink> && !std::same_as<std::remove_cvref_t<Sink>, std::string>)
 [[nodiscard]] expected<void> render_partial(T const& value, Sink& sink) {
   using D = detail::nttp_render_data<Tmpl, TrimBlocks != 0, LstripBlocks != 0, T>;
-  constexpr auto target_sv = detail::nttp_string_view(PartialName);
-  constexpr auto closure = detail::compute_partial_closure(D::parsed, D::tmpl_sv, target_sv);
+  using ClosureD = detail::nttp_partial_closure_data<D, PartialName>;
+  constexpr auto const& closure = ClosureD::closure;
   static_assert(closure.found, "injamm: {{#partialdef <PartialName>}} not found in the template.");
   if constexpr (D::ct_bc.error.ec != error_code::none)
     return std::unexpected(D::ct_bc.error);
@@ -558,8 +558,8 @@ template <auto Tmpl, fixed_string PartialName, std::same_as<bool> auto TrimBlock
   requires (!detail::is_fixed_string_type_v<decltype(Tmpl)>)
 [[nodiscard]] expected<std::string> render_partial(T const& value) {
   using D = detail::nttp_render_data<Tmpl, TrimBlocks != 0, LstripBlocks != 0, T>;
-  constexpr auto target_sv = detail::nttp_string_view(PartialName);
-  constexpr auto closure = detail::compute_partial_closure(D::parsed, D::tmpl_sv, target_sv);
+  using ClosureD = detail::nttp_partial_closure_data<D, PartialName>;
+  constexpr auto const& closure = ClosureD::closure;
   static_assert(closure.found, "injamm: {{#partialdef <PartialName>}} not found in the template.");
   if constexpr (D::ct_bc.error.ec != error_code::none)
     return std::unexpected(D::ct_bc.error);
@@ -582,8 +582,8 @@ template <auto Tmpl, fixed_string PartialName, std::same_as<bool> auto TrimBlock
             !std::same_as<std::remove_cvref_t<Sink>, std::string>)
 [[nodiscard]] expected<void> render_partial(T const& value, Sink& sink) {
   using D = detail::nttp_render_data<Tmpl, TrimBlocks != 0, LstripBlocks != 0, T>;
-  constexpr auto target_sv = detail::nttp_string_view(PartialName);
-  constexpr auto closure = detail::compute_partial_closure(D::parsed, D::tmpl_sv, target_sv);
+  using ClosureD = detail::nttp_partial_closure_data<D, PartialName>;
+  constexpr auto const& closure = ClosureD::closure;
   static_assert(closure.found, "injamm: {{#partialdef <PartialName>}} not found in the template.");
   if constexpr (D::ct_bc.error.ec != error_code::none)
     return std::unexpected(D::ct_bc.error);
@@ -600,8 +600,8 @@ template <auto Tmpl, auto PartialName, std::same_as<bool> auto TrimBlocks = fals
   requires (!detail::is_fixed_string_type_v<decltype(Tmpl)> && !detail::is_fixed_string_type_v<decltype(PartialName)>)
 [[nodiscard]] expected<std::string> render_partial(T const& value) {
   using D = detail::nttp_render_data<Tmpl, TrimBlocks != 0, LstripBlocks != 0, T>;
-  constexpr auto target_sv = detail::nttp_string_view(PartialName);
-  constexpr auto closure = detail::compute_partial_closure(D::parsed, D::tmpl_sv, target_sv);
+  using ClosureD = detail::nttp_partial_closure_data<D, PartialName>;
+  constexpr auto const& closure = ClosureD::closure;
   static_assert(closure.found, "injamm: {{#partialdef <PartialName>}} not found in the template.");
   if constexpr (D::ct_bc.error.ec != error_code::none)
     return std::unexpected(D::ct_bc.error);
@@ -624,8 +624,8 @@ template <auto Tmpl, auto PartialName, std::same_as<bool> auto TrimBlocks = fals
             detail::output_sink<Sink> && !std::same_as<std::remove_cvref_t<Sink>, std::string>)
 [[nodiscard]] expected<void> render_partial(T const& value, Sink& sink) {
   using D = detail::nttp_render_data<Tmpl, TrimBlocks != 0, LstripBlocks != 0, T>;
-  constexpr auto target_sv = detail::nttp_string_view(PartialName);
-  constexpr auto closure = detail::compute_partial_closure(D::parsed, D::tmpl_sv, target_sv);
+  using ClosureD = detail::nttp_partial_closure_data<D, PartialName>;
+  constexpr auto const& closure = ClosureD::closure;
   static_assert(closure.found, "injamm: {{#partialdef <PartialName>}} not found in the template.");
   if constexpr (D::ct_bc.error.ec != error_code::none)
     return std::unexpected(D::ct_bc.error);
