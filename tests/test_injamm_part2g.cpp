@@ -654,3 +654,109 @@ TEST_CASE("compare rhs precomputed cache and bytecode roundtrip", "[injamm][comp
     render_roundtrip(eng, d, "YN");
   }
 }
+
+/** @brief NTTP の to_bytecode キャッシュ・loop.parent RHS・root.X.size の往復 */
+TEST_CASE("compare rhs cache NTTP to_bytecode and parent/root size roundtrip", "[injamm][compare][bytecode_io][v7]") {
+  {
+    CmpWideData d;
+    d.items = {0, 1};
+    d.qty   = 2;
+    auto constexpr tmpl = injamm::fixed_string(
+        "{{#if umax == 18446744073709551615}}A{{else}}a{{/if}}"
+        "{{#if lmin == -9223372036854775808}}B{{else}}b{{/if}}"
+        "{{#if qty == root.items.size}}C{{else}}c{{/if}}"
+        "{{#items}}{{#if this == loop.index}}D{{else}}d{{/if}}{{/items}}");
+    auto ct_r = injamm::render<tmpl>(d);
+    REQUIRE(ct_r.has_value());
+    CHECK(*ct_r == "ABCDD");
+
+    using D = injamm::detail::nttp_render_data<tmpl, false, false, CmpWideData>;
+    auto bc = injamm::detail::to_bytecode(D::ct_bc);
+    bool saw_int64 = false, saw_uint64 = false, saw_loop = false, saw_size = false;
+    for (auto const& ref : bc.var_refs) {
+      if (ref.compare_rhs_kind == injamm::detail::compare_operand_kind::int64_literal &&
+          ref.compare_rhs_int64 == std::numeric_limits<long long>::min())
+        saw_int64 = true;
+      if (ref.compare_rhs_kind == injamm::detail::compare_operand_kind::uint64_literal &&
+          ref.compare_rhs_uint64 == std::numeric_limits<unsigned long long>::max())
+        saw_uint64 = true;
+      if (ref.compare_rhs_kind == injamm::detail::compare_operand_kind::loop_special &&
+          ref.compare_rhs_special == injamm::detail::special_var_kind::loop_index)
+        saw_loop = true;
+      if (ref.compare_rhs_is_size && ref.compare_rhs_root) saw_size = true;
+    }
+    CHECK(saw_int64);
+    CHECK(saw_uint64);
+    CHECK(saw_loop);
+    CHECK(saw_size);
+
+    auto eng = injamm::engine<CmpWideData>(std::move(bc));
+    auto direct = eng.render(d);
+    REQUIRE(direct.has_value());
+    CHECK(*direct == "ABCDD");
+    std::vector<std::uint8_t> bytes;
+    REQUIRE(injamm::save_bytecode(eng.get_bytecode(), bytes) == injamm::error_code::none);
+    auto loaded = injamm::load_bytecode<CmpWideData>(std::span<std::uint8_t const>{bytes});
+    REQUIRE(loaded.has_value());
+    auto from_loaded = injamm::engine<CmpWideData>(std::move(*loaded)).render(d);
+    REQUIRE(from_loaded.has_value());
+    CHECK(*from_loaded == "ABCDD");
+  }
+
+  {
+    RootLoopExplicitData d;
+    d.groups = {RootLoopOuterGroup{{RootLoopInnerItem{0}, RootLoopInnerItem{1}}}};
+    auto eng = injamm::engine<RootLoopExplicitData>(
+        "{{#groups}}{{#items}}{{#if tag == loop.parent.index}}Y{{else}}N{{/if}}{{/items}}{{/groups}}");
+    bool saw_parent = false;
+    for (auto const& ref : eng.get_bytecode().var_refs) {
+      if (ref.compare_rhs_kind == injamm::detail::compare_operand_kind::parent_loop_special &&
+          ref.compare_rhs_special == injamm::detail::special_var_kind::lp_index)
+        saw_parent = true;
+    }
+    CHECK(saw_parent);
+    auto direct = eng.render(d);
+    REQUIRE(direct.has_value());
+    CHECK(*direct == "YN");
+    std::vector<std::uint8_t> bytes;
+    REQUIRE(injamm::save_bytecode(eng.get_bytecode(), bytes) == injamm::error_code::none);
+    auto loaded = injamm::load_bytecode<RootLoopExplicitData>(std::span<std::uint8_t const>{bytes});
+    REQUIRE(loaded.has_value());
+    bool reloaded_parent = false;
+    for (auto const& ref : loaded->var_refs) {
+      if (ref.compare_rhs_kind == injamm::detail::compare_operand_kind::parent_loop_special &&
+          ref.compare_rhs_special == injamm::detail::special_var_kind::lp_index)
+        reloaded_parent = true;
+    }
+    CHECK(reloaded_parent);
+    auto from_loaded = injamm::engine<RootLoopExplicitData>(std::move(*loaded)).render(d);
+    REQUIRE(from_loaded.has_value());
+    CHECK(*from_loaded == "YN");
+  }
+
+  {
+    CmpWideData d;
+    d.qty = 2;
+    auto eng = injamm::engine<CmpWideData>("{{#if qty == root.items.size}}Y{{else}}N{{/if}}");
+    bool saw_root_size = false;
+    for (auto const& ref : eng.get_bytecode().var_refs) {
+      if (ref.compare_rhs_is_size && ref.compare_rhs_root) saw_root_size = true;
+    }
+    CHECK(saw_root_size);
+    auto direct = eng.render(d);
+    REQUIRE(direct.has_value());
+    CHECK(*direct == "Y");
+    std::vector<std::uint8_t> bytes;
+    REQUIRE(injamm::save_bytecode(eng.get_bytecode(), bytes) == injamm::error_code::none);
+    auto loaded = injamm::load_bytecode<CmpWideData>(std::span<std::uint8_t const>{bytes});
+    REQUIRE(loaded.has_value());
+    bool reloaded_root_size = false;
+    for (auto const& ref : loaded->var_refs) {
+      if (ref.compare_rhs_is_size && ref.compare_rhs_root) reloaded_root_size = true;
+    }
+    CHECK(reloaded_root_size);
+    auto from_loaded = injamm::engine<CmpWideData>(std::move(*loaded)).render(d);
+    REQUIRE(from_loaded.has_value());
+    CHECK(*from_loaded == "Y");
+  }
+}

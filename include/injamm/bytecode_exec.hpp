@@ -2921,9 +2921,11 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
             base_explicit_root = true;
           }
           auto const base_has_dot = (base_key.find('.') != std::string_view::npos);
+          /** ドット付き基底の field_index は先頭セグメント基準のため、束縛サブパス解決のヒントには使わない */
+          auto const base_field_index = base_has_dot ? UINT32_MAX : ref.compare_rhs_field_index;
           std::uint64_t rhs_sz = 0;
           auto rs = resolve_size_ref_key(
-              ex, base_key, ref.compare_rhs_field_index, base_has_dot,
+              ex, base_key, base_field_index, base_has_dot,
               base_explicit_root ? root_fb_proven : root_fb_unproven, base_explicit_root, false,
               rhs_hints, [&](std::uint64_t v) { rhs_sz = v; }, pc);
           if (!rs) return std::unexpected(rs.error());
