@@ -201,6 +201,100 @@ TEST_CASE("forward_list reverse take_last", "[section][filter]") {
   CHECK(*out3 == "N");
 }
 
+struct HoistChild {
+  std::vector<int> vals;
+};
+template <>
+struct glz::meta<HoistChild> {
+  static constexpr auto value = glz::object("vals", &HoistChild::vals);
+};
+
+/** @brief rbegin/rend を持たない map_like（bwd フォールバックの temp 経路を決定的に通す） */
+struct NoRbeginMap {
+  using key_type    = std::string;
+  using mapped_type = int;
+  using value_type  = std::pair<const std::string, int>;
+  std::map<std::string, int> data{{"a", 1}, {"b", 2}, {"c", 3}};
+  std::size_t                size() const noexcept { return data.size(); }
+  bool                       empty() const noexcept { return data.empty(); }
+  auto                       begin() const noexcept { return data.begin(); }
+  auto                       end() const noexcept { return data.end(); }
+};
+
+/** @brief rbegin/rend を持たない set_like（bwd フォールバックの temp 経路を決定的に通す） */
+struct NoRbeginSet {
+  using value_type = int;
+  std::set<int> data{1, 2, 3};
+  std::size_t   size() const noexcept { return data.size(); }
+  bool          empty() const noexcept { return data.empty(); }
+  auto          begin() const noexcept { return data.begin(); }
+  auto          end() const noexcept { return data.end(); }
+};
+
+struct HoistRefl {
+  int a{1};
+  int b{2};
+  int c{3};
+};
+template <>
+struct glz::meta<HoistRefl> {
+  static constexpr auto value = glz::object("a", &HoistRefl::a, "b", &HoistRefl::b, "c", &HoistRefl::c);
+};
+
+struct HoistSectionData {
+  std::map<std::string, int>          mp{{"a", 1}, {"b", 2}, {"c", 3}};
+  std::set<int>                       st{1, 2, 3};
+  std::forward_list<int>              fl{1, 2, 3};
+  std::map<std::string, HoistChild>   nested{{"x", {{1, 2}}}, {"y", {{3}}}};
+  std::map<std::string, int>          empty_mp{};
+  NoRbeginMap                         nordmap{};
+  NoRbeginSet                         nordset{};
+  HoistRefl                           refl{};
+};
+template <>
+struct glz::meta<HoistSectionData> {
+  static constexpr auto value = glz::object("mp", &HoistSectionData::mp, "st", &HoistSectionData::st, "fl", &HoistSectionData::fl,
+                                            "nested", &HoistSectionData::nested, "empty_mp", &HoistSectionData::empty_mp,
+                                            "nordmap", &HoistSectionData::nordmap, "nordset", &HoistSectionData::nordset,
+                                            "refl", &HoistSectionData::refl);
+};
+
+TEST_CASE("section child_exec reuse parity for map/set/forward_list", "[injamm][section][hoist]") {
+  HoistSectionData d;
+  auto check = [&](std::string_view tmpl, std::string_view expected) {
+    auto r = injamm::engine<HoistSectionData>(std::string(tmpl)).render(d);
+    REQUIRE(r.has_value());
+    CHECK(*r == expected);
+  };
+  check("{{#mp}}{{loop.index}}/{{loop.size}}:{{loop.key}}={{this}};{{/mp}}", "0/3:a=1;1/3:b=2;2/3:c=3;");
+  check("{{#mp | reverse}}{{loop.index}}/{{loop.size}}:{{loop.key}}={{this}};{{/mp}}", "0/3:c=3;1/3:b=2;2/3:a=1;");
+  check("{{#mp}}{{#if loop.index == 1}}{{#continue}}{{/if}}{{loop.key}}{{/mp}}", "ac");
+  check("{{#mp | join(\"|\")}}{{loop.key}}={{this}}{{/mp}}", "a=1|b=2|c=3");
+  check("{{#mp}}[{{mp}}]{{/mp}}", "[1][2][3]");
+  check("{{#mp | take(0)}}X{{/mp}}", "");
+  check("{{#empty_mp}}X{{/empty_mp}}", "");
+  check("{{^empty_mp}}E{{/empty_mp}}", "E");
+  check("{{#st}}{{loop.index}}/{{loop.size}}:{{this}};{{/st}}", "0/3:1;1/3:2;2/3:3;");
+  check("{{#st | reverse}}{{loop.index}}/{{loop.size}}:{{this}};{{/st}}", "0/3:3;1/3:2;2/3:1;");
+  check("{{#st | join(\",\")}}{{this}}{{/st}}", "1,2,3");
+  check("{{#st}}[{{st}}]{{/st}}", "[1][2][3]");
+  check("{{#st | take(0)}}X{{/st}}", "");
+  check("{{#fl}}{{loop.index}}/{{loop.size}}:{{this}};{{/fl}}", "0/3:1;1/3:2;2/3:3;");
+  check("{{#fl | reverse | take(2)}}{{loop.index}}/{{loop.size}}:{{this}};{{/fl}}", "0/2:3;1/2:2;");
+  check("{{#fl}}{{#if loop.index == 1}}{{#continue}}{{/if}}{{this}}{{/fl}}", "13");
+  check("{{#fl}}[{{fl}}]{{/fl}}", "[1][2][3]");
+  check("{{#nested}}{{#vals}}{{loop.parent.key}}:{{nested.vals.size}}/{{this}};{{/vals}}{{/nested}}",
+        "x:2/1;x:2/2;y:1/3;");
+  check("{{#nordmap | reverse}}{{loop.key}}={{this}};{{/nordmap}}", "c=3;b=2;a=1;");
+  check("{{#nordmap | take(0)}}X{{/nordmap}}", "");
+  check("{{#nordset | reverse}}{{this}};{{/nordset}}", "3;2;1;");
+  check("{{#nordset | take(0)}}X{{/nordset}}", "");
+  check("{{#refl | reverse | join(\",\")}}{{this}}{{/refl}}", "3,2,1");
+  check("{{#refl}}{{#if loop.index == 1}}{{#continue}}{{/if}}{{loop.key}}={{this}};{{/refl}}", "a=1;c=3;");
+  check("{{#refl}}{{loop.index}}{{#if loop.index == 1}}{{#break}}{{/if}},{{/refl}}", "0,1");
+  check("{{#refl | take(0)}}X{{/refl}}", "");
+}
+
 TEST_CASE("forward_list size placeholder", "[injamm][size]") {
   FlIntData d;
   auto out = injamm::engine<FlIntData>("{{fl.size}}").render(d);

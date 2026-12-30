@@ -1502,155 +1502,191 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
           if (!r2) return r2;
         }
       } else if constexpr (ct_is_map_like<FT>) {
-        if (!field.empty()) is_falsy = false;
+        if (field.empty()) return {};
+        is_falsy = false;
         auto const sz = static_cast<std::uint32_t>(field.size());
         auto w = fold_section_ops(ref);
         auto count = kept_count(ref, sz);
+        if (count == 0) return {};
+        std::string* shared = ex.filtered_shared_ ? ex.filtered_shared_ : &ex.filtered_scratch_;
         bc_loop_state ls;
         ls.parent = ex.loop_;
         ls.count = count;
+        using val_t = std::remove_cvref_t<typename FT::mapped_type>;
+        bind_loop_elem_init<val_t>(ls, ref.key);
         std::uint32_t emitted = 0;
         /** join あり: 本体出力を一時バッファに受けて「描画出力の間だけ」区切りを挟む
          *  （vector_like 分岐と同一規則。末尾 continue 時に trailing delimiter を残さない） */
         std::optional<std::string> join_scratch;
         if (w.has_join) join_scratch.emplace();
         bool rendered_any = false;
-        auto visit = [&](auto const& k, auto const& v) -> std::expected<void, error_ctx> {
-          if (emitted >= count) return {};
-          ls.continue_flag = false; /**< map 分岐は join/non-join とも訪問ごとに continue をリセット */
-          ls.key = std::string_view{k};
-          using val_t = std::remove_cvref_t<decltype(v)>;
-          bind_loop_elem(ls, ref.key, &v);
-          if (w.has_join) {
-            join_scratch->clear();
-            bc_executor<val_t, RootT, std::string> child_exec(ex.bc_, v, ex.root_value_, &ls, *join_scratch, ex.filtered_shared_ ? ex.filtered_shared_ : &ex.filtered_scratch_);
-            auto r2 = child_exec.execute_impl(pc + 1, body_end - 1);
-            if (!r2) return r2;
-            /** continue した要素は出力も区切りも破棄する（非空出力の間だけ区切りを挟む） */
-            if (!ls.continue_flag && !join_scratch->empty()) {
-              if (rendered_any) {
-                if (!hot_append(ex.out_, w.join_sep)) return std::unexpected(error_ctx{.position = pc, .ec = error_code::out_of_memory});
+        auto run_loop = [&](auto& child_exec, std::string* js) -> std::expected<void, error_ctx> {
+          auto visit = [&](auto const& k, auto const& v) -> std::expected<void, error_ctx> {
+            if (emitted >= count) return {};
+            ls.continue_flag = false; /**< map 分岐は join/non-join とも訪問ごとに continue をリセット */
+            ls.key = std::string_view{k};
+            ls.binding_elem = &v;
+            child_exec.set_value(v);
+            if (js) {
+              js->clear();
+              auto r2 = child_exec.execute_impl(pc + 1, body_end - 1);
+              if (!r2) return r2;
+              /** continue した要素は出力も区切りも破棄する（非空出力の間だけ区切りを挟む） */
+              if (!ls.continue_flag && !js->empty()) {
+                if (rendered_any) {
+                  if (!hot_append(ex.out_, w.join_sep)) return std::unexpected(error_ctx{.position = pc, .ec = error_code::out_of_memory});
+                }
+                if (!hot_append(ex.out_, *js)) return std::unexpected(error_ctx{.position = pc, .ec = error_code::out_of_memory});
+                rendered_any = true;
               }
-              if (!hot_append(ex.out_, *join_scratch)) return std::unexpected(error_ctx{.position = pc, .ec = error_code::out_of_memory});
-              rendered_any = true;
+              ++emitted;
+              ++ls.index;
+              return {};
             }
-            ++emitted;
-            ++ls.index;
-            return {};
-          }
-          bc_executor<val_t, RootT, Sink> child_exec(ex.bc_, v, ex.root_value_, &ls, ex.out_, ex.filtered_shared_ ? ex.filtered_shared_ : &ex.filtered_scratch_);
-          auto r2 = child_exec.execute_impl(pc + 1, body_end - 1);
-          if (r2) { ++emitted; ++ls.index; }
-          return r2;
-        };
-        std::expected<void, error_ctx> map_res{};
-        if (w.bwd) {
-          if constexpr (requires { field.rbegin(); field.rend(); }) {
-            auto r_it = field.rbegin();
-            std::uint32_t pos = sz;
-            while (r_it != field.rend() && pos > 0 && map_res && !ls.break_flag && emitted < count) {
-              --pos;
-              if (!kept(ref, pos, sz)) {
+            auto r2 = child_exec.execute_impl(pc + 1, body_end - 1);
+            if (r2) { ++emitted; ++ls.index; }
+            return r2;
+          };
+          std::expected<void, error_ctx> map_res{};
+          if (w.bwd) {
+            if constexpr (requires { field.rbegin(); field.rend(); }) {
+              auto r_it = field.rbegin();
+              std::uint32_t pos = sz;
+              while (r_it != field.rend() && pos > 0 && map_res && !ls.break_flag && emitted < count) {
+                --pos;
+                if (!kept(ref, pos, sz)) {
+                  ++r_it;
+                  continue;
+                }
+                map_res = visit(r_it->first, r_it->second);
+                if (!map_res || ls.break_flag) break;
                 ++r_it;
-                continue;
               }
-              map_res = visit(r_it->first, r_it->second);
-              if (!map_res || ls.break_flag) break;
-              ++r_it;
+            } else {
+              /** move-only 要素をコピーしないため、pair ではなくイテレータを実体化する */
+              std::vector<decltype(field.begin())> temp;
+              temp.reserve(sz);
+              for (auto cit = field.begin(); cit != field.end(); ++cit) temp.push_back(cit);
+              for (std::uint32_t pos = sz; pos > 0 && map_res && !ls.break_flag && emitted < count;) {
+                --pos;
+                if (!kept(ref, pos, sz)) continue;
+                auto const& kv = *temp[pos];
+                map_res = visit(kv.first, kv.second);
+              }
             }
           } else {
-            /** move-only 要素をコピーしないため、pair ではなくイテレータを実体化する */
-            std::vector<decltype(field.begin())> temp;
-            for (auto cit = field.begin(); cit != field.end(); ++cit) temp.push_back(cit);
-            for (std::uint32_t pos = sz; pos > 0 && map_res && !ls.break_flag && emitted < count;) {
-              --pos;
-              if (!kept(ref, pos, sz)) continue;
-              auto const& kv = *temp[pos];
-              map_res = visit(kv.first, kv.second);
+            std::uint32_t pos = 0;
+            for (auto const& [k, v] : field) {
+              if (pos >= sz) break;
+              if (!kept(ref, pos, sz)) { ++pos; continue; }
+              ++pos;
+              map_res = visit(k, v);
+              if (!map_res || ls.break_flag) break;
             }
           }
+          return map_res;
+        };
+        if (w.has_join) {
+          bc_executor<val_t, RootT, std::string> child_exec(ex.bc_, ex.root_value_, &ls, *join_scratch, shared);
+          auto r = run_loop(child_exec, &*join_scratch);
+          if (!r) return r;
         } else {
-          std::uint32_t pos = 0;
-          for (auto const& [k, v] : field) {
-            if (pos >= sz) break;
-            if (!kept(ref, pos, sz)) { ++pos; continue; }
-            ++pos;
-            map_res = visit(k, v);
-            if (!map_res || ls.break_flag) break;
-          }
+          bc_executor<val_t, RootT, Sink> child_exec(ex.bc_, ex.root_value_, &ls, ex.out_, shared);
+          auto r = run_loop(child_exec, nullptr);
+          if (!r) return r;
         }
-        if (!map_res) return map_res;
       } else if constexpr (ct_is_set_like<FT>) {
-        if (!field.empty()) is_falsy = false;
+        if (field.empty()) return {};
+        is_falsy = false;
         using elem_t = typename FT::value_type;
         auto const sz = static_cast<std::uint32_t>(field.size());
         auto w = fold_section_ops(ref);
         auto count = kept_count(ref, sz);
+        if (count == 0) return {};
+        std::string* shared = ex.filtered_shared_ ? ex.filtered_shared_ : &ex.filtered_scratch_;
         bc_loop_state ls;
         ls.parent = ex.loop_;
         ls.count = count;
+        bind_loop_elem_init<elem_t>(ls, ref.key);
         std::uint32_t emitted = 0;
         /** join あり: 本体出力を一時バッファに受けて「描画出力の間だけ」区切りを挟む（vector_like 分岐と同一規則） */
         std::optional<std::string> join_scratch;
         if (w.has_join) join_scratch.emplace();
         bool rendered_any = false;
-        auto run_elem = [&](auto const& elem) -> std::expected<void, error_ctx> {
-          if (w.has_join) {
-            join_scratch->clear();
-            bc_executor<elem_t, RootT, std::string> child_exec(ex.bc_, elem, ex.root_value_, &ls, *join_scratch, ex.filtered_shared_ ? ex.filtered_shared_ : &ex.filtered_scratch_);
-            auto r2 = child_exec.execute_impl(pc + 1, body_end - 1);
-            if (!r2) return r2;
-            /** continue した要素は出力も区切りも破棄する（非空出力の間だけ区切りを挟む） */
-            if (!ls.continue_flag && !join_scratch->empty()) {
-              if (rendered_any) {
-                if (!hot_append(ex.out_, w.join_sep)) return std::unexpected(error_ctx{.position = pc, .ec = error_code::out_of_memory});
-              }
-              if (!hot_append(ex.out_, *join_scratch)) return std::unexpected(error_ctx{.position = pc, .ec = error_code::out_of_memory});
-              rendered_any = true;
-            }
-            return {};
-          }
-          bc_executor<elem_t, RootT, Sink> child_exec(ex.bc_, elem, ex.root_value_, &ls, ex.out_, ex.filtered_shared_ ? ex.filtered_shared_ : &ex.filtered_scratch_);
-          return child_exec.execute_impl(pc + 1, body_end - 1);
-        };
-        if (w.bwd) {
-          if constexpr (requires { field.rbegin(); field.rend(); }) {
-            auto r_it = field.rbegin();
-            std::uint32_t pos = sz;
-            std::uint32_t visited = 0; /**< continue しても loop.index が重複しないよう訪問ごとに進める */
-            while (r_it != field.rend() && pos > 0 && emitted < count) {
-              --pos;
-              if (!kept(ref, pos, sz)) {
-                ++r_it;
-                continue;
-              }
-              elem_t const& elem = *r_it;
-              ls.index = visited++;
-              ls.continue_flag = false;
-              bind_loop_elem(ls, ref.key, &elem);
-              auto r2 = run_elem(elem);
+        auto run_loop = [&](auto& child_exec, std::string* js) -> std::expected<void, error_ctx> {
+          auto run_elem = [&](elem_t const& elem) -> std::expected<void, error_ctx> {
+            ls.binding_elem = &elem;
+            child_exec.set_value(elem);
+            if (js) {
+              js->clear();
+              auto r2 = child_exec.execute_impl(pc + 1, body_end - 1);
               if (!r2) return r2;
-              if (ls.continue_flag) {
-                ls.continue_flag = false;
-                ++r_it;
-                continue;
+              /** continue した要素は出力も区切りも破棄する（非空出力の間だけ区切りを挟む） */
+              if (!ls.continue_flag && !js->empty()) {
+                if (rendered_any) {
+                  if (!hot_append(ex.out_, w.join_sep)) return std::unexpected(error_ctx{.position = pc, .ec = error_code::out_of_memory});
+                }
+                if (!hot_append(ex.out_, *js)) return std::unexpected(error_ctx{.position = pc, .ec = error_code::out_of_memory});
+                rendered_any = true;
               }
-              if (ls.break_flag) break;
-              ++emitted;
-              ++r_it;
+              return {};
+            }
+            return child_exec.execute_impl(pc + 1, body_end - 1);
+          };
+          if (w.bwd) {
+            if constexpr (requires { field.rbegin(); field.rend(); }) {
+              auto r_it = field.rbegin();
+              std::uint32_t pos = sz;
+              std::uint32_t visited = 0; /**< continue しても loop.index が重複しないよう訪問ごとに進める */
+              while (r_it != field.rend() && pos > 0 && emitted < count) {
+                --pos;
+                if (!kept(ref, pos, sz)) {
+                  ++r_it;
+                  continue;
+                }
+                elem_t const& elem = *r_it;
+                ls.index = visited++;
+                ls.continue_flag = false;
+                auto r2 = run_elem(elem);
+                if (!r2) return r2;
+                if (ls.continue_flag) {
+                  ls.continue_flag = false;
+                  ++r_it;
+                  continue;
+                }
+                if (ls.break_flag) break;
+                ++emitted;
+                ++r_it;
+              }
+            } else {
+              /** move-only 要素をコピーしないため、要素ではなくイテレータを実体化する */
+              std::vector<decltype(field.begin())> temp;
+              temp.reserve(sz);
+              for (auto cit = field.begin(); cit != field.end(); ++cit) temp.push_back(cit);
+              std::uint32_t visited = 0; /**< continue しても loop.index が重複しないよう訪問ごとに進める */
+              for (std::uint32_t pos = sz; pos > 0 && emitted < count;) {
+                --pos;
+                if (!kept(ref, pos, sz)) continue;
+                elem_t const& elem = *temp[pos];
+                ls.index = visited++;
+                ls.continue_flag = false;
+                auto r2 = run_elem(elem);
+                if (!r2) return r2;
+                if (ls.continue_flag) { ls.continue_flag = false; continue; }
+                if (ls.break_flag) break;
+                ++emitted;
+              }
             }
           } else {
-            /** move-only 要素をコピーしないため、要素ではなくイテレータを実体化する */
-            std::vector<decltype(field.begin())> temp;
-            for (auto cit = field.begin(); cit != field.end(); ++cit) temp.push_back(cit);
+            std::uint32_t pos = 0;
             std::uint32_t visited = 0; /**< continue しても loop.index が重複しないよう訪問ごとに進める */
-            for (std::uint32_t pos = sz; pos > 0 && emitted < count;) {
-              --pos;
-              if (!kept(ref, pos, sz)) continue;
-              elem_t const& elem = *temp[pos];
+            for (auto const& elem_proxy : field) {
+              if (pos >= sz) break;
+              if (!kept(ref, pos, sz)) { ++pos; continue; }
+              ++pos;
+              elem_t const& elem = elem_proxy;
               ls.index = visited++;
               ls.continue_flag = false;
-              bind_loop_elem(ls, ref.key, &elem);
               auto r2 = run_elem(elem);
               if (!r2) return r2;
               if (ls.continue_flag) { ls.continue_flag = false; continue; }
@@ -1658,23 +1694,16 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
               ++emitted;
             }
           }
+          return {};
+        };
+        if (w.has_join) {
+          bc_executor<elem_t, RootT, std::string> child_exec(ex.bc_, ex.root_value_, &ls, *join_scratch, shared);
+          auto r = run_loop(child_exec, &*join_scratch);
+          if (!r) return r;
         } else {
-          std::uint32_t pos = 0;
-          std::uint32_t visited = 0; /**< continue しても loop.index が重複しないよう訪問ごとに進める */
-          for (auto const& elem_proxy : field) {
-            if (pos >= sz) break;
-            if (!kept(ref, pos, sz)) { ++pos; continue; }
-            ++pos;
-            elem_t const& elem = elem_proxy;
-            ls.index = visited++;
-            ls.continue_flag = false;
-            bind_loop_elem(ls, ref.key, &elem);
-            auto r2 = run_elem(elem);
-            if (!r2) return r2;
-            if (ls.continue_flag) { ls.continue_flag = false; continue; }
-            if (ls.break_flag) break;
-            ++emitted;
-          }
+          bc_executor<elem_t, RootT, Sink> child_exec(ex.bc_, ex.root_value_, &ls, ex.out_, shared);
+          auto r = run_loop(child_exec, nullptr);
+          if (!r) return r;
         }
       } else if constexpr (std::same_as<FT, std::string> || std::same_as<FT, std::string_view> || char_pointer_v<FT>) {
         if (!to_sv(field).empty()) {
@@ -1697,137 +1726,157 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
                 .custom_error_message = "single-pass range does not support reverse/take_last/skip_last"});
           }
         }
-        bc_loop_state ls;
-        ls.parent = ex.loop_;
-        ls.count = 0;
-        ls.index = 0;
         auto it = field.begin();
         auto end_field = field.end();
         if (!(it != end_field)) return {};
         is_falsy = false;
+        if constexpr (requires { field.size(); }) {
+          if (kept_count(ref, static_cast<std::uint32_t>(field.size())) == 0) return {};
+        }
+        bc_loop_state ls;
+        ls.parent = ex.loop_;
+        ls.count = 0;
+        ls.index = 0;
+        bind_loop_elem_init<elem_t>(ls, ref.key);
         auto w = fold_section_ops(ref);
+        std::string* shared = ex.filtered_shared_ ? ex.filtered_shared_ : &ex.filtered_scratch_;
         /** join あり: 本体出力を一時バッファに受けて「描画出力の間だけ」区切りを挟む（vector_like 分岐と同一規則） */
         std::optional<std::string> join_scratch;
         if (w.has_join) join_scratch.emplace();
         bool rendered_any = false;
-        auto run_elem = [&](auto const& elem) -> std::expected<void, error_ctx> {
-          if (w.has_join) {
-            join_scratch->clear();
-            bc_executor<elem_t, RootT, std::string> child_exec(ex.bc_, elem, ex.root_value_, &ls, *join_scratch, ex.filtered_shared_ ? ex.filtered_shared_ : &ex.filtered_scratch_);
-            auto r2 = child_exec.execute_impl(pc + 1, body_end - 1);
-            if (!r2) return r2;
-            /** continue した要素は出力も区切りも破棄する（非空出力の間だけ区切りを挟む） */
-            if (!ls.continue_flag && !join_scratch->empty()) {
-              if (rendered_any) {
-                if (!hot_append(ex.out_, w.join_sep)) return std::unexpected(error_ctx{.position = pc, .ec = error_code::out_of_memory});
-              }
-              if (!hot_append(ex.out_, *join_scratch)) return std::unexpected(error_ctx{.position = pc, .ec = error_code::out_of_memory});
-              rendered_any = true;
-            }
-            return {};
-          }
-          bc_executor<elem_t, RootT, Sink> child_exec(ex.bc_, elem, ex.root_value_, &ls, ex.out_, ex.filtered_shared_ ? ex.filtered_shared_ : &ex.filtered_scratch_);
-          return child_exec.execute_impl(pc + 1, body_end - 1);
-        };
-        if constexpr (single_pass) {
-          // 単一パス: 事前走査・逆順用のイテレータ実体化は行わず前方へ流す。
-          // take/skip/stride/join は先頭基準で畳み込めるが、総数は不明なため
-          // loop.size / loop.is_last は確定できない（旧ストリーミング経路と同じ近似）。
-          if constexpr (requires { field.size(); }) {
-            ls.count = kept_count(ref, static_cast<std::uint32_t>(field.size()));
-          } else {
-            ls.count = 999999u;
-          }
-          std::uint32_t emitted = 0;
-          std::uint32_t visited = 0; /**< continue しても loop.index が重複しないよう訪問ごとに進める */
-          std::uint32_t pos = 0;
-          while (it != end_field) {
-            auto const kr = kept_stream(ref, pos);
-            if (!kr.keep) {
-              if (kr.exhausted) break;
-              ++pos;
-              if (kept_stream(ref, pos).exhausted) break;
-              ++it;
-              continue;
-            }
-            elem_t const& elem = *it;
-            ls.index = visited++;
-            ls.continue_flag = false;
-            bind_loop_elem(ls, ref.key, &elem);
-            auto r2 = run_elem(elem);
-            if (!r2) return r2;
-            ++pos;
-            bool const exhausted = kept_stream(ref, pos).exhausted;
-            if (ls.continue_flag) {
-              ls.continue_flag = false;
-              if (exhausted) break;
-              ++it;
-              continue;
-            }
-            if (ls.break_flag) break;
-            ++emitted;
-            if (exhausted) break;
-            ++it;
-          }
-          ls.count = emitted;
-        } else {
-          /** size() を持たないコンテナ（std::forward_list 等）も AOT と同じウィンドウ計算が
-           * できるよう、begin()/end() で事前走査して要素数を数える（仮サイズ 999999 を使わない）。 */
-          auto const sz = [&]() -> std::uint32_t {
-            if constexpr (requires { field.size(); }) {
-              return static_cast<std::uint32_t>(field.size());
-            } else {
-              std::uint32_t n = 0;
-              for (auto cit = field.begin(); cit != field.end(); ++cit) ++n;
-              return n;
-            }
-          }();
-          auto count = kept_count(ref, sz);
-          ls.count = count;
-          if (w.bwd) {
-            /** 後方走査: 双方向イテレータが無いコンテナ（std::forward_list 等）は
-             *  move-only 要素をコピーしないようイテレータを実体化してから逆順に訪問する。 */
-            std::vector<decltype(it)> temp;
-            temp.reserve(sz);
-            for (auto cit = field.begin(); cit != field.end(); ++cit) temp.push_back(cit);
-            std::uint32_t emitted = 0;
-            std::uint32_t visited = 0; /**< continue しても loop.index が重複しないよう訪問ごとに進める */
-            auto pos = sz;
-            for (; pos > 0 && emitted < count;) {
-              --pos;
-              if (!kept(ref, pos, sz)) continue;
-              elem_t const& elem = *temp[pos];
-              ls.index = visited++;
-              ls.continue_flag = false;
-              bind_loop_elem(ls, ref.key, &elem);
-              auto r2 = run_elem(elem);
+        auto run_loop = [&](auto& child_exec, std::string* js) -> std::expected<void, error_ctx> {
+          auto run_elem = [&](elem_t const& elem) -> std::expected<void, error_ctx> {
+            ls.binding_elem = &elem;
+            child_exec.set_value(elem);
+            if (js) {
+              js->clear();
+              auto r2 = child_exec.execute_impl(pc + 1, body_end - 1);
               if (!r2) return r2;
-              if (ls.continue_flag) { ls.continue_flag = false; continue; }
-              if (ls.break_flag) break;
-              ++emitted;
+              /** continue した要素は出力も区切りも破棄する（非空出力の間だけ区切りを挟む） */
+              if (!ls.continue_flag && !js->empty()) {
+                if (rendered_any) {
+                  if (!hot_append(ex.out_, w.join_sep)) return std::unexpected(error_ctx{.position = pc, .ec = error_code::out_of_memory});
+                }
+                if (!hot_append(ex.out_, *js)) return std::unexpected(error_ctx{.position = pc, .ec = error_code::out_of_memory});
+                rendered_any = true;
+              }
+              return {};
             }
-            ls.count = emitted;
-          } else {
-            // forward
+            return child_exec.execute_impl(pc + 1, body_end - 1);
+          };
+          if constexpr (single_pass) {
+            // 単一パス: 事前走査・逆順用のイテレータ実体化は行わず前方へ流す。
+            // take/skip/stride/join は先頭基準で畳み込めるが、総数は不明なため
+            // loop.size / loop.is_last は確定できない（旧ストリーミング経路と同じ近似）。
+            if constexpr (requires { field.size(); }) {
+              ls.count = kept_count(ref, static_cast<std::uint32_t>(field.size()));
+            } else {
+              ls.count = 999999u;
+            }
             std::uint32_t emitted = 0;
-            std::uint32_t pos = 0;
             std::uint32_t visited = 0; /**< continue しても loop.index が重複しないよう訪問ごとに進める */
-            for (; it != end_field; ++it) {
-              if (pos >= sz) break;
-              if (!kept(ref, pos, sz)) { ++pos; continue; }
-              ++pos;
+            std::uint32_t pos = 0;
+            while (it != end_field) {
+              auto const kr = kept_stream(ref, pos);
+              if (!kr.keep) {
+                if (kr.exhausted) break;
+                ++pos;
+                if (kept_stream(ref, pos).exhausted) break;
+                ++it;
+                continue;
+              }
               elem_t const& elem = *it;
               ls.index = visited++;
               ls.continue_flag = false;
-              bind_loop_elem(ls, ref.key, &elem);
               auto r2 = run_elem(elem);
               if (!r2) return r2;
-              if (ls.continue_flag) { ls.continue_flag = false; continue; }
+              ++pos;
+              bool const exhausted = kept_stream(ref, pos).exhausted;
+              if (ls.continue_flag) {
+                ls.continue_flag = false;
+                if (exhausted) break;
+                ++it;
+                continue;
+              }
               if (ls.break_flag) break;
               ++emitted;
+              if (exhausted) break;
+              ++it;
             }
             ls.count = emitted;
+          } else {
+            /** size() を持たないコンテナ（std::forward_list 等）も AOT と同じウィンドウ計算が
+             * できるよう要素数を求める。bwd では 1 パスでイテレータを実体化して件数と格納を
+             * 兼ね、前方走査は追加確保を避けて直接走査する（仮サイズ 999999 も使わない）。 */
+            std::vector<decltype(it)> temp;
+            std::uint32_t sz;
+            if constexpr (requires { field.size(); }) {
+              sz = static_cast<std::uint32_t>(field.size());
+              if (w.bwd) {
+                temp.reserve(sz);
+                for (auto cit = it; cit != end_field; ++cit) temp.push_back(cit);
+              }
+            } else if (w.bwd) {
+              for (auto cit = it; cit != end_field; ++cit) temp.push_back(cit);
+              sz = static_cast<std::uint32_t>(temp.size());
+            } else {
+              std::uint32_t n = 0;
+              for (auto cit = it; cit != end_field; ++cit) ++n;
+              sz = n;
+            }
+            auto count = kept_count(ref, sz);
+            if (count == 0) return {};
+            ls.count = count;
+            if (w.bwd) {
+              /** 後方走査: 双方向イテレータが無いコンテナ（std::forward_list 等）は
+               *  move-only 要素をコピーしないようイテレータを実体化してから逆順に訪問する。 */
+              std::uint32_t emitted = 0;
+              std::uint32_t visited = 0; /**< continue しても loop.index が重複しないよう訪問ごとに進める */
+              auto pos = sz;
+              for (; pos > 0 && emitted < count;) {
+                --pos;
+                if (!kept(ref, pos, sz)) continue;
+                elem_t const& elem = *temp[pos];
+                ls.index = visited++;
+                ls.continue_flag = false;
+                auto r2 = run_elem(elem);
+                if (!r2) return r2;
+                if (ls.continue_flag) { ls.continue_flag = false; continue; }
+                if (ls.break_flag) break;
+                ++emitted;
+              }
+              ls.count = emitted;
+            } else {
+              // forward
+              std::uint32_t emitted = 0;
+              std::uint32_t pos = 0;
+              std::uint32_t visited = 0; /**< continue しても loop.index が重複しないよう訪問ごとに進める */
+              for (; it != end_field; ++it) {
+                if (pos >= sz) break;
+                if (!kept(ref, pos, sz)) { ++pos; continue; }
+                ++pos;
+                elem_t const& elem = *it;
+                ls.index = visited++;
+                ls.continue_flag = false;
+                auto r2 = run_elem(elem);
+                if (!r2) return r2;
+                if (ls.continue_flag) { ls.continue_flag = false; continue; }
+                if (ls.break_flag) break;
+                ++emitted;
+              }
+              ls.count = emitted;
+            }
           }
+          return {};
+        };
+        if (w.has_join) {
+          bc_executor<elem_t, RootT, std::string> child_exec(ex.bc_, ex.root_value_, &ls, *join_scratch, shared);
+          auto r = run_loop(child_exec, &*join_scratch);
+          if (!r) return r;
+        } else {
+          bc_executor<elem_t, RootT, Sink> child_exec(ex.bc_, ex.root_value_, &ls, ex.out_, shared);
+          auto r = run_loop(child_exec, nullptr);
+          if (!r) return r;
         }
       } else if constexpr (ct_glz_reflectable<FT>) {
         is_falsy = false;
@@ -1835,9 +1884,14 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
         if constexpr (sz == 0) {
           return {};
         } else {
-          auto fields = glz_prepare_fields(field);
           auto w = fold_section_ops(ref);
           auto count = kept_count(ref, static_cast<std::uint32_t>(sz));
+          if (count == 0) return {};
+          auto fields = glz_prepare_fields(field);
+          std::string* shared = ex.filtered_shared_ ? ex.filtered_shared_ : &ex.filtered_scratch_;
+          bc_loop_state ls;
+          ls.parent = ex.loop_;
+          ls.count = count;
           std::expected<void, error_ctx> res{};
           std::uint32_t emitted = 0;
           bool stop = false;
@@ -1849,15 +1903,12 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
             if (!kept(ref, static_cast<std::uint32_t>(Src), static_cast<std::uint32_t>(sz))) return;
             auto const& elem_ref = glz_field_at<Src>(fields);
             using elem_t = std::remove_cvref_t<decltype(elem_ref)>;
-            bc_loop_state ls;
-            ls.parent = ex.loop_;
-            ls.count = count;
             ls.index = emitted;
-            ls.key  = glz::reflect<FT>::keys[Src];
+            ls.key   = glz::reflect<FT>::keys[Src];
             bind_loop_elem(ls, ref.key, &elem_ref);
             if (w.has_join) {
               join_scratch->clear();
-              bc_executor<elem_t, RootT, std::string> child_exec(ex.bc_, elem_ref, ex.root_value_, &ls, *join_scratch, ex.filtered_shared_ ? ex.filtered_shared_ : &ex.filtered_scratch_);
+              bc_executor<elem_t, RootT, std::string> child_exec(ex.bc_, elem_ref, ex.root_value_, &ls, *join_scratch, shared);
               res = child_exec.execute_impl(pc + 1, body_end - 1);
               if (!res) return;
               /** continue した要素は出力も区切りも破棄する（vector_like 分岐と同一規則） */
@@ -1873,7 +1924,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
                 rendered_any = true;
               }
             } else {
-              bc_executor<elem_t, RootT, Sink> child_exec(ex.bc_, elem_ref, ex.root_value_, &ls, ex.out_, ex.filtered_shared_ ? ex.filtered_shared_ : &ex.filtered_scratch_);
+              bc_executor<elem_t, RootT, Sink> child_exec(ex.bc_, elem_ref, ex.root_value_, &ls, ex.out_, shared);
               res = child_exec.execute_impl(pc + 1, body_end - 1);
               if (!res) return;
             }
