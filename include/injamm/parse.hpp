@@ -248,11 +248,11 @@ struct compare_operator_match {
  */
 constexpr std::size_t constexpr_find(std::string_view haystack, std::string_view needle, std::size_t pos = 0) noexcept {
   if (!std::is_constant_evaluated()) return haystack.find(needle, pos);
+  auto nsize = needle.size();
+  if (nsize == 0) return pos <= haystack.size() ? pos : std::string_view::npos;
   if (pos >= haystack.size()) return std::string_view::npos;
   auto const* data = haystack.data();
   auto hsize = haystack.size();
-  auto nsize = needle.size();
-  if (nsize == 0) return pos;
   if (nsize > hsize - pos) return std::string_view::npos;
   auto const* ndata = needle.data();
   for (std::size_t i = pos; i + nsize <= hsize; ++i) {

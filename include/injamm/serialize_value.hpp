@@ -187,7 +187,6 @@ template <class Buffer, class T>
   requires std::integral<T> && (!std::same_as<T, bool>)
 inline void serialize_value(Buffer& out, T value) {
   std::array<char, 32> buf;
-  if (std::is_constant_evaluated()) buf.fill('\0');
   auto [ptr, ec] = std::to_chars(buf.data(), buf.data() + buf.size(), value);
   if (ec == std::errc{}) {
     (void)hot_append(out, std::string_view{buf.data(), static_cast<std::size_t>(ptr - buf.data())});
@@ -272,7 +271,6 @@ template <class Buffer, class T>
   requires std::floating_point<T>
 inline void serialize_value(Buffer& out, T value) {
   std::array<char, glz::zmij::double_buffer_size> buf;
-  if (std::is_constant_evaluated()) buf.fill('\0');
   auto end = glz::to_chars(buf.data(), value);
   (void)hot_append(out, std::string_view{buf.data(), static_cast<std::size_t>(end - buf.data())});
 }
@@ -455,39 +453,40 @@ INJAMM_COLD inline ::injamm::expected<void> serialize_formatted(Buffer& out, T v
   // libc++ (macOS) では "{:05}" の 0-埋めフラグが誤って解析され std::format_error となる。
   // fmt ライブラリでも同様の問題があるため、純粋な 0埋め幅指定（例: "05","008"）は
   // 自前で実装し、他の指定子（"#06x",".2f" 等）は std::vformat/fmt::vformat に委譲する。
-  bool zerofill_only = std::is_integral_v<T> && !std::same_as<std::remove_cvref_t<T>, char> && !fmt.empty() && fmt.front() == '0';
-  if (zerofill_only) {
-    for (char c : fmt)
-      if (c < '0' || c > '9') { zerofill_only = false; break; }
-  }
-  if (zerofill_only) {
-    if ((fmt.size() > 1 && fmt[1] == '0') || format_digits_overflow(fmt, 1, fmt.size())) return invalid_format_error();
-    int width = 0;
-    for (char c : fmt) {
-      if (width > 10000) break;
-      width = width * 10 + (c - '0');
+  if constexpr (std::is_integral_v<T> && !std::same_as<std::remove_cvref_t<T>, char>) {
+    bool zerofill_only = !fmt.empty() && fmt.front() == '0';
+    if (zerofill_only) {
+      for (char c : fmt)
+        if (c < '0' || c > '9') { zerofill_only = false; break; }
     }
-    if (width > 1024) width = 1024;
-    std::array<char, 32> num_buf;
-    if (std::is_constant_evaluated()) num_buf.fill('\0');
-    auto [ptr, ec] = std::to_chars(num_buf.data(), num_buf.data() + num_buf.size(), value);
-    if (ec != std::errc{}) return {};
-    std::string_view num(num_buf.data(), static_cast<std::size_t>(ptr - num_buf.data()));
-    bool const       neg = !num.empty() && num.front() == '-';
-    if (neg) num.remove_prefix(1);
-    auto const total = num.size() + (neg ? 1u : 0u);
-    if (static_cast<int>(total) < width) {
-      std::array<char, 1025> out_buf;
-      std::size_t            pos = 0;
-      if (neg) out_buf[pos++] = '-';
-      auto const padding = static_cast<std::size_t>(width) - total;
-      for (std::size_t i = 0; i < padding; ++i) out_buf[pos++] = '0';
-      for (char const c : num) out_buf[pos++] = c;
-      if (!try_append_buf(out, out_buf.data(), pos)) return oom_error();
-    } else {
-      if (!try_append_buf(out, std::string_view{num_buf.data(), static_cast<std::size_t>(ptr - num_buf.data())})) return oom_error();
+    if (zerofill_only) {
+      if ((fmt.size() > 1 && fmt[1] == '0') || format_digits_overflow(fmt, 1, fmt.size())) return invalid_format_error();
+      int width = 0;
+      for (char c : fmt) {
+        if (width > 10000) break;
+        width = width * 10 + (c - '0');
+      }
+      if (width > 1024) width = 1024;
+      std::array<char, 32> num_buf;
+      auto [ptr, ec] = std::to_chars(num_buf.data(), num_buf.data() + num_buf.size(), value);
+      if (ec != std::errc{}) return {};
+      std::string_view num(num_buf.data(), static_cast<std::size_t>(ptr - num_buf.data()));
+      bool const       neg = !num.empty() && num.front() == '-';
+      if (neg) num.remove_prefix(1);
+      auto const total = num.size() + (neg ? 1u : 0u);
+      if (static_cast<int>(total) < width) {
+        std::array<char, 1025> out_buf;
+        std::size_t            pos = 0;
+        if (neg) out_buf[pos++] = '-';
+        auto const padding = static_cast<std::size_t>(width) - total;
+        for (std::size_t i = 0; i < padding; ++i) out_buf[pos++] = '0';
+        for (char const c : num) out_buf[pos++] = c;
+        if (!try_append_buf(out, out_buf.data(), pos)) return oom_error();
+      } else {
+        if (!try_append_buf(out, std::string_view{num_buf.data(), static_cast<std::size_t>(ptr - num_buf.data())})) return oom_error();
+      }
+      return {};
     }
-    return {};
   }
   format_spec_buffer spec;
   if (auto r = build_format_spec(fmt, spec); !r) return std::unexpected(r.error());
