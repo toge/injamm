@@ -90,9 +90,6 @@ namespace injamm::detail {
 /** @brief 引用符内のエスケープシーケンスを処理する（固定長エスケープ）。
  *  \" \\ \n \t \r \0 を解釈し、未知のエスケープはそのまま保持する。constexpr 対応。 */
 [[nodiscard]] constexpr std::string unescape_string_literal(std::string_view inner) noexcept {
-  if (inner.find('\\') == std::string_view::npos) {
-    return inner.empty() ? std::string{} : std::string(inner.data(), inner.size());
-  }
   std::string result;
   result.reserve(inner.size());
   for (std::size_t i = 0; i < inner.size(); ++i) {
@@ -247,7 +244,6 @@ struct compare_operator_match {
  * @brief GCC 16 constexpr ワークアラウンド用 find
  */
 constexpr std::size_t constexpr_find(std::string_view haystack, std::string_view needle, std::size_t pos = 0) noexcept {
-  if (!std::is_constant_evaluated()) return haystack.find(needle, pos);
   auto nsize = needle.size();
   if (nsize == 0) return pos <= haystack.size() ? pos : std::string_view::npos;
   if (pos >= haystack.size()) return std::string_view::npos;
@@ -266,7 +262,6 @@ constexpr std::size_t constexpr_find(std::string_view haystack, std::string_view
 }
 
 constexpr std::size_t constexpr_find(std::string_view haystack, char needle, std::size_t pos = 0) noexcept {
-  if (!std::is_constant_evaluated()) return haystack.find(needle, pos);
   auto hsize = haystack.size();
   if (pos >= hsize) return std::string_view::npos;
   auto const* data = haystack.data();
