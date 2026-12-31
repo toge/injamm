@@ -375,6 +375,10 @@ struct bc_var_ref {
  * @details オペコードと最大3つのオペランドからなる中間表現命令。
  *          operand はリテラルインデックスまたはジャンプ先オフセット、
  *          operand2 は変数参照インデックスとして使用される。
+ * @note 第2メンバは `bool section_simple`。位置指定の集約初期化 `{op, 0, ...}` では
+ *       定数 0/1 が暗黙に bool へ変換されてオペランドがズレても気付きにくいため、
+ *       命令生成には `bytecode::add_instruction(...)` または指示付き初期化
+ *       （`.op = ..., .operand = ...`）を使用する。
  */
 struct bc_instruction {
   bc_opcode op;                    /**< オペコード */
@@ -454,7 +458,7 @@ struct bytecode {
   }
 
   /** @brief 各 emit_section 命令の単純ボディ判定（literal/litvar のみ）を命令列から再計算する */
-  void recompute_section_simple_flags() {
+  void recompute_section_simple_flags() noexcept {
     for (std::size_t i = 0; i < instructions.size(); ++i) {
       auto& inst = instructions[i];
       inst.section_simple = false;
@@ -474,7 +478,7 @@ struct bytecode {
   }
 
   /** @brief 自身とネストされた partial の単純セクションボディフラグを再計算する */
-  void recompute_section_simple_flags_recursive(int depth = 0) {
+  void recompute_section_simple_flags_recursive(int depth = 0) noexcept {
     recompute_section_simple_flags();
     if (depth >= 64) return;
     for (auto const& entry : partial_entries) {
