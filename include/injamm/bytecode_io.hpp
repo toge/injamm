@@ -718,8 +718,14 @@ inline string_filter_entry read_string_filter_entry(span_cursor& cur, std::vecto
     cur.ec = error_code::syntax_error;
     return e;
   }
-  if (s1) e.str_arg1 = *s1;
-  if (s2) e.str_arg2 = *s2;
+  if (s1) {
+    e.str_arg1     = *s1;
+    e.str_arg1_idx = (idx1 <= UINT32_MAX) ? static_cast<std::uint32_t>(idx1) : UINT32_MAX;
+  }
+  if (s2) {
+    e.str_arg2     = *s2;
+    e.str_arg2_idx = (idx2 <= UINT32_MAX) ? static_cast<std::uint32_t>(idx2) : UINT32_MAX;
+  }
   return e;
 }
 
@@ -1572,7 +1578,10 @@ bytecode read_bytecode_body(span_cursor& cur, int depth) {
         cur.ec = error_code::syntax_error;
         return bc;
       }
-      if (sep) ref.section_ops[si].str_arg1 = *sep;
+      if (sep) {
+        ref.section_ops[si].str_arg1     = *sep;
+        ref.section_ops[si].str_arg1_idx = (idx <= UINT32_MAX) ? static_cast<std::uint32_t>(idx) : UINT32_MAX;
+      }
     }
     if (!cur.ok) return bc;
 

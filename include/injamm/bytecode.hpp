@@ -19,6 +19,8 @@ struct string_filter_entry {
   int arg2 = 0;                         /**< 第2引数（substr の文字数） */
   std::string_view str_arg1 = {};       /**< 文字列引数1（replace の old 文字列） */
   std::string_view str_arg2 = {};       /**< 文字列引数2（replace の new 文字列） */
+  std::uint32_t str_arg1_idx = UINT32_MAX; /**< str_arg1 の literals インデックス（rebind_views 用） */
+  std::uint32_t str_arg2_idx = UINT32_MAX; /**< str_arg2 の literals インデックス（rebind_views 用） */
 };
 
 struct int_filter_entry {
@@ -159,6 +161,7 @@ inline constexpr void optimize_filter_chain_arrays(
         seq[i].s.arg1    = seq[i + 1].s.arg1;
         seq[i].s.arg2    = 0;
         seq[i].s.str_arg2 = {};
+        seq[i].s.str_arg2_idx = UINT32_MAX;
         erase_next(i);
         changed = true;
         break;
@@ -358,6 +361,7 @@ struct bc_var_ref {
     std::int32_t arg = 0;  /**< take/skip/take_last/skip_last の引数、stride の取得数 */
     std::int32_t arg2 = 0; /**< stride のスキップ数 */
     std::string_view str_arg1; /**< join の separator 文字列 */
+    std::uint32_t str_arg1_idx = UINT32_MAX; /**< str_arg1 の literals インデックス（rebind_views 用） */
   };
   static constexpr std::uint8_t max_section_ops = 4;
   std::array<section_op, max_section_ops> section_ops{};
@@ -427,7 +431,9 @@ struct bytecode {
       : instructions(std::move(o.instructions)), literals(std::move(o.literals)),
         var_refs(std::move(o.var_refs)), literal_total_size(o.literal_total_size),
         error(std::move(o.error)), template_storage(std::move(o.template_storage)),
-        partial_entries(std::move(o.partial_entries)), is_simple(o.is_simple) { rebind_views(); }
+        partial_entries(std::move(o.partial_entries)), is_simple(o.is_simple) {
+    if (!error.custom_error_message.empty()) rebind_error_view();
+  }
   bytecode& operator=(bytecode const& o) {
     if (this != &o) {
       instructions = o.instructions;
@@ -452,7 +458,7 @@ struct bytecode {
       template_storage = std::move(o.template_storage);
       partial_entries = std::move(o.partial_entries);
       is_simple = o.is_simple;
-      rebind_views();
+      if (!error.custom_error_message.empty()) rebind_error_view();
     }
     return *this;
   }
@@ -680,38 +686,48 @@ struct bytecode {
     instructions[instr_idx].operand = target;
   }
 
+  /** @brief error.custom_error_message が template_storage 内を指す場合に再束縛する */
+  void rebind_error_view() {
+    if (error.custom_error_message.empty() || template_storage.empty()) return;
+    std::string_view const msg = error.custom_error_message;
+    // 見つからなければ静的リテラル（"nesting too deep" 等）とみなしてそのままにする
+    auto const pos = template_storage.find(msg);
+    if (pos != std::string::npos) {
+      error.custom_error_message = std::string_view(template_storage.data() + pos, msg.size());
+    }
+  }
+
   /**
    * @brief フィルタ文字列ビューを literals の実体に再紐付けする
-   * @details コピー/ムーブ後に string_view が旧ストレージを指したままになる SSO 対策。
-   *          各 view の内容と一致する literal を線形探索して再設定する。
+   * @details コピー後に string_view が旧ストレージを指したままになる SSO 対策。
+   *          事前計算した literals インデックスで O(1) 再束縛し、インデックス未設定の
+   *          手組みエントリのみ従来どおり内容一致で探索する。
    */
   void rebind_views() {
-    // error_ctx の custom_error_message が template_storage 内を指している場合の再束縛
-    if (!error.custom_error_message.empty() && !template_storage.empty()) {
-      std::string_view msg = error.custom_error_message;
-      // template_storage 内に同一内容の部分文字列が存在すればそこへ再束縛（msg.size() 長の範囲で一致）
-      // 見つからなければ静的リテラル（"nesting too deep" 等）とみなしてそのままにする
-      auto pos = template_storage.find(msg);
-      if (pos != std::string::npos) {
-        error.custom_error_message = std::string_view(template_storage.data() + pos, msg.size());
+    rebind_error_view();
+    auto rebind_one = [this](std::string_view& view, std::uint32_t& idx) {
+      if (idx != UINT32_MAX && idx < literals.size()) {
+        view = literals[idx];
+        return;
       }
-    }
+      if (view.empty()) return;
+      for (std::size_t i = 0; i < literals.size(); ++i) {
+        if (std::string_view{literals[i]} == view) {
+          view = literals[i];
+          idx  = static_cast<std::uint32_t>(i);
+          break;
+        }
+      }
+    };
     for (auto& ref : var_refs) {
       for (auto& f : ref.filters) {
-        if (!f.str_arg1.empty()) {
-          for (auto& lit : literals) if (std::string_view(lit) == f.str_arg1) { f.str_arg1 = lit; break; }
-        }
-        if (!f.str_arg2.empty()) {
-          for (auto& lit : literals) if (std::string_view(lit) == f.str_arg2) { f.str_arg2 = lit; break; }
-        }
+        rebind_one(f.str_arg1, f.str_arg1_idx);
+        rebind_one(f.str_arg2, f.str_arg2_idx);
       }
       for (std::uint8_t i = 0; i < ref.section_op_count; ++i) {
-        if (!ref.section_ops[i].str_arg1.empty()) {
-          for (auto& lit : literals) if (std::string_view(lit) == ref.section_ops[i].str_arg1) { ref.section_ops[i].str_arg1 = lit; break; }
-        }
+        rebind_one(ref.section_ops[i].str_arg1, ref.section_ops[i].str_arg1_idx);
       }
     }
-    for (auto& pe : partial_entries) if (pe.bc) pe.bc->rebind_views();
   }
 
   /**

@@ -476,8 +476,16 @@ class bc_compiler {
     bc_.literals.reserve(bc_.literals.size() + count);
     for (auto& ref : bc_.var_refs)
       for (auto& f : ref.filters) {
-        if (!f.str_arg1.empty()) f.str_arg1 = bc_.literals[bc_.add_literal(f.str_arg1)];
-        if (!f.str_arg2.empty()) f.str_arg2 = bc_.literals[bc_.add_literal(f.str_arg2)];
+        if (!f.str_arg1.empty()) {
+          auto const idx = bc_.add_literal(f.str_arg1);
+          f.str_arg1     = bc_.literals[idx];
+          f.str_arg1_idx = idx;
+        }
+        if (!f.str_arg2.empty()) {
+          auto const idx = bc_.add_literal(f.str_arg2);
+          f.str_arg2     = bc_.literals[idx];
+          f.str_arg2_idx = idx;
+        }
       }
     for (auto& ref : bc_.var_refs)
       for (std::uint8_t i = 0; i < ref.section_op_count; ++i)
@@ -489,7 +497,9 @@ class bc_compiler {
               sep.find('\\') != std::string::npos) {
             sep = unescape_string_literal(sep);
           }
-          ref.section_ops[i].str_arg1 = bc_.literals[bc_.add_literal(sep)];
+          auto const idx                  = bc_.add_literal(sep);
+          ref.section_ops[i].str_arg1     = bc_.literals[idx];
+          ref.section_ops[i].str_arg1_idx = idx;
         }
   }
 

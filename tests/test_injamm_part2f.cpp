@@ -391,6 +391,96 @@ TEST_CASE("section simple body flag is precomputed and round-tripped", "[injamm]
   }
 }
 
+struct CopyFilterData {
+  std::string              name{"alpha"};
+  std::vector<std::string> items{"a", "b"};
+};
+template <>
+struct glz::meta<CopyFilterData> {
+  static constexpr auto value = glz::object("name", &CopyFilterData::name, "items", &CopyFilterData::items);
+};
+
+TEST_CASE("bytecode copy and move rebind filter and section views", "[injamm][bytecode_io][copy]") {
+  CopyFilterData const d;
+  std::string const     expected = "XlphX|a|b";
+  auto make_eng = [] {
+    return injamm::engine<CopyFilterData>("{{ name | replace(\"a\",\"X\") }}|{{#items | join(\"|\")}}{{this}}{{/items}}");
+  };
+  auto check = [&](auto const& r) {
+    REQUIRE(r.has_value());
+    CHECK(*r == expected);
+  };
+
+  {
+    auto orig   = make_eng();
+    auto copied = orig;
+    auto moved  = std::move(orig);
+    check(copied.render(d));
+    check(moved.render(d));
+
+    auto copy_assigned = make_eng();
+    copy_assigned      = copied;
+    check(copy_assigned.render(d));
+    auto move_assigned = make_eng();
+    move_assigned      = std::move(copy_assigned);
+    check(move_assigned.render(d));
+  }
+
+  // copy/move 元を破棄した後も文字列ビューが元オブジェクトの旧ストレージを指さない
+  {
+    std::optional<injamm::engine<CopyFilterData>> copied_later;
+    std::optional<injamm::engine<CopyFilterData>> moved_later;
+    {
+      auto orig = make_eng();
+      copied_later.emplace(orig);
+      moved_later.emplace(std::move(orig));
+      REQUIRE(copied_later.has_value());
+      REQUIRE(moved_later.has_value());
+    }
+    check(copied_later->render(d));
+    check(moved_later->render(d));
+
+    std::optional<injamm::engine<CopyFilterData>> copy_assigned_later;
+    std::optional<injamm::engine<CopyFilterData>> move_assigned_later;
+    {
+      auto src = make_eng();
+      copy_assigned_later.emplace(make_eng());
+      *copy_assigned_later = src;
+      move_assigned_later.emplace(make_eng());
+      *move_assigned_later = std::move(src);
+    }
+    check(copy_assigned_later->render(d));
+    check(move_assigned_later->render(d));
+  }
+
+  {
+    auto peng  = injamm::engine<CopyFilterData>(
+        "{{#partialdef p}}{{ name | replace(\"a\",\"X\") }}|{{#items | join(\"|\")}}{{this}}{{/items}}{{/partialdef}}{{>p}}");
+    auto pcopy = peng;
+    auto pmove = std::move(peng);
+    check(pcopy.render(d));
+    check(pmove.render(d));
+
+    std::vector<std::uint8_t> bytes;
+    REQUIRE(injamm::save_bytecode(pmove.get_bytecode(), bytes) == injamm::error_code::none);
+    auto loaded = injamm::load_bytecode<CopyFilterData>(std::span<std::uint8_t const>{bytes});
+    REQUIRE(loaded.has_value());
+    auto loaded_copy = *loaded;
+    auto loaded_move = std::move(*loaded);
+    check(injamm::engine<CopyFilterData>(std::move(loaded_copy)).render(d));
+    check(injamm::engine<CopyFilterData>(std::move(loaded_move)).render(d));
+  }
+
+  {
+    auto err_eng   = injamm::engine<CopyFilterData>("{{> missing}}");
+    auto moved_err = std::move(err_eng);
+    auto r         = moved_err.render(d);
+    REQUIRE_FALSE(r.has_value());
+    CHECK(r.error().ec == injamm::error_code::unknown_key);
+    CHECK(r.error().custom_error_message == "missing");
+  }
+}
+
 TEST_CASE("forward_list size placeholder", "[injamm][size]") {
   FlIntData d;
   auto out = injamm::engine<FlIntData>("{{fl.size}}").render(d);
