@@ -1353,7 +1353,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
       bc_executor& ex, bc_var_ref const& ref, FieldT const& field,
       std::size_t pc, std::size_t body_end, std::uint32_t sz, std::string* shared) {
     using elem_t = typename std::remove_cvref_t<FieldT>::value_type;
-    bool const simple_body = ex.bc_.is_section_simple_body(pc);
+    bool const simple_body = ex.bc_.instructions[pc].section_simple;
     auto w = fold_section_ops(ref);
     std::uint32_t lo = 0, hi = 0;
     bool          rev = false;
@@ -1459,7 +1459,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
         using elem_t  = typename FT::value_type;
         std::string* shared = ex.filtered_shared_ ? ex.filtered_shared_ : &ex.filtered_scratch_;
         if (ref.section_op_count == 0) {
-          bool const simple_body = ex.bc_.is_section_simple_body(pc);
+          bool const simple_body = ex.bc_.instructions[pc].section_simple;
           /** セクション演算なし: fold/kept/join を省略し child_exec と束縛不変値をループ外へ括り出す */
           bc_loop_state ls;
           ls.parent = ex.loop_;
@@ -2334,6 +2334,14 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
     return {};
   }
 
+  /** @brief handle_emit_var の現在値フィールド走査
+   *  @details execute_impl への過剰なインライン展開を避け、単純ボディ高速パスから
+   *           emit_var を外したことによる GCC のコード膨張を防ぐ。 */
+  INJAMM_NOINLINE static std::expected<void, error_ctx> emit_var_visit_current(bc_executor& ex, bc_var_ref const& ref, bool raw, bool& found) {
+    found = false;
+    return for_each_field_ref(ex.value(), ref, [&](auto const& field) { found = true; ex.emit_var_value(field, raw); });
+  }
+
   INJAMM_ALWAYS_INLINE static std::expected<void, error_ctx> handle_emit_var(bc_executor& ex, std::size_t& pc, std::string&) {
     bool raw = ex.bc_.instructions[pc].op == bc_opcode::emit_var_raw;
     auto const& ref = ex.bc_.var_refs[ex.bc_.instructions[pc].operand];
@@ -2364,7 +2372,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
       return {};
     }
     bool        found = false;
-    auto        r = for_each_field_ref(ex.value(), ref,[&](auto const& field) { found = true; ex.emit_var_value(field, raw); });
+    auto        r = emit_var_visit_current(ex, ref, raw, found);
     if (!r && r.error().ec != error_code::unknown_key) return std::unexpected(r.error());
     if (found) { ++pc; return {}; }
     if (try_resolve_loop_binding(ex, ref, raw)) { ++pc; return {}; }

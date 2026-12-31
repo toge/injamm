@@ -172,7 +172,7 @@ struct ct_bytecode_builder {
   }
 
   constexpr void emit(bc_opcode op, std::uint32_t operand = 0, std::uint32_t operand2 = 0, std::uint32_t operand3 = 0) {
-    bc.instructions[bc.instr_count] = {op, operand, operand2, operand3};
+    bc.instructions[bc.instr_count] = {op, false, operand, operand2, operand3};
     ++bc.instr_count;
   }
 

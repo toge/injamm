@@ -378,10 +378,12 @@ struct bc_var_ref {
  */
 struct bc_instruction {
   bc_opcode op;                    /**< オペコード */
+  bool section_simple = false;     /**< コンパイル時解決: emit_section 本体が literal/litvar のみ（シリアライズせずロード時再計算） */
   std::uint32_t operand = 0;       /**< リテラルインデックスまたはジャンプ先オフセット */
   std::uint32_t operand2 = 0;      /**< 変数参照インデックス（セクション/inverted/if用） */
   std::uint32_t operand3 = 0;      /**< else_target（セクション/inverted の else 本体開始、0 = なし） */
 };
+static_assert(sizeof(bc_instruction) == 16, "bc_instruction must keep compact layout");
 
 struct bytecode;
 
@@ -403,8 +405,6 @@ struct partial_entry {
  */
 struct bytecode {
   std::vector<bc_instruction> instructions;  /**< 命令列 */
-  /** @brief emit_section の単純ボディ判定（1=literal/litvar のみ）。シリアライズせずロード時再計算 */
-  std::vector<std::uint8_t> section_simple_flags;
   std::vector<std::string> literals;         /**< リテラル文字列テーブル */
   std::vector<bc_var_ref> var_refs;          /**< 変数参照テーブル */
   std::size_t literal_total_size = 0;        /**< 全リテラルの合計サイズ（出力バッファ事前確保用） */
@@ -415,19 +415,18 @@ struct bytecode {
 
   bytecode() = default;
   bytecode(bytecode const& o)
-      : instructions(o.instructions), section_simple_flags(o.section_simple_flags), literals(o.literals), var_refs(o.var_refs),
+      : instructions(o.instructions), literals(o.literals), var_refs(o.var_refs),
         literal_total_size(o.literal_total_size), error(o.error),
         template_storage(o.template_storage), partial_entries(o.partial_entries),
         is_simple(o.is_simple) { rebind_views(); }
   bytecode(bytecode&& o) noexcept
-      : instructions(std::move(o.instructions)), section_simple_flags(std::move(o.section_simple_flags)), literals(std::move(o.literals)),
+      : instructions(std::move(o.instructions)), literals(std::move(o.literals)),
         var_refs(std::move(o.var_refs)), literal_total_size(o.literal_total_size),
         error(std::move(o.error)), template_storage(std::move(o.template_storage)),
         partial_entries(std::move(o.partial_entries)), is_simple(o.is_simple) { rebind_views(); }
   bytecode& operator=(bytecode const& o) {
     if (this != &o) {
       instructions = o.instructions;
-      section_simple_flags = o.section_simple_flags;
       literals = o.literals;
       var_refs = o.var_refs;
       literal_total_size = o.literal_total_size;
@@ -442,7 +441,6 @@ struct bytecode {
   bytecode& operator=(bytecode&& o) noexcept {
     if (this != &o) {
       instructions = std::move(o.instructions);
-      section_simple_flags = std::move(o.section_simple_flags);
       literals = std::move(o.literals);
       var_refs = std::move(o.var_refs);
       literal_total_size = o.literal_total_size;
@@ -455,16 +453,11 @@ struct bytecode {
     return *this;
   }
 
-  /** @brief 指定命令が emit_section かつ本体が literal/litvar のみか（事前計算フラグ） */
-  bool is_section_simple_body(std::size_t pc) const noexcept {
-    return pc < section_simple_flags.size() && section_simple_flags[pc] != 0;
-  }
-
   /** @brief 各 emit_section 命令の単純ボディ判定（literal/litvar のみ）を命令列から再計算する */
   void recompute_section_simple_flags() {
-    section_simple_flags.clear();
     for (std::size_t i = 0; i < instructions.size(); ++i) {
-      auto const& inst = instructions[i];
+      auto& inst = instructions[i];
+      inst.section_simple = false;
       if (inst.op != bc_opcode::emit_section) continue;
       bool simple = (inst.operand > i + 1 && inst.operand <= instructions.size());
       if (simple) {
@@ -476,10 +469,7 @@ struct bytecode {
           }
         }
       }
-      if (simple) {
-        if (section_simple_flags.empty()) section_simple_flags.assign(instructions.size(), 0);
-        section_simple_flags[i] = 1;
-      }
+      inst.section_simple = simple;
     }
   }
 
@@ -499,7 +489,7 @@ struct bytecode {
    * @param operand2 第2オペランド（デフォルト0）
    */
   void add_instruction(bc_opcode op, std::uint32_t operand = 0, std::uint32_t operand2 = 0) {
-    instructions.push_back({op, operand, operand2});
+    instructions.push_back({op, false, operand, operand2});
   }
 
   /**
@@ -510,7 +500,7 @@ struct bytecode {
    * @param operand3 第3オペランド（else_target）
    */
   void add_instruction(bc_opcode op, std::uint32_t operand, std::uint32_t operand2, std::uint32_t operand3) {
-    instructions.push_back({op, operand, operand2, operand3});
+    instructions.push_back({op, false, operand, operand2, operand3});
   }
 
   /**
