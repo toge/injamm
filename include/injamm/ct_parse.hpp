@@ -174,136 +174,33 @@ struct ct_parse_context {
 };
 
 /**
+ * @brief テンプレートから生成されるチャンク数・partial 名数の上界を O(N) で見積もる
+ * @details 実チャンク数はパース結果から確定し、この上界は一時パース用バッファ容量にのみ使う。
+ *          "{{" とコメント開始 "{#" の出現数から、タグ・リテラル・再帰末尾リテラル・
+ *          コメント分割で生じ得るチャンク数と partial 名数を上回る安全な値を返す。
+ */
+constexpr std::size_t ct_chunk_capacity_bound(std::string_view sv) noexcept {
+  std::size_t tags     = 0;
+  std::size_t comments = 0;
+  for (std::size_t i = 0; i + 1 < sv.size(); ++i) {
+    if (sv[i] == '{' && sv[i + 1] == '{') {
+      ++tags;
+      ++i;
+    } else if (sv[i] == '{' && sv[i + 1] == '#' && (i == 0 || sv[i - 1] != '{')) {
+      ++comments;
+      ++i;
+    }
+  }
+  return 4 * tags + 2 * comments + 4;
+}
+
+/**
  * @brief 事前スキャン済み partialdef の本体終端を再利用する
  *
  * @details ct_parse_into が同じテンプレートを再走査して
  *          constexpr_find_close_partialdef を呼び直すのを避ける。事前スキャン結果に
  *          該当位置がなければ従来の探索へフォールバックする。
  */
-/** @brief テンプレート内の "{{" 出現数（partial 名テーブル容量の上界） */
-constexpr std::size_t ct_count_tag_openings(std::string_view sv) noexcept {
-  std::size_t count = 0;
-  std::size_t pos   = 0;
-  while (pos < sv.size()) {
-    auto p = constexpr_find(sv, "{{", pos);
-    if (p == std::string_view::npos) break;
-    ++count;
-    pos = p + 2;
-  }
-  return count;
-}
-
-/**
- * @brief チャンク数を事前計測するための軽量パース結果
- * @details 実チャンク配列と同じ push 操作を受けるが、チャンク本体は保持せず size のみ数える。
- *          partial 定義の範囲管理だけは実パースと同じく必要なので固定長配列で保持する。
- * @tparam PartialCap partial 定義・参照名テーブルの容量（テンプレート内 "{{" 出現数以上）
- */
-template <std::size_t PartialCap>
-struct ct_count_template {
-  struct text_slots {
-    std::string_view dummy{};
-    constexpr std::string_view& operator[](std::size_t) noexcept { return dummy; }
-  };
-  struct flag_slots {
-    std::uint8_t dummy{};
-    constexpr std::uint8_t& operator[](std::size_t) noexcept { return dummy; }
-  };
-  std::array<std::string_view, PartialCap> partial_names{};
-  std::array<std::size_t, PartialCap>      partial_body_starts{};
-  std::array<std::size_t, PartialCap>      partial_body_ends{};
-  std::array<bool, PartialCap>             partial_local{};
-  std::size_t                              partial_count{};
-  std::size_t                              partial_total{};
-  std::size_t                              size{};
-  error_ctx                                parse_error{};
-  text_slots                               texts{};
-  flag_slots                               flags{};
-
-  constexpr void push_literal(std::string_view) noexcept { ++size; }
-  constexpr void push_placeholder(std::string_view, bool, std::span<string_filter_entry const> = {},
-                                  std::span<int_filter_entry const> = {},
-                                  std::span<float_filter_entry const> = {},
-                                  std::span<std::uint8_t const> = {}) noexcept {
-    ++size;
-  }
-  constexpr void push_section(std::string_view, std::size_t, std::size_t, std::size_t = 0, std::size_t = 0,
-                              std::span<bc_var_ref::section_op const> = {}) noexcept {
-    ++size;
-  }
-  constexpr void push_inverted(std::string_view, std::size_t, std::size_t, std::size_t = 0, std::size_t = 0) noexcept {
-    ++size;
-  }
-  constexpr void push_at_var(at_var_kind) noexcept { ++size; }
-  constexpr void push_if(std::string_view, std::size_t, std::size_t, std::size_t, std::size_t,
-                         std::span<string_filter_entry const> = {}, std::span<int_filter_entry const> = {},
-                         std::span<float_filter_entry const> = {},
-                         std::span<std::uint8_t const> = {}) noexcept {
-    ++size;
-  }
-  constexpr void push_break() noexcept { ++size; }
-  constexpr void push_continue() noexcept { ++size; }
-  constexpr void push_partial_ref(std::size_t, std::string_view) noexcept { ++size; }
-};
-
-/** @brief ct_count_template 用の軽量コンテキスト（チャンクを保持せず数だけ数える） */
-template <std::size_t PartialCap>
-struct ct_count_context {
-  ct_count_template<PartialCap> tmpl{};
-
-  constexpr std::size_t push_literal(std::string_view text) {
-    auto idx = tmpl.size;
-    tmpl.push_literal(text);
-    return idx;
-  }
-  constexpr std::size_t push_placeholder(std::string_view key, bool raw,
-                                         std::span<string_filter_entry const> filter_list = {},
-                                         std::span<int_filter_entry const> int_filter_list = {},
-                                         std::span<float_filter_entry const> float_filter_list = {},
-                                         std::span<std::uint8_t const> filter_order = {}) {
-    auto idx = tmpl.size;
-    tmpl.push_placeholder(key, raw, filter_list, int_filter_list, float_filter_list, filter_order);
-    return idx;
-  }
-  constexpr std::size_t push_section(std::string_view key, std::size_t body_start, std::size_t body_end,
-                                     std::size_t else_start = 0, std::size_t else_end = 0,
-                                     std::span<bc_var_ref::section_op const> ops = {}) {
-    auto idx = tmpl.size;
-    tmpl.push_section(key, body_start, body_end, else_start, else_end, ops);
-    return idx;
-  }
-  constexpr std::size_t push_inverted(std::string_view key, std::size_t body_start, std::size_t body_end) {
-    auto idx = tmpl.size;
-    tmpl.push_inverted(key, body_start, body_end);
-    return idx;
-  }
-  constexpr std::size_t push_at_var(at_var_kind var) {
-    auto idx = tmpl.size;
-    tmpl.push_at_var(var);
-    return idx;
-  }
-  constexpr std::size_t push_if(std::string_view expr, std::size_t then_start, std::size_t then_end,
-                                std::size_t else_start, std::size_t else_end,
-                                std::span<string_filter_entry const> filter_list = {},
-                                std::span<int_filter_entry const> int_filter_list = {},
-                                std::span<float_filter_entry const> float_filter_list = {},
-                                std::span<std::uint8_t const> filter_order = {}) {
-    auto idx = tmpl.size;
-    tmpl.push_if(expr, then_start, then_end, else_start, else_end, filter_list, int_filter_list,
-                 float_filter_list, filter_order);
-    return idx;
-  }
-  constexpr void update_if(std::size_t, std::size_t, std::size_t, std::size_t = 0, std::size_t = 0) {}
-  constexpr void update_section(std::size_t, std::size_t, std::size_t, std::size_t = 0, std::size_t = 0) {}
-  constexpr void push_break() { tmpl.push_break(); }
-  constexpr void push_continue() { tmpl.push_continue(); }
-  constexpr std::size_t push_partial_ref(std::size_t partial_index, std::string_view name) {
-    auto idx = tmpl.size;
-    tmpl.push_partial_ref(partial_index, name);
-    return idx;
-  }
-};
-
 template <typename Ctx>
 constexpr std::size_t find_prescan_partialdef_end(Ctx const& ctx,
                                                   std::string_view tmpl, std::size_t pos,
@@ -1232,6 +1129,55 @@ constexpr void ct_parse_into(Ctx& ctx, std::string_view tmpl,
       ctx.push_placeholder(key, raw_via_ampersand, filter_list, int_filter_list, float_filter_list, filter_order);
     }
   }
+}
+
+
+/**
+ * @brief 上界容量でパースした結果を実使用数ちょうどの容量へ縮小コピーする
+ * @details Target は max(実チャンク数, partial 名数) 以上であること。
+ */
+template <std::size_t Target, std::size_t Bound>
+constexpr ct_parsed_template<Target> ct_shrink_parsed(ct_parsed_template<Bound> const& src) noexcept {
+  static_assert(Target <= Bound, "ct_shrink_parsed: target capacity exceeds bound");
+  ct_parsed_template<Target> dst{};
+  for (std::size_t i = 0; i < Target; ++i) {
+    dst.kinds[i]               = src.kinds[i];
+    dst.texts[i]               = src.texts[i];
+    dst.body_starts[i]         = src.body_starts[i];
+    dst.body_ends[i]           = src.body_ends[i];
+    dst.else_starts[i]         = src.else_starts[i];
+    dst.else_ends[i]           = src.else_ends[i];
+    dst.flags[i]               = src.flags[i];
+    dst.filters[i]             = src.filters[i];
+    dst.int_filters[i]         = src.int_filters[i];
+    dst.float_filters[i]       = src.float_filters[i];
+    dst.filter_count[i]        = src.filter_count[i];
+    dst.int_filter_count[i]    = src.int_filter_count[i];
+    dst.float_filter_count[i]  = src.float_filter_count[i];
+    dst.filter_order[i]        = src.filter_order[i];
+    dst.filter_order_count[i]  = src.filter_order_count[i];
+    dst.field_indices[i]       = src.field_indices[i];
+    dst.root_fallbacks[i]      = src.root_fallbacks[i];
+    dst.partial_names[i]       = src.partial_names[i];
+    dst.partial_body_starts[i] = src.partial_body_starts[i];
+    dst.partial_body_ends[i]   = src.partial_body_ends[i];
+    dst.partial_local[i]       = src.partial_local[i];
+    dst.compare_rhs_strs[i]    = src.compare_rhs_strs[i];
+    dst.compare_rhs_is_vars[i] = src.compare_rhs_is_vars[i];
+    dst.compare_rhs_has_value[i] = src.compare_rhs_has_value[i];
+    dst.compare_rhs_str_escapes[i] = src.compare_rhs_str_escapes[i];
+    dst.compare_rhs_int_kinds[i] = src.compare_rhs_int_kinds[i];
+    dst.compare_rhs_floats[i]  = src.compare_rhs_floats[i];
+    dst.compare_rhs_is_floats[i] = src.compare_rhs_is_floats[i];
+    dst.is_size_refs[i]        = src.is_size_refs[i];
+    dst.section_ops[i]         = src.section_ops[i];
+    dst.section_op_count[i]    = src.section_op_count[i];
+  }
+  dst.partial_count = src.partial_count;
+  dst.partial_total = src.partial_total;
+  dst.size          = src.size;
+  dst.parse_error   = src.parse_error;
+  return dst;
 }
 
 } // namespace injamm::detail

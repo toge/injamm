@@ -197,34 +197,36 @@ namespace detail {
     }
   }
 
-  /** @brief ct_parse_into を軽量カウント用コンテキストで実行し、必要配列容量を求める */
-  template <typename Ctx>
-  consteval std::size_t ct_parsed_capacity_from(Ctx const& ctx) noexcept {
-    auto const n = ctx.tmpl.size > ctx.tmpl.partial_total ? ctx.tmpl.size : ctx.tmpl.partial_total;
-    return n == 0 ? 1 : n;
+  /** @brief 上界容量バッファでテンプレートを 1 回パースする（partialdef 事前スキャン込み） */
+  template <std::size_t Bound>
+  constexpr ct_parsed_template<Bound> ct_parse_fixed_with_bound(std::string_view sv, bool trim_blocks,
+                                                                 bool lstrip_blocks) {
+    ct_parse_context<Bound> ctx;
+    prescan_partialdefs(ctx, sv);
+    ct_parse_into(ctx, sv, trim_blocks, lstrip_blocks);
+    return ctx.tmpl;
   }
 
-  /**
-   * @brief コンパイル時パースの実チャンク数を事前計測する
-   * @details テンプレート長ではなく実際に生成されるチャンク数と partial 名数で配列容量を決めるため、
-   *          軽量カウント用コンテキストでパースを 1 回 dry-run する。
-   */
-  template <auto Tmpl, bool TrimBlocks = false, bool LstripBlocks = false>
-  consteval std::size_t parse_fixed_capacity() {
-    constexpr std::string_view sv          = nttp_string_view(Tmpl);
-    constexpr std::size_t      partial_cap = ct_count_tag_openings(sv) + 1;
-    ct_count_context<partial_cap> ctx;
-    prescan_partialdefs(ctx, sv);
-    ct_parse_into(ctx, sv, TrimBlocks, LstripBlocks);
-    return ct_parsed_capacity_from(ctx);
+  /** @brief partial 本文を上界容量バッファでパースする（事前スキャンなし） */
+  template <bool Trim, bool Lstrip, std::size_t Bound>
+  constexpr ct_parsed_template<Bound> ct_parse_body_with_bound(std::string_view body) {
+    ct_parse_context<Bound> ctx;
+    ct_parse_into(ctx, body, Trim, Lstrip);
+    return ctx.tmpl;
+  }
+
+  /** @brief パース結果から最終容量（max(実チャンク数, partial 名数)、空は 1）を決める */
+  constexpr std::size_t ct_target_capacity(std::size_t chunks, std::size_t partials) noexcept {
+    auto const n = chunks > partials ? chunks : partials;
+    return n == 0 ? 1 : n;
   }
 
   /**
    * @brief コンパイル時パース実装（SoA 形式）
    *
    * @details NTTP テンプレート引数から文字列を取り出し、
-   *          ct_parse_into で SoA 形式のチャンク配列にパースする。
-   *          パース結果は constexpr で確定し、実行時オーバーヘッドはゼロ。
+   *          まずタグ数から求めた上界容量で 1 回パースし、実チャンク数と partial 名数に
+   *          合わせた配列へ縮小コピーする。パースは 1 回のみ。
    *          fixed_string / FrozenString の両方に対応。
    *
    * @tparam Tmpl テンプレート文字列（NTTP）
@@ -232,12 +234,11 @@ namespace detail {
    */
   template <auto Tmpl, bool TrimBlocks = false, bool LstripBlocks = false>
   consteval auto parse_fixed_impl() {
-    constexpr auto                       N   = parse_fixed_capacity<Tmpl, TrimBlocks, LstripBlocks>();
-    constexpr std::string_view           sv  = nttp_string_view(Tmpl);
-    ct_parse_context<N>                  ctx;
-    prescan_partialdefs(ctx, sv);
-    ct_parse_into(ctx, sv, TrimBlocks, LstripBlocks);
-    return ctx.tmpl;
+    constexpr std::string_view sv    = nttp_string_view(Tmpl);
+    constexpr std::size_t      bound = ct_chunk_capacity_bound(sv);
+    constexpr auto             raw   = ct_parse_fixed_with_bound<bound>(sv, TrimBlocks, LstripBlocks);
+    constexpr std::size_t      N     = ct_target_capacity(raw.size, raw.partial_total);
+    return ct_shrink_parsed<N>(raw);
   }
 
   /**
@@ -514,25 +515,17 @@ namespace detail {
     return arr;
   }
 
-  template <auto Tmpl, auto... Entries>
-  consteval std::size_t ct_parse_expanded_capacity() {
-    constexpr auto info        = ct_compute_expanded<Tmpl, Entries...>();
-    constexpr auto arr         = ct_make_expanded<Tmpl, Entries...>();
-    constexpr std::size_t partial_cap = ct_count_tag_openings(std::string_view{arr.data(), info.size}) + 1;
-    std::string_view const sv{arr.data(), info.size};
-    ct_count_context<partial_cap> ctx;
-    prescan_partialdefs(ctx, sv);
-    ct_parse_into(ctx, sv);
-    return ct_parsed_capacity_from(ctx);
-  }
-
-  template <auto Tmpl, typename T, auto... Entries>
-  consteval auto ct_parse_expanded(std::string_view sv) {
-    constexpr auto N = ct_parse_expanded_capacity<Tmpl, Entries...>();
-    detail::ct_parse_context<N> ctx;
-    detail::prescan_partialdefs(ctx, sv);
-    detail::ct_parse_into(ctx, sv);
-    return detail::resolve_field_indices<T>(ctx.tmpl);
+  /**
+   * @brief @var 展開済みテンプレート配列を NTTP として受け取り、1 回パースして実容量へ縮小する
+   * @details 配列 NTTP は静的記憶域を持つため、パース結果の string_view が有効に保たれる。
+   */
+  template <auto DataArray, std::size_t DataSize, typename T>
+  consteval auto ct_parse_expanded_from_array() {
+    constexpr std::string_view sv{DataArray.data(), DataSize};
+    constexpr std::size_t      bound = ct_chunk_capacity_bound(sv);
+    constexpr auto             raw   = ct_parse_fixed_with_bound<bound>(sv, false, false);
+    constexpr std::size_t      N     = ct_target_capacity(raw.size, raw.partial_total);
+    return resolve_field_indices<T>(ct_shrink_parsed<N>(raw));
   }
 
   // ---- constexpr 計算を保持する thin-wrapper 用構造体 ----
@@ -577,24 +570,15 @@ namespace detail {
    * @tparam Lstrip    引数テンプレート側の lstrip_blocks
    * @tparam T         コンテキスト型（glz::meta<T> 要特殊化）
    */
-  template <auto Tmpl, std::size_t BodyStart, std::size_t BodyEnd, bool Trim, bool Lstrip>
-  consteval std::size_t ct_partial_body_capacity() {
-    constexpr std::string_view sv   = nttp_string_view(Tmpl);
-    constexpr std::string_view body = sv.substr(BodyStart, BodyEnd - BodyStart);
-    ct_count_context<ct_count_tag_openings(body) + 1> ctx;
-    ct_parse_into(ctx, body, Trim, Lstrip);
-    return ct_parsed_capacity_from(ctx);
-  }
-
   template <auto Tmpl, std::size_t BodyStart, std::size_t BodyEnd, bool Trim, bool Lstrip, typename T>
   struct nttp_partial_body_data {
     static constexpr auto parsed = [] {
-      constexpr std::string_view sv   = nttp_string_view(Tmpl);
-      constexpr std::string_view body = sv.substr(BodyStart, BodyEnd - BodyStart);
-      constexpr auto             N    = ct_partial_body_capacity<Tmpl, BodyStart, BodyEnd, Trim, Lstrip>();
-      ct_parse_context<N>        ctx;
-      ct_parse_into(ctx, body, Trim, Lstrip);
-      return ctx.tmpl;
+      constexpr std::string_view sv    = nttp_string_view(Tmpl);
+      constexpr std::string_view body  = sv.substr(BodyStart, BodyEnd - BodyStart);
+      constexpr std::size_t      bound = ct_chunk_capacity_bound(body);
+      constexpr auto             raw   = ct_parse_body_with_bound<Trim, Lstrip, bound>(body);
+      constexpr std::size_t      N     = ct_target_capacity(raw.size, raw.partial_total);
+      return ct_shrink_parsed<N>(raw);
     }();
     static constexpr auto resolved = detail::resolve_field_indices<T>(parsed);
     static constexpr auto ct_bc    = detail::ct_chunks_to_bytecode<T, detail::ct_measure_bytecode(resolved)>(resolved);
@@ -619,7 +603,7 @@ namespace detail {
     static constexpr std::size_t      expanded_size = expand_info.size;
     static constexpr auto             data          = detail::ct_make_expanded<Tmpl, Entries...>();
     static constexpr std::string_view tmpl_sv{data.data(), expanded_size};
-    static constexpr auto             parsed = detail::ct_parse_expanded<Tmpl, T, Entries...>(std::string_view{data.data(), expanded_size});
+    static constexpr auto             parsed = detail::ct_parse_expanded_from_array<data, expanded_size, T>();
     static constexpr auto             ct_bc  = [] {
       auto bc = detail::ct_chunks_to_bytecode<T, detail::ct_measure_bytecode(parsed)>(parsed);
       if (expand_info.error.ec != error_code::none) bc.error = expand_info.error;
