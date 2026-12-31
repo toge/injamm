@@ -461,8 +461,8 @@ struct bytecode {
   }
 
   /** @brief 各 emit_section 命令の単純ボディ判定（literal/litvar のみ）を命令列から再計算する */
-  void recompute_section_simple_flags() noexcept {
-    section_simple_flags.assign(instructions.size(), 0);
+  void recompute_section_simple_flags() {
+    section_simple_flags.clear();
     for (std::size_t i = 0; i < instructions.size(); ++i) {
       auto const& inst = instructions[i];
       if (inst.op != bc_opcode::emit_section) continue;
@@ -476,12 +476,15 @@ struct bytecode {
           }
         }
       }
-      section_simple_flags[i] = simple ? 1 : 0;
+      if (simple) {
+        if (section_simple_flags.empty()) section_simple_flags.assign(instructions.size(), 0);
+        section_simple_flags[i] = 1;
+      }
     }
   }
 
   /** @brief 自身とネストされた partial の単純セクションボディフラグを再計算する */
-  void recompute_section_simple_flags_recursive(int depth = 0) noexcept {
+  void recompute_section_simple_flags_recursive(int depth = 0) {
     recompute_section_simple_flags();
     if (depth >= 64) return;
     for (auto const& entry : partial_entries) {
