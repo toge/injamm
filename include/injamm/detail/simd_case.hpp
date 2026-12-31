@@ -5,9 +5,13 @@
 #include <cstdint>
 #include <string>
 
+#if defined(__SSE2__) || defined(_M_X64) || defined(_M_AMD64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#define INJAMM_SIMD_CASE_SSE2 1
+#endif
+
 #if defined(__AVX2__) || defined(__AVX512BW__)
 #include <immintrin.h>
-#elif defined(__SSE2__)
+#elif defined(INJAMM_SIMD_CASE_SSE2)
 #include <emmintrin.h>
 #elif defined(__ARM_NEON)
 #include <arm_neon.h>
@@ -71,7 +75,7 @@ inline __mmask64 simd_html_mask512(__m512i v) noexcept {
 }
 #endif
 
-#if defined(__AVX2__) || defined(__SSE2__)
+#if defined(INJAMM_SIMD_CASE_SSE2)
 template <bool Upper>
 inline __m128i simd_case_vec128(__m128i v) noexcept {
   __m128i const lo = _mm_set1_epi8(Upper ? 'a' : 'A');
@@ -128,9 +132,9 @@ inline unsigned simd_neon_movemask(uint8x16_t v) noexcept {
 }
 #endif
 
-/** @brief src[0..len) を ASCII 大小変換して dst へコピーする（dst と src は非重複を前提） */
+/** @brief src[0..len) を ASCII 大小変換して dst へコピーする（dst == src または非重複を前提） */
 template <bool Upper>
-inline void simd_case_range(char* dst, char const* src, std::size_t len) noexcept {
+inline void simd_case_range(char const* src, char* dst, std::size_t len) noexcept {
   std::size_t i = 0;
 #if defined(__AVX512BW__)
   for (; i + 128 <= len; i += 128) {
@@ -145,12 +149,14 @@ inline void simd_case_range(char* dst, char const* src, std::size_t len) noexcep
   }
 #endif
 #if defined(__AVX2__)
+#if !defined(__AVX512BW__)
   for (; i + 64 <= len; i += 64) {
     __m256i const v0 = _mm256_loadu_si256(reinterpret_cast<__m256i const*>(src + i));
     __m256i const v1 = _mm256_loadu_si256(reinterpret_cast<__m256i const*>(src + i + 32));
     _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + i), simd_case_vec256<Upper>(v0));
     _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + i + 32), simd_case_vec256<Upper>(v1));
   }
+#endif
   for (; i + 32 <= len; i += 32) {
     __m256i const v = _mm256_loadu_si256(reinterpret_cast<__m256i const*>(src + i));
     _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + i), simd_case_vec256<Upper>(v));
@@ -159,7 +165,7 @@ inline void simd_case_range(char* dst, char const* src, std::size_t len) noexcep
     __m128i const v = _mm_loadu_si128(reinterpret_cast<__m128i const*>(src + i));
     _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + i), simd_case_vec128<Upper>(v));
   }
-#elif defined(__SSE2__)
+#elif defined(INJAMM_SIMD_CASE_SSE2)
   for (; i + 32 <= len; i += 32) {
     __m128i const v0 = _mm_loadu_si128(reinterpret_cast<__m128i const*>(src + i));
     __m128i const v1 = _mm_loadu_si128(reinterpret_cast<__m128i const*>(src + i + 16));
@@ -205,7 +211,7 @@ inline std::size_t simd_copy_cased_until_escape(char const* src, char* dst, std:
     if (mask != 0) return i + static_cast<std::size_t>(std::countr_zero(mask));
   }
 #endif
-#if defined(__AVX2__) || defined(__SSE2__)
+#if defined(__AVX2__) || defined(INJAMM_SIMD_CASE_SSE2)
   for (; i + 16 <= n; i += 16) {
     __m128i const v = _mm_loadu_si128(reinterpret_cast<__m128i const*>(src + i));
     _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + i), simd_case_vec128<Upper>(v));
@@ -239,3 +245,5 @@ inline void simd_to_lower(std::string& s) {
 }
 
 }  // namespace injamm::detail
+
+#undef INJAMM_SIMD_CASE_SSE2

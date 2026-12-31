@@ -32,6 +32,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -350,16 +351,6 @@ void ct_emit_var(T const& value, std::string& out, bool raw) {
   }
 }
 
-template <bool Upper>
-constexpr char ct_case_char(char c) noexcept {
-  if constexpr (Upper) {
-    if (c >= 'a' && c <= 'z') return static_cast<char>(c - 32);
-  } else {
-    if (c >= 'A' && c <= 'Z') return static_cast<char>(c + 32);
-  }
-  return c;
-}
-
 inline void ct_append_escaped_entity(std::string& out, char c) {
   switch (c) {
   case '&':  out.append("&amp;", 5); break;
@@ -371,13 +362,27 @@ inline void ct_append_escaped_entity(std::string& out, char c) {
   }
 }
 
+/** @brief sv が out の内部バッファと重なるか（同一オブジェクト・部分 view を含む） */
+inline bool ct_view_aliases_string(std::string const& out, std::string_view sv) noexcept {
+  if (sv.empty()) return false;
+  auto const* const      begin = out.data();
+  auto const* const      end   = begin + out.size();
+  std::less<char const*> less;
+  return !less(sv.data(), begin) && less(sv.data(), end);
+}
+
 /** @brief 大文字/小文字変換した文字列を std::string::resize_and_overwrite で直接追記する */
 template <bool Upper>
 inline void ct_append_case_raw(std::string& out, std::string_view sv) {
   if (sv.empty()) return;
+  if (ct_view_aliases_string(out, sv)) {
+    std::string const copy(sv);
+    ct_append_case_raw<Upper>(out, std::string_view{copy});
+    return;
+  }
   auto const base = out.size();
   out.resize_and_overwrite(base + sv.size(), [&](char* p, std::size_t) -> std::size_t {
-    simd_case_range<Upper>(p + base, sv.data(), sv.size());
+    simd_case_range<Upper>(sv.data(), p + base, sv.size());
     return base + sv.size();
   });
 }
@@ -385,6 +390,12 @@ inline void ct_append_case_raw(std::string& out, std::string_view sv) {
 /** @brief 大文字/小文字変換 + HTML エスケープをチャンク単位で追記する（SIMD 対応） */
 template <bool Upper>
 inline void ct_append_case_escaped_chunks(std::string& out, std::string_view sv) {
+  if (sv.empty()) return;
+  if (ct_view_aliases_string(out, sv)) {
+    std::string const copy(sv);
+    ct_append_case_escaped_chunks<Upper>(out, std::string_view{copy});
+    return;
+  }
   char        buf[256];
   std::size_t pos = 0;
   while (pos < sv.size()) {
@@ -396,7 +407,7 @@ inline void ct_append_case_escaped_chunks(std::string& out, std::string_view sv)
       pos += chunk;
       continue;
     }
-    ct_append_escaped_entity(out, ct_case_char<Upper>(sv[pos + esc]));
+    ct_append_escaped_entity(out, sv[pos + esc]);
     pos += esc + 1;
   }
 }
@@ -404,6 +415,12 @@ inline void ct_append_case_escaped_chunks(std::string& out, std::string_view sv)
 /** @brief 大文字/小文字変換 + HTML エスケープを 1 パスで追記する（エンティティは小文字のまま） */
 template <bool Upper>
 inline void ct_append_case_escaped(std::string& out, std::string_view sv) {
+  if (sv.empty()) return;
+  if (ct_view_aliases_string(out, sv)) {
+    std::string const copy(sv);
+    ct_append_case_escaped<Upper>(out, std::string_view{copy});
+    return;
+  }
   if (sv.size() <= 64) {
     ct_append_case_escaped_chunks<Upper>(out, sv);
     return;
@@ -415,7 +432,7 @@ inline void ct_append_case_escaped(std::string& out, std::string_view sv) {
     return base + esc;
   });
   if (esc == sv.size()) return;
-  ct_append_escaped_entity(out, ct_case_char<Upper>(sv[esc]));
+  ct_append_escaped_entity(out, sv[esc]);
   if (esc + 1 < sv.size()) ct_append_case_escaped_chunks<Upper>(out, sv.substr(esc + 1));
 }
 
