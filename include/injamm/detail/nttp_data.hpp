@@ -231,7 +231,7 @@ namespace detail {
    * @return ct_parsed_template<実チャンク数> パース済みチャンク配列
    */
   template <auto Tmpl, bool TrimBlocks = false, bool LstripBlocks = false>
-  consteval auto parse_fixed_impl() -> ct_parsed_template<parse_fixed_capacity<Tmpl, TrimBlocks, LstripBlocks>()> {
+  consteval auto parse_fixed_impl() {
     constexpr auto                       N   = parse_fixed_capacity<Tmpl, TrimBlocks, LstripBlocks>();
     constexpr std::string_view           sv  = nttp_string_view(Tmpl);
     ct_parse_context<N>                  ctx;
@@ -516,17 +516,18 @@ namespace detail {
 
   template <auto Tmpl, auto... Entries>
   consteval std::size_t ct_parse_expanded_capacity() {
-    constexpr auto info = ct_compute_expanded<Tmpl, Entries...>();
-    auto const     arr  = ct_make_expanded<Tmpl, Entries...>();
+    constexpr auto info        = ct_compute_expanded<Tmpl, Entries...>();
+    constexpr auto arr         = ct_make_expanded<Tmpl, Entries...>();
+    constexpr std::size_t partial_cap = ct_count_tag_openings(std::string_view{arr.data(), info.size}) + 1;
     std::string_view const sv{arr.data(), info.size};
-    ct_count_context<info.size + 1> ctx;
+    ct_count_context<partial_cap> ctx;
     prescan_partialdefs(ctx, sv);
     ct_parse_into(ctx, sv);
     return ct_parsed_capacity_from(ctx);
   }
 
   template <auto Tmpl, typename T, auto... Entries>
-  consteval auto ct_parse_expanded(std::string_view sv) -> ct_parsed_template<ct_parse_expanded_capacity<Tmpl, Entries...>()> {
+  consteval auto ct_parse_expanded(std::string_view sv) {
     constexpr auto N = ct_parse_expanded_capacity<Tmpl, Entries...>();
     detail::ct_parse_context<N> ctx;
     detail::prescan_partialdefs(ctx, sv);
