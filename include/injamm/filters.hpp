@@ -326,7 +326,7 @@ constexpr void apply_trim(std::string& str, std::string_view chars) {
           if (pos >= str.size()) break;
           found = str.find(entry.str_arg1, pos);
           if (found == std::string::npos) {
-            (void)hot_append(result, str, pos, std::string::npos);
+            (void)hot_append(result, str, pos, str.size() - pos);
             break;
           }
         }
@@ -366,8 +366,10 @@ constexpr void apply_trim(std::string& str, std::string_view chars) {
     if (i == size) break;
     std::string result;
     result.reserve(size + size / 4);
+    (void)hot_append(result, data, i);
     constexpr char hex[] = "0123456789ABCDEF";
-    for (char c : str) {
+    for (std::size_t j = i; j < size; ++j) {
+      char const c  = data[j];
       auto const uc = static_cast<unsigned char>(c);
       if ((uc >= 'A' && uc <= 'Z') || (uc >= 'a' && uc <= 'z') || (uc >= '0' && uc <= '9') ||
           uc == '-' || uc == '_' || uc == '.' || uc == '~') {
@@ -391,6 +393,8 @@ constexpr void apply_trim(std::string& str, std::string_view chars) {
       constexpr int max_repeat = 10000;
       if (n > max_repeat) n = max_repeat;
       auto const unit = str.size();
+      auto const max_n_by_size = std::numeric_limits<std::size_t>::max() / unit;
+      if (static_cast<std::size_t>(n) > max_n_by_size) n = static_cast<int>(max_n_by_size);
       str.reserve(unit * static_cast<std::size_t>(n));
       int copies = 1;
       while (copies * 2 <= n) {
@@ -405,23 +409,29 @@ constexpr void apply_trim(std::string& str, std::string_view chars) {
     break;
   }
   case string_filter::indent: {
-    if (entry.arg1 > 0 && !str.empty() && str.find('\n') != std::string::npos) {
+    if (entry.arg1 > 0 && !str.empty()) {
+      auto const first_nl = str.find('\n');
+      if (first_nl == std::string::npos) break;
       constexpr int max_indent = 1000;
-      auto width = entry.arg1 > max_indent ? max_indent : entry.arg1;
-      auto pad = std::string(static_cast<std::size_t>(width), ' ');
+      auto const width  = static_cast<std::size_t>(entry.arg1 > max_indent ? max_indent : entry.arg1);
+      std::size_t newline_count = 0;
+      for (char const c : str)
+        if (c == '\n') ++newline_count;
       std::string result;
-      result.reserve(str.size() + pad.size());
+      result.reserve(str.size() + width * newline_count);
       std::size_t pos = 0;
-      while (pos < str.size()) {
-        auto nl = str.find('\n', pos);
+      std::size_t nl  = first_nl;
+      while (true) {
+        (void)hot_append(result, str, pos, nl - pos);
+        result.push_back('\n');
+        (void)hot_append(result, width, ' ');
+        pos = nl + 1;
+        if (pos >= str.size()) break;
+        nl = str.find('\n', pos);
         if (nl == std::string::npos) {
           (void)hot_append(result, str, pos, str.size() - pos);
           break;
         }
-        (void)hot_append(result, str, pos, nl - pos);
-        result.push_back('\n');
-        (void)hot_append(result, pad);
-        pos = nl + 1;
       }
       str = std::move(result);
     }
