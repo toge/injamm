@@ -479,6 +479,26 @@ TEST_CASE("bytecode copy and move rebind filter and section views", "[injamm][by
     CHECK(r.error().ec == injamm::error_code::unknown_key);
     CHECK(r.error().custom_error_message == "missing");
   }
+
+  // 複数 join の区切り追加で literals が再確保されても先行ビューがダングリングしない
+  {
+    auto constexpr join_tmpl = injamm::fixed_string(
+        "{{#items | join(\",\")}}{{this}}{{/items}}|{{#items | join(\"-\")}}{{this}}{{/items}}");
+    auto ct = injamm::render<join_tmpl>(d);
+    REQUIRE(ct.has_value());
+    CHECK(*ct == "a,b|a-b");
+    using JD = injamm::detail::nttp_render_data<join_tmpl, false, false, CopyFilterData>;
+    auto jbc   = injamm::detail::to_bytecode(JD::ct_bc);
+    auto moved = std::move(jbc);
+    auto eng   = injamm::engine<CopyFilterData>(std::move(moved));
+    auto r     = eng.render(d);
+    REQUIRE(r.has_value());
+    CHECK(*r == "a,b|a-b");
+    auto copied = eng;
+    auto r2     = copied.render(d);
+    REQUIRE(r2.has_value());
+    CHECK(*r2 == "a,b|a-b");
+  }
 }
 
 TEST_CASE("forward_list size placeholder", "[injamm][size]") {

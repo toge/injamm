@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -421,6 +422,29 @@ struct bytecode {
   std::vector<partial_entry> partial_entries;/**< プリコンパイル済みpartialエントリ（call_partial 用） */
   bool is_simple = false;                   /**< コンパイル時解決: 単純テンプレ（litvar/literal/halt のみ）なら高速パスを使用 */
 
+  /** @brief custom_error_message が storage 内を指す場合のオフセット（O(1) 範囲判定） */
+  static std::size_t moved_error_offset(error_ctx const& err, std::string const& storage) noexcept {
+    auto const msg = err.custom_error_message;
+    if (msg.empty() || storage.empty()) return std::string::npos;
+    auto const* const storage_begin = storage.data();
+    auto const* const storage_end   = storage_begin + storage.size();
+    auto const* const msg_begin     = msg.data();
+    auto const* const msg_end       = msg_begin + msg.size();
+    std::less_equal<void const*> const le;
+    if (!le(static_cast<void const*>(storage_begin), static_cast<void const*>(msg_begin)) ||
+        !le(static_cast<void const*>(msg_end), static_cast<void const*>(storage_end))) {
+      return std::string::npos;
+    }
+    return static_cast<std::size_t>(msg_begin - storage_begin);
+  }
+
+  /** @brief move 後に記録したオフセットで custom_error_message を再束縛する */
+  static void apply_moved_error_view(error_ctx& err, std::string const& storage, std::size_t offset, std::size_t len) noexcept {
+    if (offset != std::string::npos) {
+      err.custom_error_message = std::string_view(storage.data() + offset, len);
+    }
+  }
+
   bytecode() = default;
   bytecode(bytecode const& o)
       : instructions(o.instructions), literals(o.literals), var_refs(o.var_refs),
@@ -433,16 +457,11 @@ struct bytecode {
         partial_entries(std::move(o.partial_entries)), is_simple(o.is_simple) {
     /** error.custom_error_message は template_storage 内を指しうるため、
      *  SSO 文字列の move 前に位置を記録し、move 後の storage 内へ再束縛する。 */
-    std::size_t const msg_len = o.error.custom_error_message.size();
-    std::size_t msg_pos = std::string::npos;
-    if (msg_len != 0 && !o.template_storage.empty()) {
-      msg_pos = o.template_storage.find(o.error.custom_error_message);
-    }
+    std::size_t const msg_offset = moved_error_offset(o.error, o.template_storage);
+    std::size_t const msg_len    = o.error.custom_error_message.size();
     error            = o.error;
     template_storage = std::move(o.template_storage);
-    if (msg_pos != std::string::npos) {
-      error.custom_error_message = std::string_view(template_storage.data() + msg_pos, msg_len);
-    }
+    apply_moved_error_view(error, template_storage, msg_offset, msg_len);
   }
   bytecode& operator=(bytecode const& o) {
     if (this != &o) {
@@ -460,11 +479,8 @@ struct bytecode {
   }
   bytecode& operator=(bytecode&& o) noexcept {
     if (this != &o) {
-      std::size_t const msg_len = o.error.custom_error_message.size();
-      std::size_t msg_pos = std::string::npos;
-      if (msg_len != 0 && !o.template_storage.empty()) {
-        msg_pos = o.template_storage.find(o.error.custom_error_message);
-      }
+      std::size_t const msg_offset = moved_error_offset(o.error, o.template_storage);
+      std::size_t const msg_len    = o.error.custom_error_message.size();
       instructions = std::move(o.instructions);
       literals = std::move(o.literals);
       var_refs = std::move(o.var_refs);
@@ -473,9 +489,7 @@ struct bytecode {
       template_storage = std::move(o.template_storage);
       partial_entries = std::move(o.partial_entries);
       is_simple = o.is_simple;
-      if (msg_pos != std::string::npos) {
-        error.custom_error_message = std::string_view(template_storage.data() + msg_pos, msg_len);
-      }
+      apply_moved_error_view(error, template_storage, msg_offset, msg_len);
     }
     return *this;
   }
