@@ -399,6 +399,21 @@ TEST_CASE("ct_partial_render_selected_unknown_name", "[injamm][ct][partial]") {
   CHECK(r.error().ec == injamm::error_code::unknown_key);
 }
 
+TEST_CASE("ct_partial_render_selected_simple_body_uses_unrolled_path", "[injamm][ct][partial]") {
+  auto constexpr tmpl = injamm::fixed_string("{{#partialdef name}}{{name}}{{/partialdef}}");
+  using D            = injamm::detail::nttp_render_data<tmpl, false, false, CtUser>;
+  using ClosureD     = injamm::detail::nttp_partial_closure_data<D, injamm::fixed_string("name")>;
+  constexpr auto const& closure = ClosureD::closure;
+  constexpr auto body_start = closure.count > 0 ? D::parsed.partial_body_starts[closure.order[closure.count - 1]] : closure.nested_body_start;
+  constexpr auto body_end   = closure.count > 0 ? D::parsed.partial_body_ends[closure.order[closure.count - 1]] : closure.nested_body_end;
+  using BodyD               = injamm::detail::nttp_partial_body_data<tmpl, body_start, body_end, false, false, CtUser>;
+  static_assert(injamm::detail::ct_can_unroll_nttp<BodyD, CtUser>());
+  CtUser user{"Bob", 25};
+  auto   r = injamm::render_partial<tmpl, "name">(user);
+  REQUIRE(r.has_value());
+  CHECK(*r == "Bob");
+}
+
 TEST_CASE("ct_partial_render_selected_drops_unreachable", "[injamm][ct][partial]") {
   // broken は存在しない partial を参照する不正な定義。
   // それを参照しない ok を指定してレンダリングする場合、broken はコンパイルされず

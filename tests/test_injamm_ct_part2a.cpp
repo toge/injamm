@@ -711,6 +711,23 @@ TEST_CASE("ct_render_into_error_propagated", "[injamm][ct][buffer_reuse][error]"
   CHECK(r.error().ec == injamm::error_code::unknown_key);
 }
 
+TEST_CASE("fixed_string @var render uses unrolled and hybrid paths", "[injamm][ct][atvar]") {
+  CtUser user{"Alice", 30};
+  auto constexpr straight = injamm::fixed_string("Hello {{@var(f)}}!");
+  static_assert(injamm::detail::ct_can_unroll_nttp<injamm::detail::nttp_atvar_data<straight, CtUser, injamm::fixed_string("f"), injamm::fixed_string("name")>, CtUser>());
+  auto r1 = injamm::render<straight, "f", "name">(user);
+  REQUIRE(r1.has_value());
+  CHECK(*r1 == "Hello Alice!");
+
+  CtUsersData users{{{"Alice", 30}, {"Bob", 25}}};
+  auto constexpr hybrid = injamm::fixed_string("{{#@var(s)}}{{name}}:{{age}};{{/@var(s)}}");
+  static_assert(injamm::detail::ct_can_hybrid_nttp<injamm::detail::nttp_atvar_data<hybrid, CtUsersData, injamm::fixed_string("s"), injamm::fixed_string("users")>, CtUsersData>());
+  std::string out;
+  auto r2 = injamm::render<hybrid, "s", "users">(users, out);
+  REQUIRE(r2.has_value());
+  CHECK(out == "Alice:30;Bob:25;");
+}
+
 // ---- chrono format フィルタ（NTTP） ----
 
 TEST_CASE("ct_chrono_format", "[injamm][ct][chrono]") {
