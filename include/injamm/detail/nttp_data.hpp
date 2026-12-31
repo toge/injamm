@@ -147,8 +147,8 @@ namespace detail {
    * @details ct_parse_into が partialdef 本体を読み飛ばすため、事前に
    *          定義一覧（名前・本文範囲・local 修飾子）を登録する。
    */
-  template <std::size_t N>
-  constexpr void prescan_partialdefs(ct_parse_context<N>& ctx, std::string_view sv) {
+  template <typename Ctx>
+  constexpr void prescan_partialdefs(Ctx& ctx, std::string_view sv) {
     std::size_t pos = 0;
     while (pos < sv.size()) {
       auto pdef_start = constexpr_find(sv, "{{#partialdef", pos);
@@ -197,6 +197,28 @@ namespace detail {
     }
   }
 
+  /** @brief ct_parse_into を軽量カウント用コンテキストで実行し、必要配列容量を求める */
+  template <typename Ctx>
+  consteval std::size_t ct_parsed_capacity_from(Ctx const& ctx) noexcept {
+    auto const n = ctx.tmpl.size > ctx.tmpl.partial_total ? ctx.tmpl.size : ctx.tmpl.partial_total;
+    return n == 0 ? 1 : n;
+  }
+
+  /**
+   * @brief コンパイル時パースの実チャンク数を事前計測する
+   * @details テンプレート長ではなく実際に生成されるチャンク数と partial 名数で配列容量を決めるため、
+   *          軽量カウント用コンテキストでパースを 1 回 dry-run する。
+   */
+  template <auto Tmpl, bool TrimBlocks = false, bool LstripBlocks = false>
+  consteval std::size_t parse_fixed_capacity() {
+    constexpr std::string_view sv          = nttp_string_view(Tmpl);
+    constexpr std::size_t      partial_cap = ct_count_tag_openings(sv) + 1;
+    ct_count_context<partial_cap> ctx;
+    prescan_partialdefs(ctx, sv);
+    ct_parse_into(ctx, sv, TrimBlocks, LstripBlocks);
+    return ct_parsed_capacity_from(ctx);
+  }
+
   /**
    * @brief コンパイル時パース実装（SoA 形式）
    *
@@ -206,12 +228,13 @@ namespace detail {
    *          fixed_string / FrozenString の両方に対応。
    *
    * @tparam Tmpl テンプレート文字列（NTTP）
-   * @return ct_parsed_template<Tmpl.size() + 1> パース済みチャンク配列
+   * @return ct_parsed_template<実チャンク数> パース済みチャンク配列
    */
   template <auto Tmpl, bool TrimBlocks = false, bool LstripBlocks = false>
-  consteval auto parse_fixed_impl() -> ct_parsed_template<Tmpl.size() + 1> {
-    auto                              sv = nttp_string_view(Tmpl);
-    ct_parse_context<Tmpl.size() + 1> ctx;
+  consteval auto parse_fixed_impl() -> ct_parsed_template<parse_fixed_capacity<Tmpl, TrimBlocks, LstripBlocks>()> {
+    constexpr auto                       N   = parse_fixed_capacity<Tmpl, TrimBlocks, LstripBlocks>();
+    constexpr std::string_view           sv  = nttp_string_view(Tmpl);
+    ct_parse_context<N>                  ctx;
     prescan_partialdefs(ctx, sv);
     ct_parse_into(ctx, sv, TrimBlocks, LstripBlocks);
     return ctx.tmpl;
@@ -491,9 +514,21 @@ namespace detail {
     return arr;
   }
 
+  template <auto Tmpl, auto... Entries>
+  consteval std::size_t ct_parse_expanded_capacity() {
+    constexpr auto info = ct_compute_expanded<Tmpl, Entries...>();
+    auto const     arr  = ct_make_expanded<Tmpl, Entries...>();
+    std::string_view const sv{arr.data(), info.size};
+    ct_count_context<info.size + 1> ctx;
+    prescan_partialdefs(ctx, sv);
+    ct_parse_into(ctx, sv);
+    return ct_parsed_capacity_from(ctx);
+  }
+
   template <auto Tmpl, typename T, auto... Entries>
-  consteval auto ct_parse_expanded(std::string_view sv) {
-    detail::ct_parse_context<ct_compute_expanded<Tmpl, Entries...>().size + 1> ctx;
+  consteval auto ct_parse_expanded(std::string_view sv) -> ct_parsed_template<ct_parse_expanded_capacity<Tmpl, Entries...>()> {
+    constexpr auto N = ct_parse_expanded_capacity<Tmpl, Entries...>();
+    detail::ct_parse_context<N> ctx;
     detail::prescan_partialdefs(ctx, sv);
     detail::ct_parse_into(ctx, sv);
     return detail::resolve_field_indices<T>(ctx.tmpl);
@@ -541,12 +576,22 @@ namespace detail {
    * @tparam Lstrip    引数テンプレート側の lstrip_blocks
    * @tparam T         コンテキスト型（glz::meta<T> 要特殊化）
    */
+  template <auto Tmpl, std::size_t BodyStart, std::size_t BodyEnd, bool Trim, bool Lstrip>
+  consteval std::size_t ct_partial_body_capacity() {
+    constexpr std::string_view sv   = nttp_string_view(Tmpl);
+    constexpr std::string_view body = sv.substr(BodyStart, BodyEnd - BodyStart);
+    ct_count_context<ct_count_tag_openings(body) + 1> ctx;
+    ct_parse_into(ctx, body, Trim, Lstrip);
+    return ct_parsed_capacity_from(ctx);
+  }
+
   template <auto Tmpl, std::size_t BodyStart, std::size_t BodyEnd, bool Trim, bool Lstrip, typename T>
   struct nttp_partial_body_data {
     static constexpr auto parsed = [] {
       constexpr std::string_view sv   = nttp_string_view(Tmpl);
       constexpr std::string_view body = sv.substr(BodyStart, BodyEnd - BodyStart);
-      ct_parse_context<body.size() + 1> ctx;
+      constexpr auto             N    = ct_partial_body_capacity<Tmpl, BodyStart, BodyEnd, Trim, Lstrip>();
+      ct_parse_context<N>        ctx;
       ct_parse_into(ctx, body, Trim, Lstrip);
       return ctx.tmpl;
     }();

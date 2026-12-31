@@ -63,6 +63,47 @@ TEST_CASE("ct_string_pool_partial_body_repeat_expands_beyond_template_pool", "[i
   CHECK(*full == *vm);
 }
 
+TEST_CASE("ct_parsed_and_bytecode_capacity_match_actual_counts", "[injamm][ct][pool]") {
+  auto constexpr tmpl = injamm::fixed_string(
+      "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      "{{name | replace(\"n\", \"N\")}}"
+      "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy");
+  using D = injamm::detail::nttp_render_data<tmpl, false, false, CtPoolData>;
+  static_assert(D::parsed.size == 3);
+  static_assert(D::parsed.kinds.size() == D::parsed.size);
+  static_assert(D::ct_bc.instructions.size() == D::ct_bc.instr_count);
+  static_assert(D::ct_bc.instructions.size() > D::parsed.kinds.size());
+  static_assert(D::ct_bc.var_refs.size() == D::ct_bc.var_ref_count);
+  static_assert(D::ct_bc.lit_entries.size() == D::ct_bc.literal_count);
+  static_assert(D::ct_bc.string_pool.size() == D::ct_bc.string_pool_size);
+  auto r = injamm::render<tmpl>(CtPoolData{"nn"});
+  REQUIRE(r.has_value());
+  CHECK(*r == std::string(100, 'x') + "NN" + std::string(100, 'y'));
+  auto vm = injamm::engine<CtPoolData>(
+                "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                "{{name | replace(\"n\", \"N\")}}"
+                "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy")
+                .render(CtPoolData{"nn"});
+  REQUIRE(vm.has_value());
+  CHECK(*r == *vm);
+}
+
+TEST_CASE("ct_parsed_capacity_covers_partials_without_chunks", "[injamm][ct][pool][partial]") {
+  auto constexpr tmpl = injamm::fixed_string(
+      "{{#partialdef a}}A:{{name}}{{/partialdef}}{{#partialdef b}}B:{{name}}{{/partialdef}}");
+  using D = injamm::detail::nttp_render_data<tmpl, false, false, CtPoolData>;
+  static_assert(D::parsed.size == 0);
+  static_assert(D::parsed.partial_total == 2);
+  static_assert(D::parsed.partial_names.size() == 2);
+  static_assert(D::ct_bc.instructions.size() == D::ct_bc.instr_count);
+  auto a = injamm::render_partial<tmpl, "a">(CtPoolData{"x"});
+  REQUIRE(a.has_value());
+  CHECK(*a == "A:x");
+  auto b = injamm::render_partial<tmpl, "b">(CtPoolData{"y"});
+  REQUIRE(b.has_value());
+  CHECK(*b == "B:y");
+}
+
 TEST_CASE("ct_string_pool_partial_body_many_literals", "[injamm][ct][pool][partial]") {
   auto constexpr tmpl = injamm::fixed_string(
       "{{#partialdef many}}"
