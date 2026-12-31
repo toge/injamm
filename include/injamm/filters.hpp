@@ -41,13 +41,31 @@ inline constexpr std::uint64_t _umul128(std::uint64_t ab, std::uint64_t cd, std:
 
 namespace injamm::detail {
 
+/** @brief 浮動小数表記（'.' / 'e' / 'E' のいずれか）を含むかを 1 パスで判定する */
+constexpr bool is_float_text(std::string_view sv) noexcept {
+  return sv.find_first_of(".eE") != std::string_view::npos;
+}
+
+/** @brief 桁区切りカンマ付き数値を str へ書き込む（str は再利用し、suffix を後置する） */
+constexpr void write_grouped_number(std::string& str, std::string_view digits, bool negative, std::string_view suffix = {}) {
+  std::size_t const digit_count = digits.size();
+  std::size_t const groups      = digit_count > 0 ? (digit_count - 1) / 3 : 0;
+  auto const        total       = digit_count + groups + suffix.size() + (negative ? 1u : 0u);
+  str.resize(total);
+  std::size_t out = 0;
+  if (negative) str[out++] = '-';
+  for (std::size_t i = 0; i < digit_count; ++i) {
+    if (i != 0 && ((digit_count - i) % 3) == 0) str[out++] = ',';
+    str[out++] = digits[i];
+  }
+  for (char const c : suffix) str[out++] = c;
+}
+
 /** @brief numify フィルタ本体（VM / NTTP / 結合フィルタ numify_precision 共用） */
 constexpr void apply_numify(std::string& str) {
-  auto data = str.data();
-  auto size = str.size();
-  if (str.find('.') != std::string::npos || str.find('e') != std::string::npos || str.find('E') != std::string::npos) {
+  if (is_float_text(str)) {
     double val{};
-    if (auto [p, ec] = glz::fast_float::from_chars(data, data + size, val); ec == std::errc()) {
+    if (auto [p, ec] = glz::fast_float::from_chars(str.data(), str.data() + str.size(), val); ec == std::errc()) {
       if (val == 0.0 && std::signbit(val)) val = 0.0;  // -0.0 の符号ビットが to_chars の出力に残るため正規化する
       bool negative = val < 0;
       if (negative)
@@ -72,52 +90,24 @@ constexpr void apply_numify(std::string& str) {
       std::array<char, 512> buf;
       auto [ptr, ec2] = std::to_chars(buf.data(), buf.data() + buf.size(), val, std::chars_format::fixed, static_cast<int>(prec));
       if (ec2 == std::errc()) {
-        std::string_view whole(buf.data(), static_cast<std::size_t>(ptr - buf.data()));
-        auto              dot    = whole.find('.');
-        auto              digits = whole.substr(0, dot);
-        std::string       result;
-        {
-          int int_digits = static_cast<int>(digits.size());
-          int groups     = (int_digits - 1) / 3;
-          result.resize(static_cast<std::size_t>(int_digits + groups), '\0');
-          int out_pos = static_cast<int>(result.size()) - 1;
-          int count   = 0;
-          for (int i = int_digits - 1; i >= 0; --i) {
-            result[static_cast<std::size_t>(out_pos--)] = digits[static_cast<std::size_t>(i)];
-            count++;
-            if (count % 3 == 0 && i > 0) {
-              result[static_cast<std::size_t>(out_pos--)] = ',';
-            }
-          }
-        }
-        if (dot != std::string_view::npos)
-          result += whole.substr(dot);
-        str = negative ? "-" + result : result;
+        std::string_view const whole(buf.data(), static_cast<std::size_t>(ptr - buf.data()));
+        auto const             dot    = whole.find('.');
+        auto const             digits = whole.substr(0, dot);
+        auto const             suffix = (dot != std::string_view::npos) ? whole.substr(dot) : std::string_view{};
+        write_grouped_number(str, digits, negative, suffix);
       }
     }
   } else {
     long long val{};
-    if (auto [p, ec] = std::from_chars(data, data + size, val); ec == std::errc()) {
-      std::string num      = std::to_string(val);
-      bool        negative = !num.empty() && num[0] == '-';
-      if (negative)
-        num.erase(0, 1);
-      std::string result;
-      {
-        int digits = static_cast<int>(num.size());
-        int groups = (digits - 1) / 3;
-        result.resize(digits + groups, '\0');
-        int out_pos = static_cast<int>(result.size()) - 1;
-        int count   = 0;
-        for (int i = digits - 1; i >= 0; --i) {
-          result[out_pos--] = num[i];
-          count++;
-          if (count % 3 == 0 && i > 0) {
-            result[out_pos--] = ',';
-          }
-        }
+    if (auto [p, ec] = std::from_chars(str.data(), str.data() + str.size(), val); ec == std::errc()) {
+      std::array<char, 32> buf;
+      auto [ptr, ec2] = std::to_chars(buf.data(), buf.data() + buf.size(), val);
+      if (ec2 == std::errc()) {
+        std::string_view num(buf.data(), static_cast<std::size_t>(ptr - buf.data()));
+        bool const       negative = !num.empty() && num.front() == '-';
+        if (negative) num.remove_prefix(1);
+        write_grouped_number(str, num, negative);
       }
-      str = negative ? "-" + result : result;
     }
   }
 }
@@ -323,19 +313,25 @@ constexpr void apply_trim(std::string& str, std::string_view chars) {
   case string_filter::replace: {
     if (!entry.str_arg1.empty()) {
       /** replace(old,new): str 中の str_arg1 を str_arg2 に置換 */
-      std::string result;
-      std::size_t pos = 0;
-      while (pos < str.size()) {
-        auto found = str.find(entry.str_arg1, pos);
-        if (found == std::string::npos) {
-          (void)hot_append(result, str, pos, std::string::npos);
-          break;
+      auto const first = str.find(entry.str_arg1);
+      if (first != std::string::npos) {
+        std::string result;
+        result.reserve(str.size());
+        std::size_t pos   = 0;
+        std::size_t found = first;
+        while (true) {
+          (void)hot_append(result, str, pos, found - pos);
+          (void)hot_append(result, entry.str_arg2);
+          pos = found + entry.str_arg1.size();
+          if (pos >= str.size()) break;
+          found = str.find(entry.str_arg1, pos);
+          if (found == std::string::npos) {
+            (void)hot_append(result, str, pos, std::string::npos);
+            break;
+          }
         }
-        (void)hot_append(result, str, pos, found - pos);
-        (void)hot_append(result, entry.str_arg2);
-        pos = found + entry.str_arg1.size();
+        str = std::move(result);
       }
-      str = std::move(result);
     } else {
       /** 引数なし replace: str 中の全 '\n' を ' ' に置換（後方互換） */
       for (auto& c : str) {
@@ -357,8 +353,19 @@ constexpr void apply_trim(std::string& str, std::string_view chars) {
     break;
   case string_filter::urlencode: {
     /** urlencode: RFC 3986 の unreserved（ALPHA / DIGIT / "-" / "_" / "." / "~"）以外を %XX 大文字16進へ */
+    char const* const data = str.data();
+    auto const        size = str.size();
+    std::size_t       i    = 0;
+    while (i < size) {
+      auto const uc = static_cast<unsigned char>(data[i]);
+      if (!((uc >= 'A' && uc <= 'Z') || (uc >= 'a' && uc <= 'z') || (uc >= '0' && uc <= '9') ||
+            uc == '-' || uc == '_' || uc == '.' || uc == '~'))
+        break;
+      ++i;
+    }
+    if (i == size) break;
     std::string result;
-    result.reserve(str.size() + str.size() / 4);
+    result.reserve(size + size / 4);
     constexpr char hex[] = "0123456789ABCDEF";
     for (char c : str) {
       auto const uc = static_cast<unsigned char>(c);
@@ -383,19 +390,27 @@ constexpr void apply_trim(std::string& str, std::string_view chars) {
       // 数十 GiB を要求できるため上限を設ける）。
       constexpr int max_repeat = 10000;
       if (n > max_repeat) n = max_repeat;
-      auto saved = str;
-      str.reserve(saved.size() * static_cast<std::size_t>(n));
-      for (int i = 1; i < n; ++i)
-        str += saved;
+      auto const unit = str.size();
+      str.reserve(unit * static_cast<std::size_t>(n));
+      int copies = 1;
+      while (copies * 2 <= n) {
+        auto const old_size = str.size();
+        (void)hot_append(str, str.data(), old_size);
+        copies *= 2;
+      }
+      if (copies < n) {
+        (void)hot_append(str, str.data(), static_cast<std::size_t>(n - copies) * unit);
+      }
     }
     break;
   }
   case string_filter::indent: {
-    if (entry.arg1 > 0 && !str.empty()) {
+    if (entry.arg1 > 0 && !str.empty() && str.find('\n') != std::string::npos) {
       constexpr int max_indent = 1000;
       auto width = entry.arg1 > max_indent ? max_indent : entry.arg1;
       auto pad = std::string(static_cast<std::size_t>(width), ' ');
       std::string result;
+      result.reserve(str.size() + pad.size());
       std::size_t pos = 0;
       while (pos < str.size()) {
         auto nl = str.find('\n', pos);
@@ -453,7 +468,7 @@ constexpr void apply_trim(std::string& str, std::string_view chars) {
   case int_filter::abs: {
     auto data = str.data();
     auto size = str.size();
-    if (str.find('.') != std::string::npos || str.find('e') != std::string::npos || str.find('E') != std::string::npos) {
+    if (is_float_text(str)) {
       double val{};
       if (auto [p, ec] = glz::fast_float::from_chars(data, data + size, val); ec == std::errc()) {
         std::array<char, glz::zmij::double_buffer_size> buf;
@@ -506,7 +521,7 @@ constexpr void apply_trim(std::string& str, std::string_view chars) {
   case int_filter::neg: {
     auto data = str.data();
     auto size = str.size();
-    if (str.find('.') != std::string::npos || str.find('e') != std::string::npos || str.find('E') != std::string::npos) {
+    if (is_float_text(str)) {
       double val{};
       if (auto [p, ec] = glz::fast_float::from_chars(data, data + size, val); ec == std::errc()) {
         std::array<char, glz::zmij::double_buffer_size> buf;
@@ -516,14 +531,16 @@ constexpr void apply_trim(std::string& str, std::string_view chars) {
     } else {
       long long val{};
       if (auto [p, ec] = std::from_chars(data, data + size, val); ec == std::errc()) {
-        std::array<char, 32> buf;
-        if (auto [tp, tec] = std::to_chars(buf.data(), buf.data() + buf.size(), val); tec == std::errc()) {
-          std::string_view sv(buf.data(), tp - buf.data());
-          if (!sv.empty() && sv[0] == '-') {
-            sv.remove_prefix(1);
-            str.assign(sv);
-          } else {
-            str = std::string("-") + std::string(sv);
+        std::array<char, 33> buf;
+        if (val < 0) {
+          if (auto [tp, tec] = std::to_chars(buf.data(), buf.data() + buf.size(), val); tec == std::errc()) {
+            std::string_view sv(buf.data(), tp - buf.data());
+            if (!sv.empty() && sv[0] == '-') str.assign(sv.substr(1));
+          }
+        } else {
+          buf[0] = '-';
+          if (auto [tp, tec] = std::to_chars(buf.data() + 1, buf.data() + buf.size(), val); tec == std::errc()) {
+            str.assign(buf.data(), tp - buf.data());
           }
         }
       }
@@ -556,7 +573,7 @@ constexpr void apply_trim(std::string& str, std::string_view chars) {
   case int_filter::is_neg: {
     auto data = str.data();
     auto size = str.size();
-    if (str.find('.') != std::string::npos || str.find('e') != std::string::npos || str.find('E') != std::string::npos) {
+    if (is_float_text(str)) {
       double val{};
       if (auto [p, ec] = glz::fast_float::from_chars(data, data + size, val); ec == std::errc()) {
         str = val < 0 ? "true" : "false";
@@ -582,7 +599,7 @@ constexpr void apply_trim(std::string& str, std::string_view chars) {
     auto target = entry.arg;
     auto data   = str.data();
     auto size   = str.size();
-    if (str.find('.') != std::string::npos || str.find('e') != std::string::npos || str.find('E') != std::string::npos) {
+    if (is_float_text(str)) {
       double val{};
       if (auto [p, ec] = glz::fast_float::from_chars(data, data + size, val); ec == std::errc()) {
         str = (val == static_cast<double>(target)) ? "true" : "false";
@@ -614,7 +631,7 @@ constexpr void apply_trim(std::string& str, std::string_view chars) {
     auto data   = str.data();
     auto size   = str.size();
     bool result = false;
-    if (str.find('.') != std::string::npos || str.find('e') != std::string::npos || str.find('E') != std::string::npos) {
+    if (is_float_text(str)) {
       double val{};
       if (auto [p, ec] = glz::fast_float::from_chars(data, data + size, val); ec == std::errc()) {
         double ftarget = static_cast<double>(entry.arg);
@@ -692,7 +709,7 @@ constexpr void apply_trim(std::string& str, std::string_view chars) {
     auto arg    = entry.arg;
     auto data   = str.data();
     auto size   = str.size();
-    if (str.find('.') != std::string::npos || str.find('e') != std::string::npos || str.find('E') != std::string::npos) {
+    if (is_float_text(str)) {
       double val{};
       if (auto [p, ec] = glz::fast_float::from_chars(data, data + size, val); ec == std::errc()) {
         std::array<char, glz::zmij::double_buffer_size> buf;
@@ -715,7 +732,7 @@ constexpr void apply_trim(std::string& str, std::string_view chars) {
     auto arg    = entry.arg;
     auto data   = str.data();
     auto size   = str.size();
-    if (str.find('.') != std::string::npos || str.find('e') != std::string::npos || str.find('E') != std::string::npos) {
+    if (is_float_text(str)) {
       double val{};
       if (auto [p, ec] = glz::fast_float::from_chars(data, data + size, val); ec == std::errc()) {
         std::array<char, glz::zmij::double_buffer_size> buf;
@@ -738,7 +755,7 @@ constexpr void apply_trim(std::string& str, std::string_view chars) {
     auto arg    = entry.arg;
     auto data   = str.data();
     auto size   = str.size();
-    if (str.find('.') != std::string::npos || str.find('e') != std::string::npos || str.find('E') != std::string::npos) {
+    if (is_float_text(str)) {
       double val{};
       if (auto [p, ec] = glz::fast_float::from_chars(data, data + size, val); ec == std::errc()) {
         std::array<char, glz::zmij::double_buffer_size> buf;
@@ -764,7 +781,7 @@ constexpr void apply_trim(std::string& str, std::string_view chars) {
     if (arg == 0) {
       return std::unexpected(error_ctx{.ec = error_code::division_by_zero});
     }
-    if (str.find('.') != std::string::npos || str.find('e') != std::string::npos || str.find('E') != std::string::npos) {
+    if (is_float_text(str)) {
       double val{};
       if (auto [p, ec] = glz::fast_float::from_chars(data, data + size, val); ec == std::errc()) {
         std::array<char, glz::zmij::double_buffer_size> buf;
@@ -792,20 +809,21 @@ constexpr void apply_trim(std::string& str, std::string_view chars) {
   case int_filter::zerofill: {
     long long val{};
     if (auto [p, ec] = std::from_chars(str.data(), str.data() + str.size(), val); ec == std::errc()) {
-      auto width    = entry.arg;
-      if (width > max_string_pad_width) width = max_string_pad_width;
-      auto s        = std::to_string(val);
-      bool negative = !s.empty() && s[0] == '-';
-      if (negative)
-        s.erase(0, 1);
-      auto digits = static_cast<int>(s.size());
-      auto total  = negative ? digits + 1 : digits;
-      if (total < width) {
-        auto padding = width - total;
-        if (negative) {
-          str = "-" + std::string(padding, '0') + s;
-        } else {
-          str = std::string(padding, '0') + s;
+      std::array<char, 32> buf;
+      if (auto [tp, tec] = std::to_chars(buf.data(), buf.data() + buf.size(), val); tec == std::errc()) {
+        std::string_view sv(buf.data(), tp - buf.data());
+        bool const       negative = !sv.empty() && sv.front() == '-';
+        if (negative) sv.remove_prefix(1);
+        auto width = entry.arg;
+        if (width > max_string_pad_width) width = max_string_pad_width;
+        auto const total = static_cast<int>(sv.size() + (negative ? 1u : 0u));
+        if (total < width) {
+          auto const padding = static_cast<std::size_t>(width - total);
+          str.resize(static_cast<std::size_t>(width));
+          std::size_t out = 0;
+          if (negative) str[out++] = '-';
+          for (std::size_t i = 0; i < padding; ++i) str[out++] = '0';
+          for (char const c : sv) str[out++] = c;
         }
       }
     }
