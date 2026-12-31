@@ -320,4 +320,24 @@ void compile_ctx_resolve_path(std::string_view path, std::vector<std::uint32_t>&
   }
 }
 
+/** @brief 固定長配列へパスヒントを解決する（ヒープ確保なし・最大4階層） */
+template <class V>
+std::size_t compile_ctx_resolve_path_fixed(std::string_view path, std::uint32_t* out, std::size_t cap,
+                                           std::size_t count = 0) {
+  if constexpr (ct_glz_reflectable<V>) {
+    if (count >= cap) return count;
+    auto const dot = path.find('.');
+    auto const seg = path.substr(0, dot);
+    auto const idx = compile_ctx_resolve_field<V>(seg);
+    out[count++] = idx;
+    if (dot == std::string_view::npos || idx == UINT32_MAX) return count;
+    compile_ctx_with_field_type<V>(idx, [&]<class FT>() {
+      if constexpr (ct_glz_reflectable<FT>) {
+        count = compile_ctx_resolve_path_fixed<FT>(path.substr(dot + 1), out, cap, count);
+      }
+    });
+  }
+  return count;
+}
+
 } // namespace injamm::detail

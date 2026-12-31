@@ -449,11 +449,11 @@ void re_resolve_var_ref(bc_var_ref& ref) {
       ref.compare_rhs_is_size = true;
     }
     if (ref.compare_rhs_has_dot) {
-      std::vector<std::uint32_t> out;
-      compile_ctx_resolve_path<T>(rhs_text, out);
-      ref.compare_rhs_field_index = (!out.empty() ? out[0] : UINT32_MAX);
-      if (!out.empty() && out[0] != UINT32_MAX) {
-        auto n = std::min<std::size_t>(out.size(), ref.compare_rhs_path_indices.size());
+      std::array<std::uint32_t, 4> out{};
+      auto const                   count = compile_ctx_resolve_path_fixed<T>(rhs_text, out.data(), out.size(), 0);
+      ref.compare_rhs_field_index = (count != 0 ? out[0] : UINT32_MAX);
+      if (count != 0 && out[0] != UINT32_MAX) {
+        auto n = std::min<std::size_t>(count, ref.compare_rhs_path_indices.size());
         for (std::size_t i = 0; i < n; ++i) ref.compare_rhs_path_indices[i] = out[i];
         ref.compare_rhs_path_hint_len = static_cast<std::uint8_t>(n);
       }

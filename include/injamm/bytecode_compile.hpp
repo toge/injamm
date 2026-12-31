@@ -56,8 +56,8 @@ struct compile_ctx_ops {
   std::uint32_t (*resolve)(std::string_view);
   /** @brief セクションキーに対する本体コンテキストの ops を返す */
   compile_ctx_ops (*section_child)(std::string_view);
-  /** @brief ドット区切りパスの階層別フィールドインデックスを解決する */
-  void (*resolve_path)(std::string_view, std::vector<std::uint32_t>&);
+  /** @brief ドット区切りパスの階層別フィールドインデックスを固定長配列へ解決する */
+  std::size_t (*resolve_path)(std::string_view, std::uint32_t*, std::size_t, std::size_t);
   /** @brief enum フィールドの列挙子名→整数解決（if 比較用） */
   std::optional<long long> (*enum_lookup)(std::uint32_t, std::string_view);
   /** @brief コンテキスト型がコンパイル時に既知か（false なら resolve 失敗を根拠にした最適化は不可） */
@@ -73,7 +73,7 @@ inline compile_ctx_ops null_compile_ctx_ops() noexcept {
   return {
       [](std::string_view) -> std::uint32_t { return UINT32_MAX; },
       [](std::string_view) { return null_compile_ctx_ops(); },
-      [](std::string_view, std::vector<std::uint32_t>&) {},
+      [](std::string_view, std::uint32_t*, std::size_t, std::size_t) -> std::size_t { return 0; },
       [](std::uint32_t, std::string_view) { return std::optional<long long>{}; },
       false,
       false,
@@ -190,7 +190,7 @@ inline void mark_partial_scopes_with(bytecode& bc, bytecode::root_key_probe_fn m
  *           runtime_field_accessible な型は実行時 find() で任意キーを解決しうるため false。 */
 template <class V>
 compile_ctx_ops make_compile_ctx_ops() {
-  return {&compile_ctx_resolve_field<V>, &compile_ctx_section_child<V>, &compile_ctx_resolve_path<V>,
+  return {&compile_ctx_resolve_field<V>, &compile_ctx_section_child<V>, &compile_ctx_resolve_path_fixed<V>,
           &compile_ctx_enum_lookup<V>, !runtime_field_accessible<V>, false, false};
 }
 
@@ -329,9 +329,9 @@ class bc_compiler {
       if (sub.find('.') == std::string_view::npos) {
         ref.field_index = ctx.resolve(sub);
       } else {
-        std::vector<std::uint32_t> out;
-        ctx.resolve_path(sub, out);
-        auto m = std::min<std::size_t>(out.size(), ref.path_indices.size());
+        std::array<std::uint32_t, 4> out{};
+        auto const                   count = ctx.resolve_path(sub, out.data(), out.size(), 0);
+        auto const                   m     = std::min<std::size_t>(count, ref.path_indices.size());
         for (std::size_t k = 0; k < m; ++k) {
           ref.path_indices[k] = out[k];
         }
@@ -379,24 +379,24 @@ class bc_compiler {
         special != special_var_kind::lp_unknown) {
       return;
     }
-    std::vector<std::uint32_t> out;
-    ctx_stack_.back().resolve_path(key, out);
-    bool local_resolved = !out.empty() && out[0] != UINT32_MAX;
+    std::array<std::uint32_t, 4> out{};
+    auto                         out_count = ctx_stack_.back().resolve_path(key, out.data(), out.size(), 0);
+    bool const                   local_resolved = out_count != 0 && out[0] != UINT32_MAX;
     if (!local_resolved) {
-      out.clear();
+      out_count = 0;
       if (!try_rewrite_ancestor_binding(idx, key)) {
         /** 現在コンテキストで解決できない場合はルート型チェーンを試す（セクションの root 探索に一致） */
-        compile_ctx_resolve_path<T>(key, out);
-        if (!out.empty() && out[0] == UINT32_MAX) {
-          out.clear();
-        } else if (!out.empty() && ctx_stack_.size() > 1 && ctx_stack_.back().known) {
+        out_count = compile_ctx_resolve_path_fixed<T>(key, out.data(), out.size(), 0);
+        if (out_count == 0 || out[0] == UINT32_MAX) {
+          out_count = 0;
+        } else if (ctx_stack_.size() > 1 && ctx_stack_.back().known) {
           bc_.var_refs[idx].root_fallback = root_fb_proven;
         }
       }
     }
     /** インライン固定長配列（4階層まで）にコピーする */
     auto& ref = bc_.var_refs[idx];
-    auto  n   = std::min<std::size_t>(out.size(), ref.path_indices.size());
+    auto  n   = std::min<std::size_t>(out_count, ref.path_indices.size());
     for (std::size_t i = 0; i < n; ++i) {
       ref.path_indices[i] = out[i];
     }
@@ -530,10 +530,6 @@ class bc_compiler {
    */
   void emit_var(std::string_view key, bool raw, std::vector<string_filter_entry> filters = {}, std::vector<int_filter_entry> int_filters = {}, std::vector<float_filter_entry> float_filters = {}, std::vector<std::uint8_t> filter_order = {}) {
     auto idx = add_resolved_var_ref(key);
-    bc_.var_refs[idx].filters = filters;
-    bc_.var_refs[idx].int_filters = int_filters;
-    bc_.var_refs[idx].float_filters = float_filters;
-    bc_.var_refs[idx].filter_order = filter_order;
     // safe / json / format フィルタの検出
     bool has_safe = false;
     bool has_json = false;
@@ -556,10 +552,12 @@ class bc_compiler {
         if (last.op == bc_opcode::emit_literal) {
           last.op = use_raw ? bc_opcode::emit_litvar_raw : bc_opcode::emit_litvar;
           last.operand2 = idx;
-          return;
+        } else {
+          bc_.add_instruction(use_raw ? bc_opcode::emit_var_raw : bc_opcode::emit_var, idx);
         }
+      } else {
+        bc_.add_instruction(use_raw ? bc_opcode::emit_var_raw : bc_opcode::emit_var, idx);
       }
-      bc_.add_instruction(use_raw ? bc_opcode::emit_var_raw : bc_opcode::emit_var, idx);
     } else {
       // フィルタ専用パス: 後続フィルタ命令数を operand に格納（executor がスキップ用に使用）
       bc_.var_refs[idx].filter_flags = flags;
@@ -570,6 +568,11 @@ class bc_compiler {
       }, filters, int_filters, float_filters, filter_order);
       bc_.add_instruction(use_raw ? bc_opcode::emit_filtered_raw : bc_opcode::emit_filtered);
     }
+    auto& ref = bc_.var_refs[idx];
+    ref.filters = std::move(filters);
+    ref.int_filters = std::move(int_filters);
+    ref.float_filters = std::move(float_filters);
+    ref.filter_order = std::move(filter_order);
   }
 
   /**
@@ -785,10 +788,10 @@ class bc_compiler {
           bc_.set_field_index(idx, root_idx);
         }
       } else {
-        std::vector<std::uint32_t> out;
-        compile_ctx_resolve_path<T>(effective, out);
-        if (!out.empty() && out[0] != UINT32_MAX) {
-          auto n = std::min<std::size_t>(out.size(), ref.path_indices.size());
+        std::array<std::uint32_t, 4> out{};
+        auto const                   count = compile_ctx_resolve_path_fixed<T>(effective, out.data(), out.size(), 0);
+        if (count != 0 && out[0] != UINT32_MAX) {
+          auto const n = std::min<std::size_t>(count, ref.path_indices.size());
           for (std::size_t i = 0; i < n; ++i) {
             ref.path_indices[i] = out[i];
           }
@@ -1341,18 +1344,19 @@ class bc_compiler {
                 cmp_ref.compare_rhs_is_size = true;
               }
               if (cmp_ref.compare_rhs_has_dot) {
-                std::vector<std::uint32_t> out;
+                std::array<std::uint32_t, 4> out{};
+                std::size_t                  out_count = 0;
                 if (!cmp_ref.compare_rhs_root) {
-                  ctx_stack_.back().resolve_path(rhs_eff, out);
-                  if (out.empty() || out[0] == UINT32_MAX) out.clear();
+                  out_count = ctx_stack_.back().resolve_path(rhs_eff, out.data(), out.size(), 0);
+                  if (out_count == 0 || out[0] == UINT32_MAX) out_count = 0;
                 }
-                if (out.empty()) {
-                  compile_ctx_resolve_path<T>(rhs_eff, out);
-                  if (out.empty() || out[0] == UINT32_MAX) out.clear();
+                if (out_count == 0) {
+                  out_count = compile_ctx_resolve_path_fixed<T>(rhs_eff, out.data(), out.size(), 0);
+                  if (out_count == 0 || out[0] == UINT32_MAX) out_count = 0;
                 }
-                if (!out.empty()) {
+                if (out_count != 0) {
                   cmp_ref.compare_rhs_field_index = out[0];
-                  auto n = std::min<std::size_t>(out.size(), cmp_ref.compare_rhs_path_indices.size());
+                  auto n = std::min<std::size_t>(out_count, cmp_ref.compare_rhs_path_indices.size());
                   for (std::size_t i = 0; i < n; ++i) cmp_ref.compare_rhs_path_indices[i] = out[i];
                   cmp_ref.compare_rhs_path_hint_len = static_cast<std::uint8_t>(n);
                 }
@@ -1374,10 +1378,6 @@ class bc_compiler {
     bool has_filters_actual = !filters.empty() || !int_filters.empty() || !float_filters.empty();
     if (compare_op == bc_opcode::emit_if) {
       auto idx = add_resolved_var_ref(expr);
-      bc_.var_refs[idx].filters = filters;
-      bc_.var_refs[idx].int_filters = int_filters;
-      bc_.var_refs[idx].float_filters = float_filters;
-      bc_.var_refs[idx].filter_order = filter_order;
       if (has_filters_actual) {
         std::uint8_t flags = 0;
         for (auto const& f : filters) {
@@ -1394,6 +1394,11 @@ class bc_compiler {
       } else {
         bc_.add_instruction(bc_opcode::emit_if, 0, idx);
       }
+      auto& ref = bc_.var_refs[idx];
+      ref.filters = std::move(filters);
+      ref.int_filters = std::move(int_filters);
+      ref.float_filters = std::move(float_filters);
+      ref.filter_order = std::move(filter_order);
     }
 
     auto if_instr_idx = bc_.current_offset() - 1;

@@ -921,6 +921,28 @@ TEST_CASE("callback_sink engine streaming matches string render", "[sink]") {
   CHECK(chunks > 1);
 }
 
+TEST_CASE("callback_sink large chunk flushes directly without buffer growth", "[sink]") {
+  std::string           collected;
+  int                   chunks = 0;
+  injamm::callback_sink sink(
+      [&](std::string_view sv) {
+        collected.append(sv.data(), sv.size());
+        ++chunks;
+      },
+      8);
+  std::string const big(100, 'x');
+  sink.append(big);
+  CHECK(collected == big);
+  CHECK(chunks == 1);
+  sink.flush();
+  CHECK(collected == big);
+  CHECK(chunks == 1);
+  sink.append("abc");
+  sink.flush();
+  CHECK(collected == big + "abc");
+  CHECK(chunks == 2);
+}
+
 TEST_CASE("callback_sink flush delivers remainder", "[sink]") {
   injamm::engine<BcBoolData> eng("hello world");
   std::string                collected;

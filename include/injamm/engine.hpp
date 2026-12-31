@@ -65,6 +65,11 @@ public:
   explicit callback_sink(Fn fn, std::size_t chunk_size = 4096) : fn_(std::move(fn)), chunk_size_(chunk_size) {}
 
   void append(std::string_view sv) {
+    if (!sv.empty() && sv.size() >= chunk_size_) {
+      flush();
+      fn_(sv);
+      return;
+    }
     if (!buf_.empty() && buf_.size() + sv.size() > chunk_size_) flush();
     (void)detail::hot_append(buf_, sv.data(), sv.size());
   }
