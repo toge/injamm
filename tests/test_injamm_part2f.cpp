@@ -501,6 +501,46 @@ TEST_CASE("bytecode copy and move rebind filter and section views", "[injamm][by
   }
 }
 
+struct FilterEdgeData {
+  std::string s;
+};
+template <>
+struct glz::meta<FilterEdgeData> {
+  static constexpr auto value = glz::object("s", &FilterEdgeData::s);
+};
+
+TEST_CASE("filter fast path edge semantics", "[injamm][filter]") {
+  auto check = [](std::string_view tmpl, std::string input, std::string_view expected) {
+    FilterEdgeData d{std::move(input)};
+    auto           r = injamm::engine<FilterEdgeData>(std::string(tmpl)).render(d);
+    REQUIRE(r.has_value());
+    CHECK(*r == expected);
+  };
+
+  check("{{s | numify}}", "1.5e3", "1,500");
+  check("{{s | numify}}", "-9223372036854775808", "-9,223,372,036,854,775,808");
+  check("{{s | neg}}", "-9223372036854775808", "9223372036854775808");
+  check("{{s | neg}}", "0", "-0");
+  check("{{s | zerofill(25)}}", "-9223372036854775808", std::string("-") + std::string(5, '0') + "9223372036854775808");
+  check("{{s | replace(\"\", \"X\")}}", "a\nb", "a b");
+  check("{{s | replace(\"zz\", \"X\")}}", "abc", "abc");
+  check("{{s | replace(\"ab\", \"X\")}}", "ababab", "XXX");
+  check("{{s | urlencode}}", "abc-_.~", "abc-_.~");
+  check("{{s | urlencode}}", "a b", "a%20b");
+  check("{{s | indent(4)}}", "abc", "abc");
+  check("{{s | repeat(7)}}", "ab", "ababababababab");
+  check("{{s | repeat(0)}}", "ab", "");
+  check("{{s | repeat(1)}}", "ab", "ab");
+  {
+    FilterEdgeData d{std::string("x")};
+    auto           r = injamm::engine<FilterEdgeData>("{{s | repeat(10000)}}").render(d);
+    REQUIRE(r.has_value());
+    CHECK(r->size() == 10000);
+    CHECK(r->front() == 'x');
+    CHECK(r->back() == 'x');
+  }
+}
+
 TEST_CASE("forward_list size placeholder", "[injamm][size]") {
   FlIntData d;
   auto out = injamm::engine<FlIntData>("{{fl.size}}").render(d);
