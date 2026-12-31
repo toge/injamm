@@ -430,9 +430,19 @@ struct bytecode {
   bytecode(bytecode&& o) noexcept
       : instructions(std::move(o.instructions)), literals(std::move(o.literals)),
         var_refs(std::move(o.var_refs)), literal_total_size(o.literal_total_size),
-        error(std::move(o.error)), template_storage(std::move(o.template_storage)),
         partial_entries(std::move(o.partial_entries)), is_simple(o.is_simple) {
-    if (!error.custom_error_message.empty()) rebind_error_view();
+    /** error.custom_error_message は template_storage 内を指しうるため、
+     *  SSO 文字列の move 前に位置を記録し、move 後の storage 内へ再束縛する。 */
+    std::size_t const msg_len = o.error.custom_error_message.size();
+    std::size_t msg_pos = std::string::npos;
+    if (msg_len != 0 && !o.template_storage.empty()) {
+      msg_pos = o.template_storage.find(o.error.custom_error_message);
+    }
+    error            = o.error;
+    template_storage = std::move(o.template_storage);
+    if (msg_pos != std::string::npos) {
+      error.custom_error_message = std::string_view(template_storage.data() + msg_pos, msg_len);
+    }
   }
   bytecode& operator=(bytecode const& o) {
     if (this != &o) {
@@ -450,15 +460,22 @@ struct bytecode {
   }
   bytecode& operator=(bytecode&& o) noexcept {
     if (this != &o) {
+      std::size_t const msg_len = o.error.custom_error_message.size();
+      std::size_t msg_pos = std::string::npos;
+      if (msg_len != 0 && !o.template_storage.empty()) {
+        msg_pos = o.template_storage.find(o.error.custom_error_message);
+      }
       instructions = std::move(o.instructions);
       literals = std::move(o.literals);
       var_refs = std::move(o.var_refs);
       literal_total_size = o.literal_total_size;
-      error = std::move(o.error);
+      error = o.error;
       template_storage = std::move(o.template_storage);
       partial_entries = std::move(o.partial_entries);
       is_simple = o.is_simple;
-      if (!error.custom_error_message.empty()) rebind_error_view();
+      if (msg_pos != std::string::npos) {
+        error.custom_error_message = std::string_view(template_storage.data() + msg_pos, msg_len);
+      }
     }
     return *this;
   }
