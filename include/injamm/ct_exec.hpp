@@ -64,8 +64,8 @@ constexpr bool ct_is_filter_chain_tail_op(bc_opcode op) noexcept {
 }
 
 /** @brief 直線変数参照がコンパイル時アンロール可能か（単一セグメント or 非特殊ドットパス） */
-template <std::size_t N, std::size_t PoolN, std::size_t LitN>
-constexpr bool ct_is_unrollable_var_ref(ct_bytecode<N, PoolN, LitN> const& bc, std::uint32_t ref_idx) {
+template <std::size_t N, std::size_t PoolN, std::size_t LitN, std::size_t VarN>
+constexpr bool ct_is_unrollable_var_ref(ct_bytecode<N, PoolN, LitN, VarN> const& bc, std::uint32_t ref_idx) {
   if (ref_idx >= bc.var_ref_count) return false;
   auto const& ref = bc.var_refs[ref_idx];
   if (ref.key.size == 0) return false;
@@ -82,8 +82,8 @@ constexpr bool ct_is_unrollable_var_ref(ct_bytecode<N, PoolN, LitN> const& bc, s
 /** @brief 単一 upper/lower フィルタ 3 命令列の終端（不正なら start を返す）
  *  @details resolve_filtered(単一) → filter_string(upper|lower) → emit_filtered[_raw] を対象とし、
  *           非ドット・非 .size・非引用リテラル・非特殊・section_op_count == 0 の解決済みフィールドに限定する。 */
-template <std::size_t N, std::size_t PoolN, std::size_t LitN>
-constexpr std::size_t ct_filter_chain_end(ct_bytecode<N, PoolN, LitN> const& bc, std::size_t start) noexcept {
+template <std::size_t N, std::size_t PoolN, std::size_t LitN, std::size_t VarN>
+constexpr std::size_t ct_filter_chain_end(ct_bytecode<N, PoolN, LitN, VarN> const& bc, std::size_t start) noexcept {
   if (start + 2 >= bc.instr_count) return start;
   auto const& r = bc.instructions[start];
   if (r.op != bc_opcode::resolve_filtered || r.operand != 1) return start;
@@ -106,8 +106,8 @@ constexpr std::size_t ct_filter_chain_end(ct_bytecode<N, PoolN, LitN> const& bc,
 }
 
 /** @brief start がコンパイル時アンロール可能な単一 upper/lower フィルタチェーン先頭か */
-template <std::size_t N, std::size_t PoolN, std::size_t LitN>
-constexpr bool ct_is_unrollable_filter_chain(ct_bytecode<N, PoolN, LitN> const& bc, std::size_t start) noexcept {
+template <std::size_t N, std::size_t PoolN, std::size_t LitN, std::size_t VarN>
+constexpr bool ct_is_unrollable_filter_chain(ct_bytecode<N, PoolN, LitN, VarN> const& bc, std::size_t start) noexcept {
   return ct_filter_chain_end(bc, start) != start;
 }
 
@@ -127,8 +127,8 @@ consteval auto ct_string_field_mask() noexcept {
 }
 
 /** @brief テンプレートが単一 upper/lower フィルタチェーン（resolve_filtered）を含むか */
-template <std::size_t N, std::size_t PoolN, std::size_t LitN>
-constexpr bool ct_has_filter_chain(ct_bytecode<N, PoolN, LitN> const& bc) noexcept {
+template <std::size_t N, std::size_t PoolN, std::size_t LitN, std::size_t VarN>
+constexpr bool ct_has_filter_chain(ct_bytecode<N, PoolN, LitN, VarN> const& bc) noexcept {
   for (std::size_t i = 0; i < bc.instr_count; ++i)
     if (bc.instructions[i].op == bc_opcode::resolve_filtered) return true;
   return false;
@@ -194,8 +194,8 @@ constexpr bool ct_is_block_start_op(bc_opcode op) noexcept {
  * @param start ブロック開始命令のインデックス
  * @return ブロック末尾のインデックス（ terminator の次）。不正な構造の場合は bc.instr_count
  */
-template <std::size_t N, std::size_t PoolN, std::size_t LitN>
-constexpr std::size_t ct_span_end(ct_bytecode<N, PoolN, LitN> const& bc, std::size_t start) noexcept {
+template <std::size_t N, std::size_t PoolN, std::size_t LitN, std::size_t VarN>
+constexpr std::size_t ct_span_end(ct_bytecode<N, PoolN, LitN, VarN> const& bc, std::size_t start) noexcept {
   std::size_t depth = 0;
   for (std::size_t i = start; i < bc.instr_count; ++i) {
     auto op = bc.instructions[i].op;
@@ -214,8 +214,8 @@ constexpr std::size_t ct_span_end(ct_bytecode<N, PoolN, LitN> const& bc, std::si
 // ============================================================================
 
 /** @brief コンパイル時アンロール実行が可能な単純テンプレートか判定する */
-template <std::size_t N, std::size_t PoolN, std::size_t LitN>
-constexpr bool ct_is_unrollable(ct_bytecode<N, PoolN, LitN> const& bc) {
+template <std::size_t N, std::size_t PoolN, std::size_t LitN, std::size_t VarN>
+constexpr bool ct_is_unrollable(ct_bytecode<N, PoolN, LitN, VarN> const& bc) {
   for (std::size_t i = 0; i < bc.instr_count; ++i) {
     auto const& instr = bc.instructions[i];
     if (instr.op == bc_opcode::resolve_filtered) {
@@ -489,8 +489,8 @@ struct ct_straight_step {
   }
 };
 
-template <std::size_t N, std::size_t PoolN, std::size_t LitN>
-consteval std::size_t ct_estimate_for(ct_bytecode<N, PoolN, LitN> const& bc) {
+template <std::size_t N, std::size_t PoolN, std::size_t LitN, std::size_t VarN>
+consteval std::size_t ct_estimate_for(ct_bytecode<N, PoolN, LitN, VarN> const& bc) {
   std::size_t lit_total = 0;
   for (std::size_t i = 0; i < bc.literal_count; ++i)
     lit_total += bc.lit_entries[i].size;
@@ -547,8 +547,8 @@ constexpr bool ct_is_vec_body_op(bc_opcode op) noexcept {
 
 /** @brief セクション参照・本体内変数参照が静的フィールド解決だけで済むか
  *  @details ドットを含むキーは型側の静的解決判定（ct_vec_body_resolvable）で検証する。 */
-template <std::size_t N, std::size_t PoolN, std::size_t LitN>
-constexpr bool ct_is_simple_section_ref(ct_bytecode<N, PoolN, LitN> const& bc, std::uint32_t ref_idx) {
+template <std::size_t N, std::size_t PoolN, std::size_t LitN, std::size_t VarN>
+constexpr bool ct_is_simple_section_ref(ct_bytecode<N, PoolN, LitN, VarN> const& bc, std::uint32_t ref_idx) {
   if (ref_idx >= bc.var_ref_count) return false;
   auto const& ref = bc.var_refs[ref_idx];
   if (ref.key.size == 0) return false;
@@ -560,8 +560,8 @@ constexpr bool ct_is_simple_section_ref(ct_bytecode<N, PoolN, LitN> const& bc, s
 }
 
 /** @brief トップレベルの直線変数命令（emit_var* / emit_litvar*）の参照が VM 直線展開可能か */
-template <std::size_t N, std::size_t PoolN, std::size_t LitN>
-constexpr bool ct_is_hybrid_straight_var_valid(ct_bytecode<N, PoolN, LitN> const& bc, bc_instruction const& instr) {
+template <std::size_t N, std::size_t PoolN, std::size_t LitN, std::size_t VarN>
+constexpr bool ct_is_hybrid_straight_var_valid(ct_bytecode<N, PoolN, LitN, VarN> const& bc, bc_instruction const& instr) {
   auto const op = instr.op;
   std::uint32_t ref_idx;
   if (op == bc_opcode::emit_litvar || op == bc_opcode::emit_litvar_raw) {
@@ -577,8 +577,8 @@ constexpr bool ct_is_hybrid_straight_var_valid(ct_bytecode<N, PoolN, LitN> const
 }
 
 /** テンプレートが単純ベクタセクションのコンパイル時アンロール対象ブロックか判定する（型非依存） */
-template <std::size_t N, std::size_t PoolN, std::size_t LitN>
-constexpr bool ct_is_simple_vec_section_block(ct_bytecode<N, PoolN, LitN> const& bc, std::size_t start, std::size_t end) {
+template <std::size_t N, std::size_t PoolN, std::size_t LitN, std::size_t VarN>
+constexpr bool ct_is_simple_vec_section_block(ct_bytecode<N, PoolN, LitN, VarN> const& bc, std::size_t start, std::size_t end) {
   auto const& instr = bc.instructions[start];
   if (instr.op != bc_opcode::emit_section || instr.operand3 != 0) return false;
   if (!ct_is_simple_section_ref(bc, instr.operand2)) return false;
@@ -608,8 +608,8 @@ constexpr bool ct_is_simple_vec_section_block(ct_bytecode<N, PoolN, LitN> const&
  *  それ以外のブロック（#if / 逆セクション / else 付き / ネスト / フィルタ付き）を含む場合は
  *  false → ランタイム VM にフォールバックする（テンプレート実体化コスト肥大を回避）。
  */
-template <std::size_t N, std::size_t PoolN, std::size_t LitN>
-constexpr bool ct_is_hybrid_eligible(ct_bytecode<N, PoolN, LitN> const& bc) {
+template <std::size_t N, std::size_t PoolN, std::size_t LitN, std::size_t VarN>
+constexpr bool ct_is_hybrid_eligible(ct_bytecode<N, PoolN, LitN, VarN> const& bc) {
   if (bc.error.ec != error_code::none) return false;
   for (std::size_t i = 0; i < bc.instr_count; ++i) {
     auto op = bc.instructions[i].op;

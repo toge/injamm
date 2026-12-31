@@ -174,14 +174,35 @@ struct ct_parse_context {
 };
 
 /**
+ * @brief テンプレートから生成されるチャンク数・partial 名数の上界を O(N) で見積もる
+ * @details 実チャンク数はパース結果から確定し、この上界は一時パース用バッファ容量にのみ使う。
+ *          "{{" とコメント開始 "{#" の出現数から、タグ・リテラル・再帰末尾リテラル・
+ *          コメント分割で生じ得るチャンク数と partial 名数を上回る安全な値を返す。
+ */
+constexpr std::size_t ct_chunk_capacity_bound(std::string_view sv) noexcept {
+  std::size_t tags     = 0;
+  std::size_t comments = 0;
+  for (std::size_t i = 0; i + 1 < sv.size(); ++i) {
+    if (sv[i] == '{' && sv[i + 1] == '{') {
+      ++tags;
+      ++i;
+    } else if (sv[i] == '{' && sv[i + 1] == '#' && (i == 0 || sv[i - 1] != '{')) {
+      ++comments;
+      ++i;
+    }
+  }
+  return 4 * tags + 2 * comments + 4;
+}
+
+/**
  * @brief 事前スキャン済み partialdef の本体終端を再利用する
  *
  * @details ct_parse_into が同じテンプレートを再走査して
  *          constexpr_find_close_partialdef を呼び直すのを避ける。事前スキャン結果に
  *          該当位置がなければ従来の探索へフォールバックする。
  */
-template <std::size_t MaxChunks>
-constexpr std::size_t find_prescan_partialdef_end(ct_parse_context<MaxChunks> const& ctx,
+template <typename Ctx>
+constexpr std::size_t find_prescan_partialdef_end(Ctx const& ctx,
                                                   std::string_view tmpl, std::size_t pos,
                                                   std::size_t source_offset) noexcept {
   if (pos > tmpl.size()) return constexpr_find_close_partialdef(tmpl, pos);
@@ -371,8 +392,8 @@ constexpr std::size_t find_prescan_partialdef_end(ct_parse_context<MaxChunks> co
  * @param[out] ctx  パース結果を書き込むコンテキスト
  * @param[in]  tmpl 入力テンプレート文字列
  */
-template <std::size_t MaxChunks>
-constexpr void ct_parse_into(ct_parse_context<MaxChunks>& ctx, std::string_view tmpl,
+template <typename Ctx>
+constexpr void ct_parse_into(Ctx& ctx, std::string_view tmpl,
                              bool trim_blocks = false, bool lstrip_blocks = false, int depth = 0,
                              std::size_t source_offset = 0) {
   if (depth > 256) {
@@ -1108,6 +1129,55 @@ constexpr void ct_parse_into(ct_parse_context<MaxChunks>& ctx, std::string_view 
       ctx.push_placeholder(key, raw_via_ampersand, filter_list, int_filter_list, float_filter_list, filter_order);
     }
   }
+}
+
+
+/**
+ * @brief 上界容量でパースした結果を実使用数ちょうどの容量へ縮小コピーする
+ * @details Target は max(実チャンク数, partial 名数) 以上であること。
+ */
+template <std::size_t Target, std::size_t Bound>
+constexpr ct_parsed_template<Target> ct_shrink_parsed(ct_parsed_template<Bound> const& src) noexcept {
+  static_assert(Target <= Bound, "ct_shrink_parsed: target capacity exceeds bound");
+  ct_parsed_template<Target> dst{};
+  for (std::size_t i = 0; i < Target; ++i) {
+    dst.kinds[i]               = src.kinds[i];
+    dst.texts[i]               = src.texts[i];
+    dst.body_starts[i]         = src.body_starts[i];
+    dst.body_ends[i]           = src.body_ends[i];
+    dst.else_starts[i]         = src.else_starts[i];
+    dst.else_ends[i]           = src.else_ends[i];
+    dst.flags[i]               = src.flags[i];
+    dst.filters[i]             = src.filters[i];
+    dst.int_filters[i]         = src.int_filters[i];
+    dst.float_filters[i]       = src.float_filters[i];
+    dst.filter_count[i]        = src.filter_count[i];
+    dst.int_filter_count[i]    = src.int_filter_count[i];
+    dst.float_filter_count[i]  = src.float_filter_count[i];
+    dst.filter_order[i]        = src.filter_order[i];
+    dst.filter_order_count[i]  = src.filter_order_count[i];
+    dst.field_indices[i]       = src.field_indices[i];
+    dst.root_fallbacks[i]      = src.root_fallbacks[i];
+    dst.partial_names[i]       = src.partial_names[i];
+    dst.partial_body_starts[i] = src.partial_body_starts[i];
+    dst.partial_body_ends[i]   = src.partial_body_ends[i];
+    dst.partial_local[i]       = src.partial_local[i];
+    dst.compare_rhs_strs[i]    = src.compare_rhs_strs[i];
+    dst.compare_rhs_is_vars[i] = src.compare_rhs_is_vars[i];
+    dst.compare_rhs_has_value[i] = src.compare_rhs_has_value[i];
+    dst.compare_rhs_str_escapes[i] = src.compare_rhs_str_escapes[i];
+    dst.compare_rhs_int_kinds[i] = src.compare_rhs_int_kinds[i];
+    dst.compare_rhs_floats[i]  = src.compare_rhs_floats[i];
+    dst.compare_rhs_is_floats[i] = src.compare_rhs_is_floats[i];
+    dst.is_size_refs[i]        = src.is_size_refs[i];
+    dst.section_ops[i]         = src.section_ops[i];
+    dst.section_op_count[i]    = src.section_op_count[i];
+  }
+  dst.partial_count = src.partial_count;
+  dst.partial_total = src.partial_total;
+  dst.size          = src.size;
+  dst.parse_error   = src.parse_error;
+  return dst;
 }
 
 } // namespace injamm::detail

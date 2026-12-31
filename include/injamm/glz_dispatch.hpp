@@ -297,30 +297,11 @@ void compile_ctx_with_field_type(std::uint32_t field_idx, F&& fn) {
 }
 
 /**
- * @brief ドット区切りパスの階層別フィールドインデックスを型チェーンに沿って解決する
+ * @brief 固定長配列へパスヒントを解決する（ヒープ確保なし・最大4階層）
  * @details 各階層でセグメント名をフィールドインデックスに変換し out に追記する。
  *          解決できない階層（ベクタ添字・型不明）に達したらそこで打ち切る。
  *          実行時は名前検証付きで使用されるため、途中までの解決でも安全。
  */
-template <class V>
-void compile_ctx_resolve_path(std::string_view path, std::vector<std::uint32_t>& out) {
-  if constexpr (ct_glz_reflectable<V>) {
-    auto const dot = path.find('.');
-    auto const seg = path.substr(0, dot);
-    auto const idx = compile_ctx_resolve_field<V>(seg);
-    out.push_back(idx);
-    if (dot == std::string_view::npos || idx == UINT32_MAX) {
-      return;
-    }
-    compile_ctx_with_field_type<V>(idx, [&]<class FT>() {
-      if constexpr (ct_glz_reflectable<FT>) {
-        compile_ctx_resolve_path<FT>(path.substr(dot + 1), out);
-      }
-    });
-  }
-}
-
-/** @brief 固定長配列へパスヒントを解決する（ヒープ確保なし・最大4階層） */
 template <class V>
 std::size_t compile_ctx_resolve_path_fixed(std::string_view path, std::uint32_t* out, std::size_t cap,
                                            std::size_t count = 0) {

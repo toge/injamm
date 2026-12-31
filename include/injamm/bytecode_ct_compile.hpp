@@ -68,17 +68,19 @@ struct ct_lit_entry {
   std::size_t size = 0;
 };
 
-/** @brief コンパイル時に計測した文字列プール・リテラル容量 */
+/** @brief コンパイル時に計測した命令・var_ref・文字列プール・リテラル容量 */
 struct ct_bytecode_capacity {
+  std::size_t instr_count{};
+  std::size_t var_ref_count{};
   std::size_t pool_size{};
   std::size_t literal_count{};
 };
 
-template <std::size_t N, std::size_t PoolN = N * 4, std::size_t LitN = N>
+template <std::size_t N, std::size_t PoolN = N * 4, std::size_t LitN = N, std::size_t VarN = N>
 struct ct_bytecode {
   std::array<bc_instruction, N> instructions{};
   std::array<ct_lit_entry, LitN> lit_entries{};
-  std::array<ct_var_ref, N> var_refs{};
+  std::array<ct_var_ref, VarN> var_refs{};
   std::size_t instr_count{};
   std::size_t literal_count{};
   std::size_t var_ref_count{};
@@ -187,9 +189,9 @@ struct ct_bytecode_builder {
   }
 };
 
-// to_bytecode: ct_bytecode<N, PoolN, LitN> を実行時 bytecode へ変換する
-template <std::size_t N, std::size_t PoolN, std::size_t LitN>
-bytecode to_bytecode(ct_bytecode<N, PoolN, LitN> const& ct) {
+// to_bytecode: ct_bytecode<N, PoolN, LitN, VarN> を実行時 bytecode へ変換する
+template <std::size_t N, std::size_t PoolN, std::size_t LitN, std::size_t VarN>
+bytecode to_bytecode(ct_bytecode<N, PoolN, LitN, VarN> const& ct) {
   bytecode bc;
   bc.instructions.assign(ct.instructions.begin(), ct.instructions.begin() + ct.instr_count);
   /** join 区切りは下のループで literals へ追加される。事前に上限まで reserve しないと
@@ -355,7 +357,7 @@ bytecode to_bytecode(ct_bytecode<N, PoolN, LitN> const& ct) {
 
 /** @brief 型 V に dotted パス（loop.foo 等）が実在するかをコンパイル時に判定する
  *  @details 未知 loop.* を実在フィールドとして root フォールバックするかの判定に使う
- *           （VM compile_ctx_resolve_path と同一の解決規則）。 */
+ *           （VM compile_ctx_resolve_path_fixed と同一の解決規則）。 */
 template <class V>
 consteval bool ct_root_path_exists(std::string_view path) {
   if constexpr (ct_glz_reflectable<V>) {
@@ -665,9 +667,9 @@ consteval void compile_chunk_range(Builder& b, ct_parsed_template<N> const& chun
                                    std::size_t start, std::size_t end);
 
 template <class T, ct_bytecode_capacity Cap, std::size_t N>
-consteval ct_bytecode<N, Cap.pool_size, Cap.literal_count> ct_chunks_to_bytecode(ct_parsed_template<N> const& chunks) {
-  ct_bytecode<N, Cap.pool_size, Cap.literal_count> bc;
-  ct_bytecode_builder<ct_bytecode<N, Cap.pool_size, Cap.literal_count>> b{bc};
+consteval ct_bytecode<Cap.instr_count, Cap.pool_size, Cap.literal_count, Cap.var_ref_count> ct_chunks_to_bytecode(ct_parsed_template<N> const& chunks) {
+  ct_bytecode<Cap.instr_count, Cap.pool_size, Cap.literal_count, Cap.var_ref_count> bc;
+  ct_bytecode_builder<ct_bytecode<Cap.instr_count, Cap.pool_size, Cap.literal_count, Cap.var_ref_count>> b{bc};
   compile_chunk_range(b, chunks, 0, chunks.size);
   b.emit(bc_opcode::halt);
   /** パース時のエラー（未知フィルタ等）をバイトコードのエラーとして伝播させる */
@@ -1293,6 +1295,7 @@ struct ct_measure_state {
   instructions_proxy instructions{};
   var_refs_proxy     var_refs{};
   std::size_t        instr_count{};
+  std::size_t        var_ref_count{};
   std::size_t        literal_count{};
   std::size_t        string_pool_size{};
   error_ctx          error{};
@@ -1306,17 +1309,17 @@ struct ct_measure_builder {
     return static_cast<std::uint32_t>(bc.literal_count++);
   }
   constexpr std::uint32_t add_var_ref(string_ref, std::uint32_t, std::uint8_t = root_fb_none, bool = false) {
-    return 0;
+    return static_cast<std::uint32_t>(bc.var_ref_count++);
   }
   constexpr std::uint32_t add_var_ref_cmp(string_ref, std::uint32_t, int, std::uint8_t = root_fb_none) {
-    return 0;
+    return static_cast<std::uint32_t>(bc.var_ref_count++);
   }
   constexpr std::uint32_t add_var_ref_cmp_float(string_ref, std::uint32_t, double, std::uint8_t = root_fb_none) {
-    return 0;
+    return static_cast<std::uint32_t>(bc.var_ref_count++);
   }
   constexpr std::uint32_t add_var_ref_cmp_str(string_ref, std::uint32_t, string_ref, std::uint8_t = root_fb_none,
                                                bool = false, bool = false) {
-    return 0;
+    return static_cast<std::uint32_t>(bc.var_ref_count++);
   }
   constexpr void emit(bc_opcode op, std::uint32_t = 0, std::uint32_t = 0, std::uint32_t = 0) {
     bc.instructions.last.op = op;
@@ -1327,14 +1330,14 @@ struct ct_measure_builder {
   constexpr void        patch_operand3(std::size_t, std::uint32_t) noexcept {}
 };
 
-/** @brief 実際のコンパイルを軽量カウンタで dry-run し、必要なプール・リテラル容量を計測する */
+/** @brief 実際のコンパイルを軽量カウンタで dry-run し、必要な命令・var_ref・プール・リテラル容量を計測する */
 template <std::size_t N>
 consteval ct_bytecode_capacity ct_measure_bytecode(ct_parsed_template<N> const& chunks) {
   ct_measure_state                   bc;
   ct_measure_builder                 b{bc};
   compile_chunk_range(b, chunks, 0, chunks.size);
   b.emit(bc_opcode::halt);
-  return {bc.string_pool_size, bc.literal_count};
+  return {bc.instr_count, bc.var_ref_count, bc.string_pool_size, bc.literal_count};
 }
 
 } // namespace injamm::detail
