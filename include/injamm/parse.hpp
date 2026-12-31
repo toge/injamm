@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <unordered_set>
 #include <vector>
 
@@ -89,6 +90,9 @@ namespace injamm::detail {
 /** @brief 引用符内のエスケープシーケンスを処理する（固定長エスケープ）。
  *  \" \\ \n \t \r \0 を解釈し、未知のエスケープはそのまま保持する。constexpr 対応。 */
 [[nodiscard]] constexpr std::string unescape_string_literal(std::string_view inner) noexcept {
+  if (inner.find('\\') == std::string_view::npos) {
+    return inner.empty() ? std::string{} : std::string(inner.data(), inner.size());
+  }
   std::string result;
   result.reserve(inner.size());
   for (std::size_t i = 0; i < inner.size(); ++i) {
@@ -243,11 +247,12 @@ struct compare_operator_match {
  * @brief GCC 16 constexpr ワークアラウンド用 find
  */
 constexpr std::size_t constexpr_find(std::string_view haystack, std::string_view needle, std::size_t pos = 0) noexcept {
+  if (!std::is_constant_evaluated()) return haystack.find(needle, pos);
+  auto nsize = needle.size();
+  if (nsize == 0) return pos <= haystack.size() ? pos : std::string_view::npos;
   if (pos >= haystack.size()) return std::string_view::npos;
   auto const* data = haystack.data();
   auto hsize = haystack.size();
-  auto nsize = needle.size();
-  if (nsize == 0) return pos;
   if (nsize > hsize - pos) return std::string_view::npos;
   auto const* ndata = needle.data();
   for (std::size_t i = pos; i + nsize <= hsize; ++i) {
@@ -261,6 +266,7 @@ constexpr std::size_t constexpr_find(std::string_view haystack, std::string_view
 }
 
 constexpr std::size_t constexpr_find(std::string_view haystack, char needle, std::size_t pos = 0) noexcept {
+  if (!std::is_constant_evaluated()) return haystack.find(needle, pos);
   auto hsize = haystack.size();
   if (pos >= hsize) return std::string_view::npos;
   auto const* data = haystack.data();
@@ -1100,6 +1106,25 @@ template <class ConstMap>
   out.reserve(tmpl.size());
   /** 開いた exists セクションの変数名スタック。{{/exists}} を対応する変数名へ書き換える */
   std::vector<std::string_view> exists_stack;
+  auto rewrite_tag_parts = [&](std::string_view prefix, std::string_view name, std::string_view suffix, std::size_t tag, std::size_t tag_len) {
+    constexpr std::size_t        stack_cap = 128;
+    auto const                   total     = prefix.size() + name.size() + suffix.size();
+    if (total <= stack_cap) {
+      std::array<char, stack_cap> buf;
+      std::size_t                 p = 0;
+      for (char const c : prefix) buf[p++] = c;
+      for (char const c : name) buf[p++] = c;
+      for (char const c : suffix) buf[p++] = c;
+      out.rewrite(std::string_view{buf.data(), total}, tag, tag_len);
+      return;
+    }
+    std::string rebuilt;
+    rebuilt.reserve(total);
+    rebuilt.append(prefix);
+    rebuilt.append(name);
+    rebuilt.append(suffix);
+    out.rewrite(rebuilt, tag, tag_len);
+  };
   std::size_t pos = 0;
   while (pos < tmpl.size()) {
     auto tag = tmpl.find("{{", pos);
@@ -1138,10 +1163,7 @@ template <class ConstMap>
         continue;
       }
       exists_stack.push_back(rest);
-      std::string rebuilt = "{{#";
-      rebuilt += rest;
-      rebuilt += " }}";
-      out.rewrite(rebuilt, tag, tag_len);
+      rewrite_tag_parts("{{#", rest, " }}", tag, tag_len);
       pos = end + 2;
       continue;
     } else if (trimmed == "^exists" || trimmed.starts_with("^exists ")) {
@@ -1152,20 +1174,14 @@ template <class ConstMap>
         continue;
       }
       exists_stack.push_back(rest);
-      std::string rebuilt = "{{^";
-      rebuilt += rest;
-      rebuilt += " }}";
-      out.rewrite(rebuilt, tag, tag_len);
+      rewrite_tag_parts("{{^", rest, " }}", tag, tag_len);
       pos = end + 2;
       continue;
     } else if (trimmed == "/exists" && !exists_stack.empty() && !exists_stack.back().empty()) {
       /** 閉じタグ {{/exists}} を対応する変数名で閉じる（閉じタグ名一致検証のため） */
       auto name = exists_stack.back();
       exists_stack.pop_back();
-      std::string rebuilt = "{{/";
-      rebuilt += name;
-      rebuilt += "}}";
-      out.rewrite(rebuilt, tag, tag_len);
+      rewrite_tag_parts("{{/", name, "}}", tag, tag_len);
       pos = end + 2;
       continue;
     } else {

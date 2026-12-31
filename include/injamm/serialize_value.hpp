@@ -139,6 +139,43 @@ INJAMM_COLD inline ::injamm::expected<void> invalid_format_error() noexcept {
   return std::unexpected(error_ctx{0, error_code::invalid_format, "Invalid format string"});
 }
 
+/** @brief `{:` + fmt + `}` を短ければスタックバッファへ、長ければ std::string へ構築するホルダ */
+struct format_spec_buffer {
+  static constexpr std::size_t    stack_capacity = 64;
+  std::array<char, stack_capacity> stack;
+  std::string                      heap;
+  std::string_view                 view{};
+};
+
+inline ::injamm::expected<void> build_format_spec(std::string_view fmt, format_spec_buffer& buf) noexcept {
+  auto const total = fmt.size() + 3;
+  if (total <= format_spec_buffer::stack_capacity) {
+    buf.stack[0] = '{';
+    buf.stack[1] = ':';
+    for (std::size_t i = 0; i < fmt.size(); ++i) buf.stack[2 + i] = fmt[i];
+    buf.stack[2 + fmt.size()] = '}';
+    buf.view = std::string_view{buf.stack.data(), total};
+    return {};
+  }
+#if INJAMM_HAS_EXCEPTIONS
+  try {
+    buf.heap.reserve(total);
+    (void)hot_append(buf.heap, "{:");
+    (void)hot_append(buf.heap, fmt);
+    buf.heap.push_back('}');
+  } catch (...) {
+    return oom_error();
+  }
+#else
+  if (total > buf.heap.max_size()) return oom_error();
+  (void)hot_append(buf.heap, "{:");
+  (void)hot_append(buf.heap, fmt);
+  buf.heap.push_back('}');
+#endif
+  buf.view = buf.heap;
+  return {};
+}
+
 /** @brief 整数型（bool除く）をバッファに変換して追記する
  *
  *  @tparam Buffer 出力バッファ型
@@ -149,7 +186,7 @@ INJAMM_COLD inline ::injamm::expected<void> invalid_format_error() noexcept {
 template <class Buffer, class T>
   requires std::integral<T> && (!std::same_as<T, bool>)
 inline void serialize_value(Buffer& out, T value) {
-  std::array<char, 32> buf{};
+  std::array<char, 32> buf;
   auto [ptr, ec] = std::to_chars(buf.data(), buf.data() + buf.size(), value);
   if (ec == std::errc{}) {
     (void)hot_append(out, std::string_view{buf.data(), static_cast<std::size_t>(ptr - buf.data())});
@@ -233,7 +270,7 @@ inline void serialize_value(Buffer& out, T const& ptr) {
 template <class Buffer, class T>
   requires std::floating_point<T>
 inline void serialize_value(Buffer& out, T value) {
-  std::array<char, glz::zmij::double_buffer_size> buf{};
+  std::array<char, glz::zmij::double_buffer_size> buf;
   auto end = glz::to_chars(buf.data(), value);
   (void)hot_append(out, std::string_view{buf.data(), static_cast<std::size_t>(end - buf.data())});
 }
@@ -287,8 +324,18 @@ inline void serialize_chrono(Buffer& out, std::chrono::time_point<Clock, Duratio
   localtime_r(&tt, &tm);
 #endif
   char buf[256];
-  std::string fmt_null{fmt};
-  auto len = std::strftime(buf, sizeof(buf), fmt_null.c_str(), &tm);
+  std::array<char, 64> fmt_stack;
+  std::string fmt_heap;
+  char const* fmt_c = nullptr;
+  if (fmt.size() < fmt_stack.size()) {
+    for (std::size_t i = 0; i < fmt.size(); ++i) fmt_stack[i] = fmt[i];
+    fmt_stack[fmt.size()] = '\0';
+    fmt_c = fmt_stack.data();
+  } else {
+    fmt_heap.assign(fmt.data(), fmt.size());
+    fmt_c = fmt_heap.c_str();
+  }
+  auto len = std::strftime(buf, sizeof(buf), fmt_c, &tm);
   if (len > 0) (void)hot_append(out, std::string_view{buf, static_cast<std::size_t>(len)});
 }
 #endif // !INJAMM_NO_CHRONO
@@ -406,58 +453,43 @@ INJAMM_COLD inline ::injamm::expected<void> serialize_formatted(Buffer& out, T v
   // libc++ (macOS) では "{:05}" の 0-埋めフラグが誤って解析され std::format_error となる。
   // fmt ライブラリでも同様の問題があるため、純粋な 0埋め幅指定（例: "05","008"）は
   // 自前で実装し、他の指定子（"#06x",".2f" 等）は std::vformat/fmt::vformat に委譲する。
-  bool zerofill_only = std::is_integral_v<T> && !std::same_as<std::remove_cvref_t<T>, char> && !fmt.empty() && fmt.front() == '0';
-  if (zerofill_only) {
-    for (char c : fmt)
-      if (c < '0' || c > '9') { zerofill_only = false; break; }
-  }
-  if (zerofill_only) {
-    if ((fmt.size() > 1 && fmt[1] == '0') || format_digits_overflow(fmt, 1, fmt.size())) return invalid_format_error();
-#if INJAMM_HAS_EXCEPTIONS
-    try {
-#endif
+  if constexpr (std::is_integral_v<T> && !std::same_as<std::remove_cvref_t<T>, char>) {
+    bool zerofill_only = !fmt.empty() && fmt.front() == '0';
+    if (zerofill_only) {
+      for (char c : fmt)
+        if (c < '0' || c > '9') { zerofill_only = false; break; }
+    }
+    if (zerofill_only) {
+      if ((fmt.size() > 1 && fmt[1] == '0') || format_digits_overflow(fmt, 1, fmt.size())) return invalid_format_error();
       int width = 0;
       for (char c : fmt) {
         if (width > 10000) break;
         width = width * 10 + (c - '0');
       }
       if (width > 1024) width = 1024;
-      std::string s = std::to_string(value);
-      bool const neg = !s.empty() && s[0] == '-';
-      if (neg) {
-        std::string digits = s.substr(1);
-        if (static_cast<int>(digits.size()) < width - 1) {
-          s = "-" + std::string(static_cast<std::size_t>(width - 1) - digits.size(), '0') + digits;
-        }
+      std::array<char, 32> num_buf;
+      auto [ptr, ec] = std::to_chars(num_buf.data(), num_buf.data() + num_buf.size(), value);
+      if (ec != std::errc{}) return {};
+      std::string_view num(num_buf.data(), static_cast<std::size_t>(ptr - num_buf.data()));
+      bool const       neg = !num.empty() && num.front() == '-';
+      if (neg) num.remove_prefix(1);
+      auto const total = num.size() + (neg ? 1u : 0u);
+      if (static_cast<int>(total) < width) {
+        std::array<char, 1025> out_buf;
+        std::size_t            pos = 0;
+        if (neg) out_buf[pos++] = '-';
+        auto const padding = static_cast<std::size_t>(width) - total;
+        for (std::size_t i = 0; i < padding; ++i) out_buf[pos++] = '0';
+        for (char const c : num) out_buf[pos++] = c;
+        if (!try_append_buf(out, out_buf.data(), pos)) return oom_error();
       } else {
-        if (static_cast<int>(s.size()) < width) {
-          s = std::string(static_cast<std::size_t>(width) - s.size(), '0') + s;
-        }
+        if (!try_append_buf(out, std::string_view{num_buf.data(), static_cast<std::size_t>(ptr - num_buf.data())})) return oom_error();
       }
-      if (!try_append_buf(out, std::string_view{s})) return oom_error();
       return {};
-#if INJAMM_HAS_EXCEPTIONS
-    } catch (...) {
-      return oom_error();
     }
-#endif
   }
-  std::string fmt_str;
-#if INJAMM_HAS_EXCEPTIONS
-  try {
-    fmt_str.reserve(fmt.size() + 3);
-    (void)hot_append(fmt_str, "{:");
-    (void)hot_append(fmt_str, fmt);
-    fmt_str.push_back('}');
-  } catch (...) {
-    return oom_error();
-  }
-#else
-  if (fmt.size() + 3 > fmt_str.max_size()) return oom_error();
-  (void)hot_append(fmt_str, "{:");
-  (void)hot_append(fmt_str, fmt);
-  fmt_str.push_back('}');
-#endif
+  format_spec_buffer spec;
+  if (auto r = build_format_spec(fmt, spec); !r) return std::unexpected(r.error());
 #if !INJAMM_HAS_EXCEPTIONS
   // 例外なし: vformat は不正フォーマットで abort/trap するため、疑わしい入力は
   // 呼び出す前に invalid_format で弾く。出力余地がなければ out_of_memory。
@@ -466,17 +498,17 @@ INJAMM_COLD inline ::injamm::expected<void> serialize_formatted(Buffer& out, T v
     if (fmt.size() + 32 > out.max_size() - out.size()) return oom_error();
   }
 #ifdef INJAMM_USE_FMT
-  fmt::vformat_to(std::back_inserter(out), fmt_str, fmt::make_format_args(value));
+  fmt::vformat_to(std::back_inserter(out), spec.view, fmt::make_format_args(value));
 #else
-  std::vformat_to(std::back_inserter(out), fmt_str, std::make_format_args(value));
+  std::vformat_to(std::back_inserter(out), spec.view, std::make_format_args(value));
 #endif
   return {};
 #else
   try {
 #ifdef INJAMM_USE_FMT
-    fmt::vformat_to(std::back_inserter(out), fmt_str, fmt::make_format_args(value));
+    fmt::vformat_to(std::back_inserter(out), spec.view, fmt::make_format_args(value));
 #else
-    std::vformat_to(std::back_inserter(out), fmt_str, std::make_format_args(value));
+    std::vformat_to(std::back_inserter(out), spec.view, std::make_format_args(value));
 #endif
 #ifdef INJAMM_USE_FMT
   } catch (fmt::format_error const&) {
@@ -511,22 +543,8 @@ INJAMM_COLD inline ::injamm::expected<void> serialize_formatted(Buffer& out, T v
  */
 template <class Buffer>
 INJAMM_COLD inline ::injamm::expected<void> serialize_formatted(Buffer& out, std::string_view value, std::string_view fmt) noexcept {
-  std::string fmt_str;
-#if INJAMM_HAS_EXCEPTIONS
-  try {
-    fmt_str.reserve(fmt.size() + 3);
-    (void)hot_append(fmt_str, "{:");
-    (void)hot_append(fmt_str, fmt);
-    fmt_str.push_back('}');
-  } catch (...) {
-    return oom_error();
-  }
-#else
-  if (fmt.size() + 3 > fmt_str.max_size()) return oom_error();
-  (void)hot_append(fmt_str, "{:");
-  (void)hot_append(fmt_str, fmt);
-  fmt_str.push_back('}');
-#endif
+  format_spec_buffer spec;
+  if (auto r = build_format_spec(fmt, spec); !r) return std::unexpected(r.error());
 #if !INJAMM_HAS_EXCEPTIONS
   // 例外なし: vformat は不正フォーマットで abort/trap するため、疑わしい入力は
   // 呼び出す前に invalid_format で弾く。出力余地がなければ out_of_memory。
@@ -535,17 +553,17 @@ INJAMM_COLD inline ::injamm::expected<void> serialize_formatted(Buffer& out, std
     if (fmt.size() + 32 > out.max_size() - out.size()) return oom_error();
   }
 #ifdef INJAMM_USE_FMT
-  fmt::vformat_to(std::back_inserter(out), fmt_str, fmt::make_format_args(value));
+  fmt::vformat_to(std::back_inserter(out), spec.view, fmt::make_format_args(value));
 #else
-  std::vformat_to(std::back_inserter(out), fmt_str, std::make_format_args(value));
+  std::vformat_to(std::back_inserter(out), spec.view, std::make_format_args(value));
 #endif
   return {};
 #else
   try {
 #ifdef INJAMM_USE_FMT
-    fmt::vformat_to(std::back_inserter(out), fmt_str, fmt::make_format_args(value));
+    fmt::vformat_to(std::back_inserter(out), spec.view, fmt::make_format_args(value));
 #else
-    std::vformat_to(std::back_inserter(out), fmt_str, std::make_format_args(value));
+    std::vformat_to(std::back_inserter(out), spec.view, std::make_format_args(value));
 #endif
 #ifdef INJAMM_USE_FMT
   } catch (fmt::format_error const&) {
