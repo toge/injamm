@@ -25,6 +25,7 @@
 #include "bytecode.hpp"
 #include "bytecode_ct_compile.hpp"
 #include "bytecode_exec.hpp"
+#include "detail/simd_case.hpp"
 #include "glz_dispatch.hpp"
 #include "types.hpp"
 
@@ -359,10 +360,6 @@ constexpr char ct_case_char(char c) noexcept {
   return c;
 }
 
-constexpr bool ct_is_html_escape_char(char c) noexcept {
-  return c == '&' || c == '<' || c == '>' || c == '"' || c == '\'';
-}
-
 inline void ct_append_escaped_entity(std::string& out, char c) {
   switch (c) {
   case '&':  out.append("&amp;", 5); break;
@@ -380,33 +377,28 @@ inline void ct_append_case_raw(std::string& out, std::string_view sv) {
   if (sv.empty()) return;
   auto const base = out.size();
   out.resize_and_overwrite(base + sv.size(), [&](char* p, std::size_t) -> std::size_t {
-    char* const dst = p + base;
-    for (std::size_t i = 0; i < sv.size(); ++i) dst[i] = ct_case_char<Upper>(sv[i]);
+    simd_case_range<Upper>(p + base, sv.data(), sv.size());
     return base + sv.size();
   });
 }
 
+/** @brief 大文字/小文字変換 + HTML エスケープをチャンク単位で追記する（SIMD 対応） */
 template <bool Upper>
 inline void ct_append_case_escaped_chunks(std::string& out, std::string_view sv) {
-  char        buf[64];
-  std::size_t used = 0;
-  for (char const ch : sv) {
-    char const c = ct_case_char<Upper>(ch);
-    if (ct_is_html_escape_char(c)) {
-      if (used > 0) {
-        out.append(buf, used);
-        used = 0;
-      }
-      ct_append_escaped_entity(out, c);
-    } else {
-      buf[used++] = c;
-      if (used == 64) {
-        out.append(buf, 64);
-        used = 0;
-      }
+  char        buf[256];
+  std::size_t pos = 0;
+  while (pos < sv.size()) {
+    std::size_t const remaining = sv.size() - pos;
+    std::size_t const chunk     = remaining < sizeof(buf) ? remaining : sizeof(buf);
+    std::size_t const esc       = simd_copy_cased_until_escape<Upper>(sv.data() + pos, buf, chunk);
+    if (esc > 0) out.append(buf, esc);
+    if (esc == chunk) {
+      pos += chunk;
+      continue;
     }
+    ct_append_escaped_entity(out, ct_case_char<Upper>(sv[pos + esc]));
+    pos += esc + 1;
   }
-  if (used > 0) out.append(buf, used);
 }
 
 /** @brief 大文字/小文字変換 + HTML エスケープを 1 パスで追記する（エンティティは小文字のまま） */
@@ -419,16 +411,8 @@ inline void ct_append_case_escaped(std::string& out, std::string_view sv) {
   auto const base = out.size();
   std::size_t esc = sv.size();
   out.resize_and_overwrite(base + sv.size(), [&](char* p, std::size_t) -> std::size_t {
-    char* const dst = p + base;
-    for (std::size_t i = 0; i < sv.size(); ++i) {
-      char const c = ct_case_char<Upper>(sv[i]);
-      dst[i]       = c;
-      if (ct_is_html_escape_char(c)) {
-        esc = i;
-        return base + i;
-      }
-    }
-    return base + sv.size();
+    esc = simd_copy_cased_until_escape<Upper>(sv.data(), p + base, sv.size());
+    return base + esc;
   });
   if (esc == sv.size()) return;
   ct_append_escaped_entity(out, ct_case_char<Upper>(sv[esc]));
