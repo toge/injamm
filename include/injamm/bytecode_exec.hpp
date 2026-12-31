@@ -1353,7 +1353,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
       bc_executor& ex, bc_var_ref const& ref, FieldT const& field,
       std::size_t pc, std::size_t body_end, std::uint32_t sz, std::string* shared) {
     using elem_t = typename std::remove_cvref_t<FieldT>::value_type;
-    bool const simple_body = is_section_simple_range(ex.bc_, pc + 1, body_end - 1);
+    bool const simple_body = ex.bc_.is_section_simple_body(pc);
     auto w = fold_section_ops(ref);
     std::uint32_t lo = 0, hi = 0;
     bool          rev = false;
@@ -1459,7 +1459,7 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
         using elem_t  = typename FT::value_type;
         std::string* shared = ex.filtered_shared_ ? ex.filtered_shared_ : &ex.filtered_scratch_;
         if (ref.section_op_count == 0) {
-          bool const simple_body = is_section_simple_range(ex.bc_, pc + 1, body_end - 1);
+          bool const simple_body = ex.bc_.is_section_simple_body(pc);
           /** セクション演算なし: fold/kept/join を省略し child_exec と束縛不変値をループ外へ括り出す */
           bc_loop_state ls;
           ls.parent = ex.loop_;
@@ -3416,23 +3416,6 @@ public:
    */
   std::expected<void, error_ctx> execute() { return execute_impl(0, bc_.instructions.size()); }
 
-  /** @brief 指定範囲が直線の litvar/リテラル出力のみで構成されているか（セクション子ボディ高速パス用） */
-  static bool is_section_simple_range(bytecode const& bc, std::size_t start, std::size_t end) noexcept {
-    for (std::size_t i = start; i < end; ++i) {
-      switch (bc.instructions[i].op) {
-      case bc_opcode::emit_literal:
-      case bc_opcode::emit_litvar:
-      case bc_opcode::emit_litvar_raw:
-        break;
-      default:
-        /** 通常の emit_var / emit_var_raw を含むボディは execute_section_simple_range より
-         *  execute_impl の threaded dispatch の方が速い（Config テンプレート回帰 #132）。 */
-        return false;
-      }
-    }
-    return true;
-  }
-
   /** @brief 直線ボディ専用の軽量ディスパッチ（execute_impl の分岐 switch を経由しない） */
   std::expected<void, error_ctx> execute_section_simple_range(std::size_t start, std::size_t end) {
     std::string& filtered_value_ = filtered_shared_ ? *filtered_shared_ : filtered_scratch_;
@@ -3442,10 +3425,6 @@ public:
       switch (bc_.instructions[pc].op) {
       case bc_opcode::emit_literal:
         r = handle_emit_literal(*this, pc, filtered_value_);
-        break;
-      case bc_opcode::emit_var:
-      case bc_opcode::emit_var_raw:
-        r = handle_emit_var(*this, pc, filtered_value_);
         break;
       case bc_opcode::emit_litvar:
       case bc_opcode::emit_litvar_raw:

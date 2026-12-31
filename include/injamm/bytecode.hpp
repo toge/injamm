@@ -403,6 +403,8 @@ struct partial_entry {
  */
 struct bytecode {
   std::vector<bc_instruction> instructions;  /**< 命令列 */
+  /** @brief emit_section の単純ボディ判定（1=literal/litvar のみ）。シリアライズせずロード時再計算 */
+  std::vector<std::uint8_t> section_simple_flags;
   std::vector<std::string> literals;         /**< リテラル文字列テーブル */
   std::vector<bc_var_ref> var_refs;          /**< 変数参照テーブル */
   std::size_t literal_total_size = 0;        /**< 全リテラルの合計サイズ（出力バッファ事前確保用） */
@@ -413,18 +415,19 @@ struct bytecode {
 
   bytecode() = default;
   bytecode(bytecode const& o)
-      : instructions(o.instructions), literals(o.literals), var_refs(o.var_refs),
+      : instructions(o.instructions), section_simple_flags(o.section_simple_flags), literals(o.literals), var_refs(o.var_refs),
         literal_total_size(o.literal_total_size), error(o.error),
         template_storage(o.template_storage), partial_entries(o.partial_entries),
         is_simple(o.is_simple) { rebind_views(); }
   bytecode(bytecode&& o) noexcept
-      : instructions(std::move(o.instructions)), literals(std::move(o.literals)),
+      : instructions(std::move(o.instructions)), section_simple_flags(std::move(o.section_simple_flags)), literals(std::move(o.literals)),
         var_refs(std::move(o.var_refs)), literal_total_size(o.literal_total_size),
         error(std::move(o.error)), template_storage(std::move(o.template_storage)),
         partial_entries(std::move(o.partial_entries)), is_simple(o.is_simple) { rebind_views(); }
   bytecode& operator=(bytecode const& o) {
     if (this != &o) {
       instructions = o.instructions;
+      section_simple_flags = o.section_simple_flags;
       literals = o.literals;
       var_refs = o.var_refs;
       literal_total_size = o.literal_total_size;
@@ -439,6 +442,7 @@ struct bytecode {
   bytecode& operator=(bytecode&& o) noexcept {
     if (this != &o) {
       instructions = std::move(o.instructions);
+      section_simple_flags = std::move(o.section_simple_flags);
       literals = std::move(o.literals);
       var_refs = std::move(o.var_refs);
       literal_total_size = o.literal_total_size;
@@ -449,6 +453,43 @@ struct bytecode {
       rebind_views();
     }
     return *this;
+  }
+
+  /** @brief 指定命令が emit_section かつ本体が literal/litvar のみか（事前計算フラグ） */
+  bool is_section_simple_body(std::size_t pc) const noexcept {
+    return pc < section_simple_flags.size() && section_simple_flags[pc] != 0;
+  }
+
+  /** @brief 各 emit_section 命令の単純ボディ判定（literal/litvar のみ）を命令列から再計算する */
+  void recompute_section_simple_flags() {
+    section_simple_flags.clear();
+    for (std::size_t i = 0; i < instructions.size(); ++i) {
+      auto const& inst = instructions[i];
+      if (inst.op != bc_opcode::emit_section) continue;
+      bool simple = (inst.operand > i + 1 && inst.operand <= instructions.size());
+      if (simple) {
+        for (std::size_t j = i + 1; j + 1 < inst.operand; ++j) {
+          auto const op = instructions[j].op;
+          if (op != bc_opcode::emit_literal && op != bc_opcode::emit_litvar && op != bc_opcode::emit_litvar_raw) {
+            simple = false;
+            break;
+          }
+        }
+      }
+      if (simple) {
+        if (section_simple_flags.empty()) section_simple_flags.assign(instructions.size(), 0);
+        section_simple_flags[i] = 1;
+      }
+    }
+  }
+
+  /** @brief 自身とネストされた partial の単純セクションボディフラグを再計算する */
+  void recompute_section_simple_flags_recursive(int depth = 0) {
+    recompute_section_simple_flags();
+    if (depth >= 64) return;
+    for (auto const& entry : partial_entries) {
+      if (entry.bc) entry.bc->recompute_section_simple_flags_recursive(depth + 1);
+    }
   }
 
   /**

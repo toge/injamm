@@ -1703,6 +1703,8 @@ bytecode read_bytecode_body(span_cursor& cur, int depth) {
   // 命令グラフ検証（3 reader 共通）
   auto graph_ec = validate_bytecode_graph(bc);
   if (graph_ec != error_code::none) { cur.ok = false; cur.ec = graph_ec; return bc; }
+  /** partial は read_bytecode_body の再帰呼び出し側で個別に計算済み */
+  bc.recompute_section_simple_flags();
 
   // 末尾に未消費バイトがある形式は拒否する（partial 内部は後続データが続くためトップレベルのみ）
   if (depth == 0 && cur.pos != cur.data.size()) { cur.ok = false; cur.ec = error_code::syntax_error; }

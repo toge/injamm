@@ -245,6 +245,7 @@ struct HoistSectionData {
   std::map<std::string, int>          mp{{"a", 1}, {"b", 2}, {"c", 3}};
   std::set<int>                       st{1, 2, 3};
   std::forward_list<int>              fl{1, 2, 3};
+  std::vector<int>                    vec{1, 2, 3};
   std::map<std::string, HoistChild>   nested{{"x", {{1, 2}}}, {"y", {{3}}}};
   std::map<std::string, int>          empty_mp{};
   NoRbeginMap                         nordmap{};
@@ -254,9 +255,9 @@ struct HoistSectionData {
 template <>
 struct glz::meta<HoistSectionData> {
   static constexpr auto value = glz::object("mp", &HoistSectionData::mp, "st", &HoistSectionData::st, "fl", &HoistSectionData::fl,
-                                            "nested", &HoistSectionData::nested, "empty_mp", &HoistSectionData::empty_mp,
-                                            "nordmap", &HoistSectionData::nordmap, "nordset", &HoistSectionData::nordset,
-                                            "refl", &HoistSectionData::refl);
+                                            "vec", &HoistSectionData::vec, "nested", &HoistSectionData::nested,
+                                            "empty_mp", &HoistSectionData::empty_mp, "nordmap", &HoistSectionData::nordmap,
+                                            "nordset", &HoistSectionData::nordset, "refl", &HoistSectionData::refl);
 };
 
 TEST_CASE("section child_exec reuse parity for map/set/forward_list", "[injamm][section][hoist]") {
@@ -293,6 +294,101 @@ TEST_CASE("section child_exec reuse parity for map/set/forward_list", "[injamm][
   check("{{#refl}}{{#if loop.index == 1}}{{#continue}}{{/if}}{{loop.key}}={{this}};{{/refl}}", "a=1;c=3;");
   check("{{#refl}}{{loop.index}}{{#if loop.index == 1}}{{#break}}{{/if}},{{/refl}}", "0,1");
   check("{{#refl | take(0)}}X{{/refl}}", "");
+}
+
+TEST_CASE("section simple body flag is precomputed and round-tripped", "[injamm][section][bytecode_io]") {
+  HoistSectionData d;
+  auto eng = injamm::engine<HoistSectionData>("{{#mp}}X{{/mp}}{{#mp}}{{#if loop.key}}Y{{/if}}{{/mp}}");
+  auto simple_ops = [](injamm::detail::bytecode const& bc) {
+    std::vector<bool> flags;
+    for (std::size_t i = 0; i < bc.instructions.size(); ++i) {
+      if (bc.instructions[i].op == injamm::detail::bc_opcode::emit_section) flags.push_back(bc.is_section_simple_body(i));
+    }
+    return flags;
+  };
+  auto flags = simple_ops(eng.get_bytecode());
+  REQUIRE(flags.size() == 2);
+  CHECK(flags[0]);
+  CHECK_FALSE(flags[1]);
+
+  auto r = eng.render(d);
+  REQUIRE(r.has_value());
+  CHECK(*r == "XXXYYY");
+
+  std::vector<std::uint8_t> bytes;
+  REQUIRE(injamm::save_bytecode(eng.get_bytecode(), bytes) == injamm::error_code::none);
+  auto loaded = injamm::load_bytecode<HoistSectionData>(std::span<std::uint8_t const>{bytes});
+  REQUIRE(loaded.has_value());
+  auto loaded_flags = simple_ops(*loaded);
+  REQUIRE(loaded_flags.size() == 2);
+  CHECK(loaded_flags[0]);
+  CHECK_FALSE(loaded_flags[1]);
+  auto r2 = injamm::engine<HoistSectionData>(std::move(*loaded)).render(d);
+  REQUIRE(r2.has_value());
+  CHECK(*r2 == "XXXYYY");
+
+  auto filtered = injamm::engine<HoistSectionData>("{{#mp | take(2)}}X{{/mp}}");
+  auto fflags   = simple_ops(filtered.get_bytecode());
+  REQUIRE(fflags.size() == 1);
+  CHECK(fflags[0]);
+  auto r3 = filtered.render(d);
+  REQUIRE(r3.has_value());
+  CHECK(*r3 == "XX");
+
+  // ct_is_vector_like の張る高速パス（literal + litvar）と非単純ボディ
+  auto vec_simple = injamm::engine<HoistSectionData>("{{#vec}}[{{vec}}]{{/vec}}");
+  auto vflags     = simple_ops(vec_simple.get_bytecode());
+  REQUIRE(vflags.size() == 1);
+  CHECK(vflags[0]);
+  auto vr = vec_simple.render(d);
+  REQUIRE(vr.has_value());
+  CHECK(*vr == "[1][2][3]");
+  auto vec_cond = injamm::engine<HoistSectionData>("{{#vec}}{{#if vec}}Y{{/if}}{{/vec}}");
+  auto cflags   = simple_ops(vec_cond.get_bytecode());
+  REQUIRE(cflags.size() == 1);
+  CHECK_FALSE(cflags[0]);
+
+  // NTTP to_bytecode でも同じフラグが再計算される
+  {
+    auto constexpr tmpl = injamm::fixed_string("{{#vec}}[{{vec}}]{{/vec}}");
+    auto ct             = injamm::render<tmpl>(d);
+    REQUIRE(ct.has_value());
+    CHECK(*ct == "[1][2][3]");
+    using D = injamm::detail::nttp_render_data<tmpl, false, false, HoistSectionData>;
+    auto ct_bc = injamm::detail::to_bytecode(D::ct_bc);
+    auto nflags = simple_ops(ct_bc);
+    REQUIRE(nflags.size() == 1);
+    CHECK(nflags[0]);
+  }
+
+  // partial 内の単純セクションもコンパイル時と .bc ロード後の両方でフラグが立つ
+  {
+    auto peng = injamm::engine<HoistSectionData>(
+        "{{#partialdef p}}{{#vec}}[{{vec}}]{{/vec}}{{/partialdef}}{{>p}}");
+    auto pr = peng.render(d);
+    REQUIRE(pr.has_value());
+    CHECK(*pr == "[1][2][3]");
+    REQUIRE_FALSE(peng.get_bytecode().partial_entries.empty());
+    auto pbc = peng.get_bytecode().partial_entries[0].bc;
+    REQUIRE(pbc);
+    auto pflags = simple_ops(*pbc);
+    REQUIRE(pflags.size() == 1);
+    CHECK(pflags[0]);
+
+    std::vector<std::uint8_t> pbytes;
+    REQUIRE(injamm::save_bytecode(peng.get_bytecode(), pbytes) == injamm::error_code::none);
+    auto ploaded = injamm::load_bytecode<HoistSectionData>(std::span<std::uint8_t const>{pbytes});
+    REQUIRE(ploaded.has_value());
+    REQUIRE_FALSE(ploaded->partial_entries.empty());
+    auto lpbc = ploaded->partial_entries[0].bc;
+    REQUIRE(lpbc);
+    auto lpflags = simple_ops(*lpbc);
+    REQUIRE(lpflags.size() == 1);
+    CHECK(lpflags[0]);
+    auto pr2 = injamm::engine<HoistSectionData>(std::move(*ploaded)).render(d);
+    REQUIRE(pr2.has_value());
+    CHECK(*pr2 == "[1][2][3]");
+  }
 }
 
 TEST_CASE("forward_list size placeholder", "[injamm][size]") {
