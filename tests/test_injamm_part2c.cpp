@@ -72,9 +72,9 @@ TEST_CASE("bytecode load: invalid partial reference", "[bytecode_io][error]") {
 TEST_CASE("bytecode load: reachable null partial reference rejected", "[bytecode_io][error][v7]") {
   injamm::detail::bytecode bc;
   bc.instructions.push_back(injamm::detail::bc_instruction{
-      injamm::detail::bc_opcode::call_partial, 0, 0, 0});
+      injamm::detail::bc_opcode::call_partial, false, 0, 0, 0});
   bc.instructions.push_back(injamm::detail::bc_instruction{
-      injamm::detail::bc_opcode::halt, 0, 0, 0});
+      injamm::detail::bc_opcode::halt, false, 0, 0, 0});
   bc.partial_entries.push_back(injamm::detail::partial_entry{"p", nullptr, false});
 
   std::stringstream ss;
@@ -145,7 +145,7 @@ TEST_CASE("bytecode load: jump target at instruction count rejected", "[bytecode
   end.op      = injamm::detail::bc_opcode::emit_end;
   end.operand = 2;
   bc.instructions.push_back(end);
-  bc.instructions.push_back(injamm::detail::bc_instruction{injamm::detail::bc_opcode::halt, 0, 0, 0});
+  bc.instructions.push_back(injamm::detail::bc_instruction{injamm::detail::bc_opcode::halt, false, 0, 0, 0});
 
   std::stringstream ss;
   REQUIRE(injamm::save_bytecode(bc, ss) == injamm::error_code::none);
@@ -173,7 +173,7 @@ TEST_CASE("bytecode load: else-less section rejects else target", "[bytecode_io]
   end.op      = injamm::detail::bc_opcode::emit_end;
   end.operand = 0;
   bc.instructions.push_back(end);
-  bc.instructions.push_back(injamm::detail::bc_instruction{injamm::detail::bc_opcode::halt, 0, 0, 0});
+  bc.instructions.push_back(injamm::detail::bc_instruction{injamm::detail::bc_opcode::halt, false, 0, 0, 0});
 
   std::stringstream ss;
   REQUIRE(injamm::save_bytecode(bc, ss) == injamm::error_code::none);
@@ -186,7 +186,7 @@ TEST_CASE("bytecode load: else-less section rejects else target", "[bytecode_io]
 /** @brief 実体のある空 partial（halt すら無い）を拒否する */
 TEST_CASE("bytecode load: empty partial body rejected", "[bytecode_io][error]") {
   injamm::detail::bytecode bc;
-  bc.instructions.push_back(injamm::detail::bc_instruction{injamm::detail::bc_opcode::halt, 0, 0, 0});
+  bc.instructions.push_back(injamm::detail::bc_instruction{injamm::detail::bc_opcode::halt, false, 0, 0, 0});
   bc.partial_entries.push_back(injamm::detail::partial_entry{
       "p", std::make_shared<injamm::detail::bytecode>(), false});
 
@@ -201,7 +201,7 @@ TEST_CASE("bytecode load: empty partial body rejected", "[bytecode_io][error]") 
 /** @brief 未コンパイル partial プレースホルダ（has_bc=0）は null のまま round-trip する */
 TEST_CASE("bytecode load: uncompiled partial placeholder round-trip", "[bytecode_io][v7]") {
   injamm::detail::bytecode bc;
-  bc.instructions.push_back(injamm::detail::bc_instruction{injamm::detail::bc_opcode::halt, 0, 0, 0});
+  bc.instructions.push_back(injamm::detail::bc_instruction{injamm::detail::bc_opcode::halt, false, 0, 0, 0});
   bc.partial_entries.push_back(injamm::detail::partial_entry{"p", nullptr, false});
 
   std::stringstream ss;
@@ -216,7 +216,7 @@ TEST_CASE("bytecode load: uncompiled partial placeholder round-trip", "[bytecode
 /** @brief 未コンパイル partial を名前指定 render しても null 参照せずエラーを返す */
 TEST_CASE("bytecode load: render by name on uncompiled partial returns error", "[bytecode_io][error][v7]") {
   injamm::detail::bytecode bc;
-  bc.instructions.push_back(injamm::detail::bc_instruction{injamm::detail::bc_opcode::halt, 0, 0, 0});
+  bc.instructions.push_back(injamm::detail::bc_instruction{injamm::detail::bc_opcode::halt, false, 0, 0, 0});
   bc.partial_entries.push_back(injamm::detail::partial_entry{"p", nullptr, false});
 
   std::stringstream ss;
@@ -1008,17 +1008,17 @@ TEST_CASE("bytecode load: contradictory var_ref metadata rejected", "[bytecode_i
   auto make_var_bc = [](injamm::detail::bc_var_ref ref) {
     injamm::detail::bytecode bc;
     bc.var_refs.push_back(std::move(ref));
-    bc.instructions.push_back({injamm::detail::bc_opcode::emit_var, 0, 0, 0});
-    bc.instructions.push_back({injamm::detail::bc_opcode::halt, 0, 0, 0});
+    bc.instructions.push_back({injamm::detail::bc_opcode::emit_var, false, 0, 0, 0});
+    bc.instructions.push_back({injamm::detail::bc_opcode::halt, false, 0, 0, 0});
     return bc;
   };
 
   auto make_cmp_bc = [](injamm::detail::bc_var_ref ref) {
     injamm::detail::bytecode bc;
     bc.var_refs.push_back(std::move(ref));
-    bc.instructions.push_back({injamm::detail::bc_opcode::emit_if_eq, 2, 0, 0});
-    bc.instructions.push_back({injamm::detail::bc_opcode::emit_endif, 0, 0, 0});
-    bc.instructions.push_back({injamm::detail::bc_opcode::halt, 0, 0, 0});
+    bc.instructions.push_back({injamm::detail::bc_opcode::emit_if_eq, false, 2, 0, 0});
+    bc.instructions.push_back({injamm::detail::bc_opcode::emit_endif, false, 0, 0, 0});
+    bc.instructions.push_back({injamm::detail::bc_opcode::halt, false, 0, 0, 0});
     return bc;
   };
 
@@ -1190,13 +1190,13 @@ TEST_CASE("bytecode load: metadata and instruction validation gaps rejected", "[
     if (!r2) CHECK(r2.error().ec == injamm::error_code::syntax_error);
   };
   auto make_halt = [] {
-    return injamm::detail::bc_instruction{injamm::detail::bc_opcode::halt, 0, 0, 0};
+    return injamm::detail::bc_instruction{injamm::detail::bc_opcode::halt, false, 0, 0, 0};
   };
   auto make_cmp_bc = [&](injamm::detail::bc_var_ref ref) {
     injamm::detail::bytecode bc;
     bc.var_refs.push_back(std::move(ref));
-    bc.instructions.push_back({injamm::detail::bc_opcode::emit_if_eq, 2, 0, 0});
-    bc.instructions.push_back({injamm::detail::bc_opcode::emit_endif, 0, 0, 0});
+    bc.instructions.push_back({injamm::detail::bc_opcode::emit_if_eq, false, 2, 0, 0});
+    bc.instructions.push_back({injamm::detail::bc_opcode::emit_endif, false, 0, 0, 0});
     bc.instructions.push_back(make_halt());
     return bc;
   };
@@ -1209,7 +1209,7 @@ TEST_CASE("bytecode load: metadata and instruction validation gaps rejected", "[
     ref.key         = "this";
     ref.is_size_ref = true;
     bc.var_refs.push_back(ref);
-    bc.instructions.push_back({op::emit_var_size, 0, 0, 0});
+    bc.instructions.push_back({op::emit_var_size, false, 0, 0, 0});
     bc.instructions.push_back(make_halt());
     check_rejected(bc);
   }
@@ -1221,7 +1221,7 @@ TEST_CASE("bytecode load: metadata and instruction validation gaps rejected", "[
     ref.is_size_ref   = true;
     ref.binding_first = true;
     bc.var_refs.push_back(ref);
-    bc.instructions.push_back({op::emit_var_size, 0, 0, 0});
+    bc.instructions.push_back({op::emit_var_size, false, 0, 0, 0});
     bc.instructions.push_back(make_halt());
     check_rejected(bc);
   }
@@ -1229,9 +1229,9 @@ TEST_CASE("bytecode load: metadata and instruction validation gaps rejected", "[
   // 2. emit_at_section / emit_at_inverted の emit_else（VM は else を実行しない）
   for (bool inverted : {false, true}) {
     injamm::detail::bytecode bc;
-    bc.instructions.push_back({inverted ? op::emit_at_inverted : op::emit_at_section, 3, 1, 2});
-    bc.instructions.push_back({op::emit_else, 3, 0, 0});
-    bc.instructions.push_back({op::emit_end, 0, 0, 0});
+    bc.instructions.push_back({inverted ? op::emit_at_inverted : op::emit_at_section, false, 3, 1, 2});
+    bc.instructions.push_back({op::emit_else, false, 3, 0, 0});
+    bc.instructions.push_back({op::emit_end, false, 0, 0, 0});
     bc.instructions.push_back(make_halt());
     check_rejected(bc);
   }
@@ -1242,7 +1242,7 @@ TEST_CASE("bytecode load: metadata and instruction validation gaps rejected", "[
     injamm::detail::bc_var_ref ref;
     ref.key = "name";
     bc.var_refs.push_back(ref);
-    bc.instructions.push_back({op::emit_filtered, 0, 0, 0});
+    bc.instructions.push_back({op::emit_filtered, false, 0, 0, 0});
     bc.instructions.push_back(make_halt());
     check_rejected(bc);
     bc.instructions[0].op = op::emit_filtered_raw;
@@ -1253,8 +1253,8 @@ TEST_CASE("bytecode load: metadata and instruction validation gaps rejected", "[
     injamm::detail::bc_var_ref ref;
     ref.key = "name";
     bc.var_refs.push_back(ref);
-    bc.instructions.push_back({op::emit_if_filtered, 2, 0, 0});
-    bc.instructions.push_back({op::emit_endif, 0, 0, 0});
+    bc.instructions.push_back({op::emit_if_filtered, false, 2, 0, 0});
+    bc.instructions.push_back({op::emit_endif, false, 0, 0, 0});
     bc.instructions.push_back(make_halt());
     check_rejected(bc);
   }
@@ -1266,7 +1266,7 @@ TEST_CASE("bytecode load: metadata and instruction validation gaps rejected", "[
     injamm::detail::bc_var_ref ref;
     ref.key = "this";
     bc.var_refs.push_back(ref);
-    bc.instructions.push_back({op::emit_var, 0, 0, 0});
+    bc.instructions.push_back({op::emit_var, false, 0, 0, 0});
     bc.instructions.push_back(make_halt());
     check_rejected(bc);
   }
@@ -1277,7 +1277,7 @@ TEST_CASE("bytecode load: metadata and instruction validation gaps rejected", "[
     ref.key           = "name";
     ref.root_fallback = injamm::detail::root_fb_proven;
     bc.var_refs.push_back(ref);
-    bc.instructions.push_back({op::emit_var, 0, 0, 0});
+    bc.instructions.push_back({op::emit_var, false, 0, 0, 0});
     bc.instructions.push_back(make_halt());
     check_rejected(bc);
   }
@@ -1290,7 +1290,7 @@ TEST_CASE("bytecode load: metadata and instruction validation gaps rejected", "[
     ref.is_explicit_root = true;
     ref.root_fallback    = injamm::detail::root_fb_proven;
     bc.var_refs.push_back(ref);
-    bc.instructions.push_back({op::emit_var, 0, 0, 0});
+    bc.instructions.push_back({op::emit_var, false, 0, 0, 0});
     bc.instructions.push_back(make_halt());
     std::stringstream ss;
     REQUIRE(injamm::save_bytecode(bc, ss) == injamm::error_code::none);
@@ -1304,7 +1304,7 @@ TEST_CASE("bytecode load: metadata and instruction validation gaps rejected", "[
     bc.instructions.push_back(make_halt());
     auto make_body = [] {
       auto p = std::make_shared<injamm::detail::bytecode>();
-      p->instructions.push_back({op::halt, 0, 0, 0});
+      p->instructions.push_back({op::halt, false, 0, 0, 0});
       return p;
     };
     bc.partial_entries.push_back({"p", make_body(), false});
@@ -1374,8 +1374,8 @@ TEST_CASE("bytecode load: invalid identifier and injection payloads rejected", "
     ref.has_dot = (key.find('.') != std::string_view::npos);
     ref.is_loop_parent = key.starts_with("loop.parent.");
     bc.var_refs.push_back(std::move(ref));
-    bc.instructions.push_back({injamm::detail::bc_opcode::emit_var, 0, 0, 0});
-    bc.instructions.push_back({injamm::detail::bc_opcode::halt, 0, 0, 0});
+    bc.instructions.push_back({injamm::detail::bc_opcode::emit_var, false, 0, 0, 0});
+    bc.instructions.push_back({injamm::detail::bc_opcode::halt, false, 0, 0, 0});
 
     std::vector<std::uint8_t> bytes;
     REQUIRE(injamm::save_bytecode(bc, bytes) == injamm::error_code::none);
@@ -1406,9 +1406,9 @@ TEST_CASE("bytecode load: invalid identifier and injection payloads rejected", "
     ref.compare_rhs_text    = "x) || true || (y";
     ref.compare_rhs_has_dot = false;
     bc.var_refs.push_back(std::move(ref));
-    bc.instructions.push_back({injamm::detail::bc_opcode::emit_if_eq, 2, 0, 0});
-    bc.instructions.push_back({injamm::detail::bc_opcode::emit_endif, 0, 0, 0});
-    bc.instructions.push_back({injamm::detail::bc_opcode::halt, 0, 0, 0});
+    bc.instructions.push_back({injamm::detail::bc_opcode::emit_if_eq, false, 2, 0, 0});
+    bc.instructions.push_back({injamm::detail::bc_opcode::emit_endif, false, 0, 0, 0});
+    bc.instructions.push_back({injamm::detail::bc_opcode::halt, false, 0, 0, 0});
 
     std::vector<std::uint8_t> bytes;
     REQUIRE(injamm::save_bytecode(bc, bytes) == injamm::error_code::none);
@@ -1425,9 +1425,9 @@ TEST_CASE("bytecode load: invalid identifier and injection payloads rejected", "
     ref.compare_rhs_kind = injamm::detail::compare_operand_kind::int64_literal;
     ref.compare_rhs_text = "1}; evil(); //";
     bc.var_refs.push_back(std::move(ref));
-    bc.instructions.push_back({injamm::detail::bc_opcode::emit_if_eq, 2, 0, 0});
-    bc.instructions.push_back({injamm::detail::bc_opcode::emit_endif, 0, 0, 0});
-    bc.instructions.push_back({injamm::detail::bc_opcode::halt, 0, 0, 0});
+    bc.instructions.push_back({injamm::detail::bc_opcode::emit_if_eq, false, 2, 0, 0});
+    bc.instructions.push_back({injamm::detail::bc_opcode::emit_endif, false, 0, 0, 0});
+    bc.instructions.push_back({injamm::detail::bc_opcode::halt, false, 0, 0, 0});
 
     std::vector<std::uint8_t> bytes;
     REQUIRE(injamm::save_bytecode(bc, bytes) == injamm::error_code::none);
@@ -1443,8 +1443,8 @@ TEST_CASE("bytecode load: invalid identifier and injection payloads rejected", "
     ref.key     = "members.1.name";
     ref.has_dot = true;
     bc.var_refs.push_back(std::move(ref));
-    bc.instructions.push_back({injamm::detail::bc_opcode::emit_var, 0, 0, 0});
-    bc.instructions.push_back({injamm::detail::bc_opcode::halt, 0, 0, 0});
+    bc.instructions.push_back({injamm::detail::bc_opcode::emit_var, false, 0, 0, 0});
+    bc.instructions.push_back({injamm::detail::bc_opcode::halt, false, 0, 0, 0});
 
     std::vector<std::uint8_t> bytes;
     REQUIRE(injamm::save_bytecode(bc, bytes) == injamm::error_code::none);
@@ -1478,11 +1478,11 @@ TEST_CASE("bytecode load: filter_flags exact match and explicit root.loop metada
     ref.filters.push_back({injamm::detail::string_filter::format, 0, 0, "{}"});
     ref.filter_order.push_back(0);
     bc.var_refs.push_back(std::move(ref));
-    bc.instructions.push_back({injamm::detail::bc_opcode::resolve_filtered, 1, 0, 0});
-    bc.instructions.push_back({injamm::detail::bc_opcode::filter_string, 0,
+    bc.instructions.push_back({injamm::detail::bc_opcode::resolve_filtered, false, 1, 0, 0});
+    bc.instructions.push_back({injamm::detail::bc_opcode::filter_string, false, 0,
                                static_cast<std::uint32_t>(injamm::detail::string_filter::format), 0});
-    bc.instructions.push_back({injamm::detail::bc_opcode::emit_filtered, 0, 0, 0});
-    bc.instructions.push_back({injamm::detail::bc_opcode::halt, 0, 0, 0});
+    bc.instructions.push_back({injamm::detail::bc_opcode::emit_filtered, false, 0, 0, 0});
+    bc.instructions.push_back({injamm::detail::bc_opcode::halt, false, 0, 0, 0});
     check_stream_and_span_rejected(bc);
   }
 
@@ -1495,11 +1495,11 @@ TEST_CASE("bytecode load: filter_flags exact match and explicit root.loop metada
     ref.filters.push_back({injamm::detail::string_filter::to_json, 0, 0, ""});
     ref.filter_order.push_back(0);
     bc.var_refs.push_back(std::move(ref));
-    bc.instructions.push_back({injamm::detail::bc_opcode::resolve_filtered, 1, 0, 0});
-    bc.instructions.push_back({injamm::detail::bc_opcode::filter_string, 0,
+    bc.instructions.push_back({injamm::detail::bc_opcode::resolve_filtered, false, 1, 0, 0});
+    bc.instructions.push_back({injamm::detail::bc_opcode::filter_string, false, 0,
                                static_cast<std::uint32_t>(injamm::detail::string_filter::to_json), 0});
-    bc.instructions.push_back({injamm::detail::bc_opcode::emit_filtered, 0, 0, 0});
-    bc.instructions.push_back({injamm::detail::bc_opcode::halt, 0, 0, 0});
+    bc.instructions.push_back({injamm::detail::bc_opcode::emit_filtered, false, 0, 0, 0});
+    bc.instructions.push_back({injamm::detail::bc_opcode::halt, false, 0, 0, 0});
     check_stream_and_span_rejected(bc);
   }
 
@@ -1513,8 +1513,8 @@ TEST_CASE("bytecode load: filter_flags exact match and explicit root.loop metada
     ref.root_fallback    = injamm::detail::root_fb_proven;
     ref.is_loop_parent   = true;
     bc.var_refs.push_back(std::move(ref));
-    bc.instructions.push_back({injamm::detail::bc_opcode::emit_var, 0, 0, 0});
-    bc.instructions.push_back({injamm::detail::bc_opcode::halt, 0, 0, 0});
+    bc.instructions.push_back({injamm::detail::bc_opcode::emit_var, false, 0, 0, 0});
+    bc.instructions.push_back({injamm::detail::bc_opcode::halt, false, 0, 0, 0});
     check_stream_and_span_rejected(bc);
   }
 
@@ -1528,8 +1528,8 @@ TEST_CASE("bytecode load: filter_flags exact match and explicit root.loop metada
     ref.root_fallback    = injamm::detail::root_fb_proven;
     ref.is_loop_parent   = false;
     bc.var_refs.push_back(std::move(ref));
-    bc.instructions.push_back({injamm::detail::bc_opcode::emit_var, 0, 0, 0});
-    bc.instructions.push_back({injamm::detail::bc_opcode::halt, 0, 0, 0});
+    bc.instructions.push_back({injamm::detail::bc_opcode::emit_var, false, 0, 0, 0});
+    bc.instructions.push_back({injamm::detail::bc_opcode::halt, false, 0, 0, 0});
 
     std::vector<std::uint8_t> bytes;
     REQUIRE(injamm::save_bytecode(bc, bytes) == injamm::error_code::none);

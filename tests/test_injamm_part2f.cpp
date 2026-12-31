@@ -301,8 +301,8 @@ TEST_CASE("section simple body flag is precomputed and round-tripped", "[injamm]
   auto eng = injamm::engine<HoistSectionData>("{{#mp}}X{{/mp}}{{#mp}}{{#if loop.key}}Y{{/if}}{{/mp}}");
   auto simple_ops = [](injamm::detail::bytecode const& bc) {
     std::vector<bool> flags;
-    for (std::size_t i = 0; i < bc.instructions.size(); ++i) {
-      if (bc.instructions[i].op == injamm::detail::bc_opcode::emit_section) flags.push_back(bc.is_section_simple_body(i));
+    for (auto const& ins : bc.instructions) {
+      if (ins.op == injamm::detail::bc_opcode::emit_section) flags.push_back(ins.section_simple);
     }
     return flags;
   };
