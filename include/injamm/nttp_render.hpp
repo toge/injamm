@@ -208,7 +208,12 @@ template <fixed_string Tmpl, fixed_string... Entries, typename T>
   using D = detail::nttp_atvar_data<Tmpl, T, Entries...>;
   if constexpr (D::ct_bc.error.ec != error_code::none)
     return std::unexpected(D::ct_bc.error);
-  return detail::bc_execute(detail::nttp_partial_bytecode_holder<D, T>(), value);
+  if constexpr (detail::ct_can_unroll_nttp<D, T>())
+    return detail::ct_executor<D, T>::run(value);
+  else if constexpr (detail::ct_can_hybrid_nttp<D, T>()) {
+    return detail::render_nttp_hybrid<D, T>(value);
+  } else
+    return detail::bc_execute(detail::nttp_partial_bytecode_holder<D, T>(), value);
 }
 
 /**
@@ -233,7 +238,12 @@ template <fixed_string Tmpl, fixed_string... Entries, typename T>
   using D = detail::nttp_atvar_data<Tmpl, T, Entries...>;
   if constexpr (D::ct_bc.error.ec != error_code::none)
     return std::unexpected(D::ct_bc.error);
-  return detail::bc_execute_into(detail::nttp_partial_bytecode_holder<D, T>(), value, out);
+  if constexpr (detail::ct_can_unroll_nttp<D, T>()) {
+    return detail::ct_executor<D, T>::run_into(value, out);
+  } else if constexpr (detail::ct_can_hybrid_nttp<D, T>()) {
+    return detail::render_nttp_hybrid_into<D, T>(value, out);
+  } else
+    return detail::bc_execute_into(detail::nttp_partial_bytecode_holder<D, T>(), value, out);
 }
 
 /**
@@ -472,10 +482,18 @@ template <fixed_string Tmpl, fixed_string PartialName, std::same_as<bool> auto T
   static_assert(closure.found, "injamm: {{#partialdef <PartialName>}} not found in the template.");
   if constexpr (D::ct_bc.error.ec != error_code::none)
     return std::unexpected(D::ct_bc.error);
-  auto& bc = detail::nttp_selected_partial_holder<D, PartialName, T>();
-  if (bc.error.ec != error_code::none)
-    return std::unexpected(bc.error);
-  return detail::bc_execute(*bc.partial_entries.back().bc, value);
+  // 直線 only の partial 本文はコンパイル時アンロールで高速実行
+  constexpr auto body_start = closure.count > 0 ? D::parsed.partial_body_starts[closure.order[closure.count - 1]] : closure.nested_body_start;
+  constexpr auto body_end   = closure.count > 0 ? D::parsed.partial_body_ends[closure.order[closure.count - 1]] : closure.nested_body_end;
+  using BodyD = detail::nttp_partial_body_data<Tmpl, body_start, body_end, TrimBlocks != 0, LstripBlocks != 0, T>;
+  if constexpr (detail::ct_can_unroll_nttp<BodyD, T>())
+    return detail::ct_executor<BodyD, T>::run(value);
+  else {
+    auto& bc = detail::nttp_selected_partial_holder<D, PartialName, T>();
+    if (bc.error.ec != error_code::none)
+      return std::unexpected(bc.error);
+    return detail::bc_execute(*bc.partial_entries.back().bc, value);
+  }
 }
 
 template <fixed_string Tmpl, fixed_string PartialName, std::same_as<bool> auto TrimBlocks = false, std::same_as<bool> auto LstripBlocks = false, typename T, typename Sink>
