@@ -285,7 +285,8 @@ bytecode to_bytecode(ct_bytecode<N, PoolN, LitN> const& ct) {
         std::size_t lit = 0;
         while (lit < bc.literals.size() && std::string_view{bc.literals[lit]} != std::string_view{sep}) ++lit;
         if (lit == bc.literals.size()) bc.literals.emplace_back(sep);
-        ref.section_ops[j].str_arg1 = bc.literals[lit];
+        ref.section_ops[j].str_arg1     = bc.literals[lit];
+        ref.section_ops[j].str_arg1_idx = static_cast<std::uint32_t>(lit);
       }
     }
     ref.root_fallback = ct.var_refs[i].root_fallback;
@@ -310,9 +311,12 @@ bytecode to_bytecode(ct_bytecode<N, PoolN, LitN> const& ct) {
           int arg2 = (kind == string_filter::substr) ? static_cast<int>(fi.operand3) : 0;
           string_filter_entry e{kind, arg1, arg2};
           if (fi.operand3 != UINT32_MAX && fi.operand3 < bc.literals.size()) {
-            e.str_arg1 = bc.literals[fi.operand3];
-            if ((kind == string_filter::replace || kind == string_filter::pluralize) && fi.operand3 + 1 < bc.literals.size())
-              e.str_arg2 = bc.literals[fi.operand3 + 1];
+            e.str_arg1     = bc.literals[fi.operand3];
+            e.str_arg1_idx = fi.operand3;
+            if ((kind == string_filter::replace || kind == string_filter::pluralize) && fi.operand3 + 1 < bc.literals.size()) {
+              e.str_arg2     = bc.literals[fi.operand3 + 1];
+              e.str_arg2_idx = fi.operand3 + 1;
+            }
           }
           ref.filters.push_back(e);
           ++j;
