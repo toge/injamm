@@ -110,6 +110,23 @@ int main() {
         return 1;
       }
     }
+    // スタック境界と超過時のフォールバック経路
+    for (std::size_t n : {std::size_t{5}, std::size_t{255}, std::size_t{256}, std::size_t{257}, std::size_t{511}, std::size_t{512}, std::size_t{513}, std::size_t{600}, std::size_t{2000}}) {
+      std::string const input(n, 'x');
+      out = "prev";
+      auto r = codegen_load_filtered_formatted(out, std::string_view{input}, "");
+      if (!r || out != input) {
+        std::cerr << "FAIL: noglaze long string format n=" << n << "\n";
+        return 1;
+      }
+    }
+    out = "prev";
+    auto long_num = codegen_load_filtered_formatted(out, 1.5, ".600f");
+    std::string const expected_long_num = "1.5" + std::string(599, '0');
+    if (!long_num || out != expected_long_num) {
+      std::cerr << "FAIL: noglaze long numeric format\n";
+      return 1;
+    }
   }
 #endif
   // Glaze 非依存ビルドでも value_empty / cg_truthy が VM と同じ型分類
