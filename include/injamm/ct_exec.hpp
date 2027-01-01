@@ -577,12 +577,10 @@ constexpr std::size_t ct_vec_filter_chain_end(ct_bytecode<N, PoolN, LitN, VarN> 
   if (start + 2 >= bc.instr_count) return start;
   auto const& r = bc.instructions[start];
   if (r.op != bc_opcode::resolve_filtered || r.operand != 1) return start;
-  if (r.operand2 >= bc.var_ref_count) return start;
-  auto const& ref = bc.var_refs[r.operand2];
-  if (ref.key.size == 0 || ref.has_dot) return start;
   if (!ct_is_simple_section_ref(bc, r.operand2)) return start;
+  auto const& ref = bc.var_refs[r.operand2];
+  if (ref.has_dot) return start;
   std::string_view key{ref.key.data, ref.key.size};
-  if (classify_special_var(key) != special_var_kind::none) return start;
   if (parse_string_literal(key).has_value()) return start;
   auto const& f = bc.instructions[start + 1];
   if (f.op != bc_opcode::filter_string) return start;
@@ -660,14 +658,15 @@ constexpr bool ct_is_hybrid_eligible(ct_bytecode<N, PoolN, LitN, VarN> const& bc
     } else if (ct_is_block_start_op(op)) {
       /** 任意ブロック（#if / 逆セクション / else 付き等）は VM 委譲可 */
       auto const end = ct_span_end(bc, i);
-      if (end <= i) return false;
+      if (end <= i + 1 || end > bc.instr_count) return false;
+      auto const term = bc.instructions[end - 1].op;
+      if (term != bc_opcode::emit_end && term != bc_opcode::emit_endif) return false;
       i = end;
     } else if (ct_is_straight_op(op)) {
       if (op == bc_opcode::emit_literal || op == bc_opcode::halt) {
         ++i;
         continue;
       }
-      if (op == bc_opcode::emit_end || op == bc_opcode::emit_endif || op == bc_opcode::emit_else) return false;
       if (!ct_is_hybrid_straight_var_valid(bc, bc.instructions[i])) return false;
       ++i;
     } else {
