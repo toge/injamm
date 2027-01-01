@@ -728,6 +728,65 @@ TEST_CASE("fixed_string @var render uses unrolled and hybrid paths", "[injamm][c
   CHECK(out == "Alice:30;Bob:25;");
 }
 
+TEST_CASE("ct_hybrid_accepts_delegated_blocks_and_vec_body_filters", "[injamm][ct][hybrid]") {
+  {
+    auto constexpr tmpl = injamm::fixed_string(
+        "{{#if users}}HAS{{else}}NONE{{/if}}{{#users}}{{name | upper}};{{/users}}{{^users}}EMPTY{{/users}}");
+    using D = injamm::detail::nttp_render_data<tmpl, false, false, CtUsersData>;
+    static_assert(injamm::detail::ct_is_hybrid_eligible(D::ct_bc));
+    static_assert(injamm::detail::ct_hybrid_has_unrollable_vec_section<D, CtUsersData>());
+    static_assert(injamm::detail::ct_hybrid_needs_vm<D, CtUsersData>());
+    static_assert(injamm::detail::ct_all_filters_one_pass<D, CtUsersData>());
+    CtUsersData data{{{"<alice>", 1}, {"BoB", 2}}};
+    auto        r  = injamm::render<tmpl>(data);
+    auto        vm = injamm::engine<CtUsersData>(tmpl.data).render(data);
+    REQUIRE(r.has_value());
+    REQUIRE(vm.has_value());
+    CHECK(*r == *vm);
+    CHECK(*r == "HAS&lt;ALICE&gt;;BOB;");
+    data.users.clear();
+    auto r2 = injamm::render<tmpl>(data);
+    REQUIRE(r2.has_value());
+    CHECK(*r2 == "NONEEMPTY");
+  }
+  {
+    auto constexpr tmpl = injamm::fixed_string("{{#users}}{{name | lower}}|{{&name | upper}};{{/users}}");
+    using D = injamm::detail::nttp_render_data<tmpl, false, false, CtUsersData>;
+    static_assert(injamm::detail::ct_is_hybrid_eligible(D::ct_bc));
+    static_assert(injamm::detail::ct_hybrid_has_unrollable_vec_section<D, CtUsersData>());
+    static_assert(!injamm::detail::ct_hybrid_needs_vm<D, CtUsersData>());
+    static_assert(injamm::detail::ct_all_filters_one_pass<D, CtUsersData>());
+    static_assert(injamm::detail::ct_vec_body_estimate<D, CtUser, 0>() == 16 + 1 + 16 + 1);
+    CtUsersData data{{{"Ab<c>", 1}}};
+    auto        r  = injamm::render<tmpl>(data);
+    auto        vm = injamm::engine<CtUsersData>(tmpl.data).render(data);
+    REQUIRE(r.has_value());
+    REQUIRE(vm.has_value());
+    CHECK(*r == *vm);
+    CHECK(*r == "ab&lt;c&gt;|AB<C>;");
+  }
+  {
+    auto constexpr tmpl = injamm::fixed_string("{{#if users}}{{#users}}{{name}}{{/users}}{{/if}}");
+    using D = injamm::detail::nttp_render_data<tmpl, false, false, CtUsersData>;
+    static_assert(!injamm::detail::ct_hybrid_has_unrollable_vec_section<D, CtUsersData>());
+    CtUsersData data{{{"Alice", 1}}};
+    auto        r  = injamm::render<tmpl>(data);
+    auto        vm = injamm::engine<CtUsersData>(tmpl.data).render(data);
+    REQUIRE(r.has_value());
+    REQUIRE(vm.has_value());
+    CHECK(*r == *vm);
+    CHECK(*r == "Alice");
+  }
+  {
+    auto constexpr tmpl = injamm::fixed_string("1234567890{{name}}abcdefghij");
+    using D = injamm::detail::nttp_render_data<tmpl, false, false, CtUser>;
+    static_assert(injamm::detail::ct_estimate_for(D::ct_bc) == 20 + 32);
+    auto u = injamm::render<tmpl>(CtUser{"x", 0});
+    REQUIRE(u.has_value());
+    CHECK(*u == "1234567890xabcdefghij");
+  }
+}
+
 struct CtRootDepthData {
   std::string      name{"root"};
   std::vector<int> items{1};
