@@ -8,6 +8,7 @@
  */
 
 #include <injamm/codegen_helpers.hpp>
+#include <injamm/ct_exec.hpp>
 
 #if !defined(__AVX2__)
 #error "test_codegen_avx2 must be compiled with -mavx2 / /arch:AVX2"
@@ -260,6 +261,26 @@ void test_alias_cases() {
   }
 }
 
+template <bool Upper>
+void test_ct_append_case() {
+  static constexpr std::size_t lengths[] = {0, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256, 257};
+  for (std::size_t n : lengths) {
+    std::string const src = make_mixed(n);
+    std::string       raw = "PRE:";
+    injamm::detail::ct_append_case_raw<Upper>(raw, src);
+    check(raw == "PRE:" + ref_cased<Upper>(src), "ct_append_case_raw len=" + std::to_string(n));
+
+    std::string esc = "PRE:";
+    injamm::detail::ct_append_case_escaped<Upper>(esc, src);
+    check(esc == "PRE:" + ref_escaped(ref_cased<Upper>(src)), "ct_append_case_escaped len=" + std::to_string(n));
+
+    std::string const safe = make_safe(n);
+    std::string       esc_safe = "PRE:";
+    injamm::detail::ct_append_case_escaped<Upper>(esc_safe, safe);
+    check(esc_safe == "PRE:" + ref_cased<Upper>(safe), "ct_append_case_escaped safe len=" + std::to_string(n));
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -271,6 +292,8 @@ int main() {
   test_append_cased<false>();
   test_alias_cases<true>();
   test_alias_cases<false>();
+  test_ct_append_case<true>();
+  test_ct_append_case<false>();
   if (failures == 0) {
     std::cout << "codegen avx2 1-pass cased boundaries: all checks passed\n";
     return 0;

@@ -728,6 +728,121 @@ TEST_CASE("fixed_string @var render uses unrolled and hybrid paths", "[injamm][c
   CHECK(out == "Alice:30;Bob:25;");
 }
 
+TEST_CASE("ct_append_case_raw_and_escaped_simd_boundaries", "[injamm][ct][filter][simd]") {
+  auto ref_case = [](std::string_view s, bool upper) {
+    std::string out;
+    out.reserve(s.size());
+    for (char c : s) {
+      if (upper) {
+        if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 32);
+      } else {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
+      }
+      out.push_back(c);
+    }
+    return out;
+  };
+  auto ref_escaped = [&](std::string_view s, bool upper) {
+    std::string out;
+    out.reserve(s.size() + 32);
+    for (char const c : ref_case(s, upper)) {
+      switch (c) {
+      case '&':  out += "&amp;"; break;
+      case '<':  out += "&lt;"; break;
+      case '>':  out += "&gt;"; break;
+      case '"':  out += "&quot;"; break;
+      case '\'': out += "&#x27;"; break;
+      default:   out.push_back(c); break;
+      }
+    }
+    return out;
+  };
+  auto check_all = [&](std::string_view src, bool check_raw = true) {
+    for (bool upper : {true, false}) {
+      if (check_raw) {
+        std::string out = "PRE:";
+        if (upper)
+          injamm::detail::ct_append_case_raw<true>(out, src);
+        else
+          injamm::detail::ct_append_case_raw<false>(out, src);
+        CHECK(out == "PRE:" + ref_case(src, upper));
+      }
+      std::string out = "PRE:";
+      if (upper)
+        injamm::detail::ct_append_case_escaped<true>(out, src);
+      else
+        injamm::detail::ct_append_case_escaped<false>(out, src);
+      CHECK(out == "PRE:" + ref_escaped(src, upper));
+    }
+  };
+  auto make_mixed = [](std::size_t n, bool with_escapes) {
+    static constexpr unsigned char safe_pattern[] = {'a', 'Z', '0', '9', '!', '@', '{', '}', '[', ']', '~', ' ', '\t', 0x80, 0xC3, 0xA9, 0xFF, 'm', 'N'};
+    static constexpr unsigned char esc_pattern[]  = {'&', '<', '>', '"', '\'', 'a', 'Z', ' ', 0x80, 0xFF};
+    unsigned char const*           pattern        = with_escapes ? esc_pattern : safe_pattern;
+    std::size_t const              plen           = with_escapes ? sizeof(esc_pattern) : sizeof(safe_pattern);
+    std::string                    s;
+    s.resize(n);
+    for (std::size_t i = 0; i < n; ++i) s[i] = static_cast<char>(pattern[i % plen]);
+    return s;
+  };
+  static constexpr std::size_t lengths[]   = {0, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256, 257};
+  static constexpr std::size_t esc_lens[]  = {16, 17, 32, 33, 64, 65, 100};
+  static constexpr std::size_t positions[] = {0, 1, 15, 16, 17, 31, 32, 33, 63, 64};
+  for (std::size_t const len : lengths) {
+    check_all(make_mixed(len, false));
+    check_all(make_mixed(len, true));
+  }
+  static constexpr char escapes[] = {'&', '<', '>', '"', '\''};
+  for (std::size_t const len : esc_lens) {
+    auto const safe = make_mixed(len, false);
+    for (std::size_t const pos : positions) {
+      if (pos >= len) continue;
+      for (char const e : escapes) {
+        std::string src = safe;
+        src[pos]        = e;
+        check_all(src, false);
+      }
+    }
+    for (char const e : escapes) {
+      std::string src = safe;
+      src[len - 1]    = e;
+      check_all(src, false);
+    }
+  }
+  for (bool upper : {true, false}) {
+    std::string const orig = make_mixed(300, false);
+    {
+      std::string out = orig;
+      std::string_view const src{out};
+      std::string const target{src.substr(5, 200)};
+      if (upper)
+        injamm::detail::ct_append_case_raw<true>(out, src.substr(5, 200));
+      else
+        injamm::detail::ct_append_case_raw<false>(out, src.substr(5, 200));
+      CHECK(out == orig + ref_case(target, upper));
+    }
+    {
+      std::string out = orig;
+      std::string_view const src{out};
+      std::string const target{src.substr(5, 200)};
+      if (upper)
+        injamm::detail::ct_append_case_escaped<true>(out, src.substr(5, 200));
+      else
+        injamm::detail::ct_append_case_escaped<false>(out, src.substr(5, 200));
+      CHECK(out == orig + ref_escaped(target, upper));
+    }
+    {
+      std::string out  = "aaaaa<bbbbb";
+      std::string orig_sso = out;
+      if (upper)
+        injamm::detail::ct_append_case_escaped<true>(out, out);
+      else
+        injamm::detail::ct_append_case_escaped<false>(out, out);
+      CHECK(out == orig_sso + ref_escaped(orig_sso, upper));
+    }
+  }
+}
+
 // ---- chrono format フィルタ（NTTP） ----
 
 TEST_CASE("ct_chrono_format", "[injamm][ct][chrono]") {
