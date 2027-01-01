@@ -2,6 +2,7 @@
 #ifndef INJAMM_CODEGEN_HELPERS_HPP
 #define INJAMM_CODEGEN_HELPERS_HPP
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <charconv>
@@ -125,13 +126,21 @@ inline void filter_title(std::string& s) {
 
 /** @brief RFC 3986 の unreserved 以外を %XX 大文字16進へ（VM filters.hpp と同一規則） */
 inline void filter_urlencode(std::string& s) {
+  auto const is_unreserved = [](unsigned char uc) noexcept {
+    return (uc >= 'A' && uc <= 'Z') || (uc >= 'a' && uc <= 'z') || (uc >= '0' && uc <= '9') ||
+           uc == '-' || uc == '_' || uc == '.' || uc == '~';
+  };
+  std::size_t i = 0;
+  while (i < s.size() && is_unreserved(static_cast<unsigned char>(s[i]))) ++i;
+  if (i == s.size()) return;
   std::string result;
   result.reserve(s.size() + s.size() / 4);
+  result.append(s.data(), i);
   constexpr char hex[] = "0123456789ABCDEF";
-  for (char c : s) {
+  for (; i < s.size(); ++i) {
+    char const c  = s[i];
     auto const uc = static_cast<unsigned char>(c);
-    if ((uc >= 'A' && uc <= 'Z') || (uc >= 'a' && uc <= 'z') || (uc >= '0' && uc <= '9') ||
-        uc == '-' || uc == '_' || uc == '.' || uc == '~') {
+    if (is_unreserved(uc)) {
       result.push_back(c);
     } else {
       result.push_back('%');
@@ -176,6 +185,7 @@ inline void filter_replace(std::string& s, std::string_view old_str, std::string
     }
     return;
   }
+  if (s.find(old_str) == std::string::npos) return;
   std::string result;
   std::size_t pos = 0;
   while (pos < s.size()) {
@@ -196,32 +206,51 @@ inline void filter_default(std::string& s, std::string_view def) {
 }
 
 inline void filter_indent(std::string& s, int n) {
-  if (n <= 0) return;
+  if (n <= 0 || s.empty()) return;
+  auto const first_nl = s.find('\n');
+  if (first_nl == std::string::npos) return;
   constexpr int max_indent = 1000;
   if (n > max_indent) n = max_indent;
-  std::string pad(static_cast<std::size_t>(n), ' ');
+  auto const width = static_cast<std::size_t>(n);
+  std::size_t newline_count = 0;
+  for (char const c : s)
+    if (c == '\n') ++newline_count;
   std::string result;
+  result.reserve(s.size() + width * newline_count);
   std::size_t pos = 0;
+  std::size_t nl  = first_nl;
   while (true) {
-    auto nl = s.find('\n', pos);
-    if (nl == std::string::npos) break;
-    result.append(s.data() + pos, nl - pos + 1);
-    result += pad;
+    result.append(s.data() + pos, nl - pos);
+    result.push_back('\n');
+    result.append(width, ' ');
     pos = nl + 1;
+    if (pos >= s.size()) break;
+    nl = s.find('\n', pos);
+    if (nl == std::string::npos) {
+      result.append(s.data() + pos, s.size() - pos);
+      break;
+    }
   }
-  result.append(s.data() + pos, s.size() - pos);
   s = std::move(result);
 }
 
 inline void filter_pad(std::string& s, int n, std::string_view pad_str) {
   if (n > injamm::detail::max_string_pad_width) n = injamm::detail::max_string_pad_width;
   if (n <= 0) return;
-  if (static_cast<int>(s.size()) < n) {
-    std::string_view use_pad = pad_str.empty() ? std::string_view{" "} : pad_str;
-    while (static_cast<int>(s.size()) < n) {
-      s.append(use_pad);
+  auto const target = static_cast<std::size_t>(n);
+  if (s.size() < target) {
+    std::string_view use_pad  = pad_str.empty() ? std::string_view{" "} : pad_str;
+    auto const      need      = target - s.size();
+    auto const      plen      = use_pad.size();
+    s.reserve(target);
+    if (plen == 1) {
+      s.append(need, use_pad[0]);
+      return;
     }
-    s.resize(static_cast<std::size_t>(n));
+    auto const full = need / plen;
+    auto const rem  = need % plen;
+    for (std::size_t i = 0; i < full; ++i) s.append(use_pad);
+    if (rem != 0) s.append(use_pad.data(), rem);
   }
 }
 
