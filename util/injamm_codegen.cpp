@@ -2999,9 +2999,9 @@ class code_generator {
     if (op_count > 0) {
       emit("constexpr cg_section_op _ops" + seq + "[] = {" + ops_list + "};");
       if (window_ok) {
-        emit("const auto _win" + seq + " = cg_section_window(_ops" + seq + ", " + std::to_string(op_count) +
+        emit("constexpr auto _win" + seq + " = cg_section_window(_ops" + seq + ", " + std::to_string(op_count) +
              ", _sec_size" + seq + ");");
-        emit("const auto _count" + seq + " = _win" + seq + ".count();");
+        emit("constexpr auto _count" + seq + " = _win" + seq + ".count();");
       } else {
         emit("const auto _count" + seq + " = cg_kept_count(_ops" + seq + ", " + std::to_string(op_count) +
              ", _sec_size" + seq + ");");
@@ -3024,7 +3024,7 @@ class code_generator {
       emit("constexpr std::size_t _src = I;");
     if (op_count > 0) {
       if (window_ok)
-        emit("if (_src < _win" + seq + ".begin || _src >= _win" + seq + ".end) return;");
+        emit("if constexpr (_src < _win" + seq + ".begin || _src >= _win" + seq + ".end) return;");
       else
         emit("if (!cg_kept(_ops" + seq + ", " + std::to_string(op_count) + ", _src, _sec_size" + seq +
              ")) return;");
@@ -3221,12 +3221,29 @@ class code_generator {
     --indent_;
     emit("} else {");
     ++indent_;
+    emit("if (_count" + idx + " > 0) {");
+    ++indent_;
     emit("std::vector<decltype(" + access + ".begin())> _temp" + idx + ";");
-    emit("_temp" + idx + ".reserve(_size" + idx + ");");
-    emit("for (auto _cit" + idx + " = " + access + ".begin(); _cit" + idx + " != " + access + ".end(); ++_cit" + idx + ") _temp" + idx + ".push_back(_cit" + idx + ");");
-    emit("auto _elem" + idx + " = [&](std::size_t _pos) -> decltype(auto) { return (" +
-         cgns_name() + "::cg_elem_of(" + access + ", _temp" + idx + "[_pos])); };");
+    if (window_ok) {
+      emit("_temp" + idx + ".reserve(_count" + idx + ");");
+      emit("std::size_t _cpos" + idx + " = 0;");
+      emit("for (auto _cit" + idx + " = " + access + ".begin(); _cit" + idx + " != " + access + ".end() && _cpos" + idx +
+           " < _win" + idx + ".end; ++_cit" + idx + ", ++_cpos" + idx + ") {");
+      ++indent_;
+      emit("if (_cpos" + idx + " >= _win" + idx + ".begin) _temp" + idx + ".push_back(_cit" + idx + ");");
+      --indent_;
+      emit("}");
+      emit("auto _elem" + idx + " = [&](std::size_t _pos) -> decltype(auto) { return (" +
+           cgns_name() + "::cg_elem_of(" + access + ", _temp" + idx + "[_pos - _win" + idx + ".begin])); };");
+    } else {
+      emit("_temp" + idx + ".reserve(_size" + idx + ");");
+      emit("for (auto _cit" + idx + " = " + access + ".begin(); _cit" + idx + " != " + access + ".end(); ++_cit" + idx + ") _temp" + idx + ".push_back(_cit" + idx + ");");
+      emit("auto _elem" + idx + " = [&](std::size_t _pos) -> decltype(auto) { return (" +
+           cgns_name() + "::cg_elem_of(" + access + ", _temp" + idx + "[_pos])); };");
+    }
     emit_kept_loop();
+    --indent_;
+    emit("}");
     --indent_;
     emit("}");
     if (block.else_seq) {

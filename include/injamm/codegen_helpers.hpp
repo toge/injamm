@@ -2069,7 +2069,7 @@ struct cg_window_range {
   std::size_t begin{};    /**< 元シーケンスの開始インデックス（含む） */
   std::size_t end{};      /**< 元シーケンスの終了インデックス（含まない） */
   bool        backward{}; /**< true なら end-1 から begin へ降順走査 */
-  [[nodiscard]] std::size_t count() const noexcept { return end >= begin ? end - begin : 0; }
+  [[nodiscard]] constexpr std::size_t count() const noexcept { return end >= begin ? end - begin : 0; }
 };
 
 /**
@@ -2078,7 +2078,7 @@ struct cg_window_range {
  *          O(n_ops) で返す。stride を含むパイプラインでは呼び出さないこと（呼び出し側で
  *          cg_kept_count / cg_kept のフォールバックを使う）。
  */
-inline cg_window_range cg_section_window(cg_section_op const* ops, std::size_t n, std::size_t sz) noexcept {
+constexpr cg_window_range cg_section_window(cg_section_op const* ops, std::size_t n, std::size_t sz) noexcept {
   std::size_t base = 0;
   std::size_t len  = sz;
   bool        fwd  = true;
