@@ -530,15 +530,27 @@ namespace detail {
 
   // ---- constexpr 計算を保持する thin-wrapper 用構造体 ----
 
+  /**
+   * @brief データ型 T に依存しないコンパイル時パース結果のキャッシュ
+   * @details 同一テンプレートを複数型で使っても parse と循環参照検出を 1 回だけ評価する。
+   */
+  template <auto Tmpl, bool Trim, bool Lstrip>
+  struct nttp_parsed_data {
+    static constexpr std::string_view tmpl_sv   = nttp_string_view(Tmpl);
+    static constexpr auto             parsed    = detail::parse_fixed_impl<Tmpl, Trim, Lstrip>();
+    static constexpr auto             cycle_err = detail::detect_partial_cycle(parsed, tmpl_sv);
+  };
+
   template <auto Tmpl, bool Trim, bool Lstrip, typename T, typename PartialSet = ct_partials<>>
-  struct nttp_render_data {
-    static constexpr std::string_view tmpl_sv  = nttp_string_view(Tmpl);
-    static constexpr auto             parsed   = detail::parse_fixed_impl<Tmpl, Trim, Lstrip>();
-    static constexpr auto             resolved = detail::resolve_field_indices<T>(parsed);
-    static constexpr auto             ct_bc    = [] {
+  struct nttp_render_data : nttp_parsed_data<Tmpl, Trim, Lstrip> {
+    using base = nttp_parsed_data<Tmpl, Trim, Lstrip>;
+    using base::cycle_err;
+    using base::parsed;
+    using base::tmpl_sv;
+    static constexpr auto resolved = detail::resolve_field_indices<T>(parsed);
+    static constexpr auto ct_bc    = [] {
       auto bc = detail::ct_chunks_to_bytecode<T, detail::ct_measure_bytecode(resolved)>(resolved);
-      if (bc.error.ec == error_code::none)
-        bc.error = detail::detect_partial_cycle(parsed, tmpl_sv);
+      if (bc.error.ec == error_code::none) bc.error = cycle_err;
       // 外部レジストリ参照（{{> name}}）が未定義ならコンパイル時エラー
       if (bc.error.ec == error_code::none) {
         for (std::size_t i = parsed.partial_count; i < parsed.partial_total; ++i) {
