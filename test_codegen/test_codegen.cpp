@@ -5,6 +5,7 @@
  * @details injamm のランタイムレンダリングと生成コードの結果を比較する
  */
 
+#include <algorithm>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -204,6 +205,82 @@ void check_sink(std::string_view name, std::string_view tmpl_str, auto const& da
 }
 
 // ============================================================
+// cg_section_window の参照実装比較
+// ============================================================
+
+void test_section_window_helper() {
+  using ::cg_section_op;
+  using ::cg_section_window;
+  using injamm::detail::section_filter_op_kind;
+  ++test_count;
+  bool        ok = true;
+  std::string fail_msg;
+  auto        apply = [](std::vector<std::size_t>& seq, cg_section_op const& op) {
+    auto const nk = op.arg < 0 ? std::size_t{0} : static_cast<std::size_t>(op.arg);
+    switch (static_cast<section_filter_op_kind>(op.kind)) {
+      case section_filter_op_kind::reverse:
+        std::reverse(seq.begin(), seq.end());
+        break;
+      case section_filter_op_kind::take:
+        if (nk < seq.size()) seq.resize(nk);
+        break;
+      case section_filter_op_kind::skip:
+        if (nk >= seq.size()) seq.clear();
+        else seq.erase(seq.begin(), seq.begin() + static_cast<std::ptrdiff_t>(nk));
+        break;
+      case section_filter_op_kind::take_last:
+        if (nk == 0) seq.clear();
+        else if (nk < seq.size()) seq.erase(seq.begin(), seq.end() - static_cast<std::ptrdiff_t>(nk));
+        break;
+      case section_filter_op_kind::skip_last:
+        if (nk >= seq.size()) seq.clear();
+        else seq.resize(seq.size() - nk);
+        break;
+      case section_filter_op_kind::join:
+        break;
+      case section_filter_op_kind::stride:
+        break;
+    }
+  };
+  auto check_ops = [&](std::vector<cg_section_op> const& ops, std::size_t sz) {
+    std::vector<std::size_t> expected(sz);
+    for (std::size_t i = 0; i < sz; ++i) expected[i] = i;
+    for (auto const& op : ops) apply(expected, op);
+    auto const w = cg_section_window(ops.data(), ops.size(), sz);
+    std::vector<std::size_t> got;
+    got.reserve(w.count());
+    if (w.backward) {
+      for (std::size_t i = w.end; i > w.begin; --i) got.push_back(i - 1);
+    } else {
+      for (std::size_t i = w.begin; i < w.end; ++i) got.push_back(i);
+    }
+    if (got != expected) {
+      ok = false;
+      if (fail_msg.empty()) {
+        fail_msg = "sz=" + std::to_string(sz) + " ops=" + std::to_string(ops.size()) +
+                   " begin=" + std::to_string(w.begin) + " end=" + std::to_string(w.end);
+      }
+    }
+  };
+  std::vector<cg_section_op> single;
+  for (int a : {-2, -1, 0, 1, 2, 3, 7}) {
+    single.push_back({static_cast<std::uint8_t>(section_filter_op_kind::take), a, 0});
+    single.push_back({static_cast<std::uint8_t>(section_filter_op_kind::skip), a, 0});
+    single.push_back({static_cast<std::uint8_t>(section_filter_op_kind::take_last), a, 0});
+    single.push_back({static_cast<std::uint8_t>(section_filter_op_kind::skip_last), a, 0});
+  }
+  single.push_back({static_cast<std::uint8_t>(section_filter_op_kind::reverse), 0, 0});
+  single.push_back({static_cast<std::uint8_t>(section_filter_op_kind::join), 0, 0});
+  for (std::size_t sz : {std::size_t{0}, std::size_t{1}, std::size_t{3}, std::size_t{6}}) {
+    for (auto const& op : single) check_ops({op}, sz);
+    for (auto const& a : single)
+      for (auto const& b : single) check_ops({a, b}, sz);
+  }
+  if (ok) ++pass_count;
+  else std::cerr << "FAIL [cg_section_window reference parity] " << fail_msg << "\n";
+}
+
+// ============================================================
 // テスト実行
 // ============================================================
 
@@ -222,6 +299,8 @@ int main() {
   d.primary_item = {"Gizmo", 5, 12.5};
 
   std::cout << "=== injamm_codegen 動作テスト ===\n\n";
+
+  test_section_window_helper();
 
   // テスト1: 単純変数
   check("simple vars", "Hello {{name}}, age={{age}}", d,

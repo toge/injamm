@@ -2064,4 +2064,66 @@ inline std::size_t cg_kept_count(cg_section_op const* ops, std::size_t n, std::s
   return c;
 }
 
+/** @brief 連続窓に畳み込めるセクションフィルタの走査範囲 */
+struct cg_window_range {
+  std::size_t begin{};    /**< 元シーケンスの開始インデックス（含む） */
+  std::size_t end{};      /**< 元シーケンスの終了インデックス（含まない） */
+  bool        backward{}; /**< true なら end-1 から begin へ降順走査 */
+  [[nodiscard]] constexpr std::size_t count() const noexcept { return end >= begin ? end - begin : 0; }
+};
+
+/**
+ * @brief stride を含まない take/skip/take_last/skip_last/reverse/join パイプラインを連続窓へ畳み込む
+ * @details ops を左から右に適用したときに残る元シーケンスの範囲 [begin, end) と走査方向を
+ *          O(n_ops) で返す。stride を含むパイプラインでは呼び出さないこと（呼び出し側で
+ *          cg_kept_count / cg_kept のフォールバックを使う）。
+ */
+constexpr cg_window_range cg_section_window(cg_section_op const* ops, std::size_t n, std::size_t sz) noexcept {
+  std::size_t base = 0;
+  std::size_t len  = sz;
+  bool        fwd  = true;
+  for (std::size_t k = 0; k < n; ++k) {
+    auto const nk = ops[k].arg < 0 ? std::size_t{0} : static_cast<std::size_t>(ops[k].arg);
+    switch (static_cast<injamm::detail::section_filter_op_kind>(ops[k].kind)) {
+      case injamm::detail::section_filter_op_kind::reverse:
+        if (len > 0) base = fwd ? base + (len - 1) : base - (len - 1);
+        fwd = !fwd;
+        break;
+      case injamm::detail::section_filter_op_kind::take:
+        if (nk < len) len = nk;
+        break;
+      case injamm::detail::section_filter_op_kind::skip:
+        if (nk >= len) {
+          len = 0;
+        } else {
+          base = fwd ? base + nk : base - nk;
+          len -= nk;
+        }
+        break;
+      case injamm::detail::section_filter_op_kind::take_last:
+        if (nk == 0) {
+          len = 0;
+        } else if (nk < len) {
+          auto const drop = len - nk;
+          base            = fwd ? base + drop : base - drop;
+          len             = nk;
+        }
+        break;
+      case injamm::detail::section_filter_op_kind::skip_last:
+        if (nk >= len) len = 0;
+        else len -= nk;
+        break;
+      case injamm::detail::section_filter_op_kind::join:
+        break;
+      case injamm::detail::section_filter_op_kind::stride:
+        return {0, 0, false};
+      default:
+        break;
+    }
+  }
+  if (len == 0) return {0, 0, !fwd};
+  if (fwd) return {base, base + len, false};
+  return {base - (len - 1), base + 1, true};
+}
+
 #endif // INJAMM_CODEGEN_HELPERS_HPP
