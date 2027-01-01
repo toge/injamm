@@ -2962,6 +2962,7 @@ class code_generator {
     auto const op_count = static_cast<std::size_t>(ref.section_op_count);
     bool bwd = false;
     bool has_join = false;
+    bool window_ok = op_count > 0;
     std::string join_separator;
     std::string ops_list;
     for (std::uint8_t si = 0; si < ref.section_op_count; ++si) {
@@ -2977,7 +2978,13 @@ class code_generator {
           has_join = true;
           join_separator.assign(sop.str_arg1.data(), sop.str_arg1.size());
           break;
+        case injamm::detail::section_filter_op_kind::take:
+        case injamm::detail::section_filter_op_kind::skip:
+        case injamm::detail::section_filter_op_kind::take_last:
+        case injamm::detail::section_filter_op_kind::skip_last:
+          break;
         default:
+          window_ok = false;
           break;
       }
     }
@@ -2991,8 +2998,14 @@ class code_generator {
     emit("auto _fields" + seq + " = injamm::detail::glz_prepare_fields(_sec_val" + seq + ");");
     if (op_count > 0) {
       emit("constexpr cg_section_op _ops" + seq + "[] = {" + ops_list + "};");
-      emit("const auto _count" + seq + " = cg_kept_count(_ops" + seq + ", " + std::to_string(op_count) +
-           ", _sec_size" + seq + ");");
+      if (window_ok) {
+        emit("const auto _win" + seq + " = cg_section_window(_ops" + seq + ", " + std::to_string(op_count) +
+             ", _sec_size" + seq + ");");
+        emit("const auto _count" + seq + " = _win" + seq + ".count();");
+      } else {
+        emit("const auto _count" + seq + " = cg_kept_count(_ops" + seq + ", " + std::to_string(op_count) +
+             ", _sec_size" + seq + ");");
+      }
     } else {
       emit("constexpr std::size_t _count" + seq + " = _sec_size" + seq + ";");
     }
@@ -3009,9 +3022,13 @@ class code_generator {
       emit("constexpr std::size_t _src = ::glz::reflect<_sec_type" + seq + ">::size - 1u - I;");
     else
       emit("constexpr std::size_t _src = I;");
-    if (op_count > 0)
-      emit("if (!cg_kept(_ops" + seq + ", " + std::to_string(op_count) + ", _src, _sec_size" + seq +
-           ")) return;");
+    if (op_count > 0) {
+      if (window_ok)
+        emit("if (_src < _win" + seq + ".begin || _src >= _win" + seq + ".end) return;");
+      else
+        emit("if (!cg_kept(_ops" + seq + ", " + std::to_string(op_count) + ", _src, _sec_size" + seq +
+             ")) return;");
+    }
     emit("auto const& _f = injamm::detail::glz_field_at<_src>(_fields" + seq + ");");
     if (use_slot) emit(local_slot + " = {};");
     if (has_join) emit("_jbuf" + seq + ".clear();");
@@ -3068,6 +3085,7 @@ class code_generator {
     std::string join_separator;
     bool has_join = false;
     bool bwd = false;
+    bool window_ok = op_count > 0;
     for (std::uint8_t si = 0; si < ref.section_op_count; ++si) {
       auto const& sop = ref.section_ops[si];
       switch (sop.kind) {
@@ -3079,7 +3097,13 @@ class code_generator {
           has_join = true;
           join_separator.assign(sop.str_arg1.data(), sop.str_arg1.size());
           break;
+        case injamm::detail::section_filter_op_kind::take:
+        case injamm::detail::section_filter_op_kind::skip:
+        case injamm::detail::section_filter_op_kind::take_last:
+        case injamm::detail::section_filter_op_kind::skip_last:
+          break;
         default:
+          window_ok = false;
           break;
       }
     }
@@ -3123,7 +3147,7 @@ class code_generator {
     ++indent_;
     emit("auto _size" + idx + " = " + cgns_name() + "::cg_container_size(" + access + ");");
     if (op_count > 0) {
-      /** ops を constexpr 配列として出力し、kept 判定は cg_kept（VM と同一規則の左から右の畳み込み）に委譲 */
+      /** ops を constexpr 配列として出力し、連続窓に畳み込める場合は O(n_ops) の窓計算のみ使う */
       std::string ops_list;
       for (std::uint8_t si = 0; si < ref.section_op_count; ++si) {
         auto const& sop = ref.section_ops[si];
@@ -3132,27 +3156,20 @@ class code_generator {
                     std::to_string(sop.arg) + ", " + std::to_string(sop.arg2) + "}";
       }
       emit("constexpr cg_section_op _ops" + idx + "[] = {" + ops_list + "};");
-      emit("const auto _count" + idx + " = cg_kept_count(_ops" + idx + ", " +
-           std::to_string(op_count) + ", _size" + idx + ");");
+      if (window_ok) {
+        emit("const auto _win" + idx + " = cg_section_window(_ops" + idx + ", " + std::to_string(op_count) +
+             ", _size" + idx + ");");
+        emit("const auto _count" + idx + " = _win" + idx + ".count();");
+      } else {
+        emit("const auto _count" + idx + " = cg_kept_count(_ops" + idx + ", " +
+             std::to_string(op_count) + ", _size" + idx + ");");
+      }
     } else {
       emit("const auto _count" + idx + " = _size" + idx + ";");
     }
     emit("std::size_t _i" + idx + " = 0;");
-    /** kept 判定で元シーケンスの絶対インデックスを昇順/降順に走査する（bwd = reverse の個数） */
-    auto emit_kept_loop = [&]() {
-      if (bwd) {
-        emit("for (std::size_t _abs" + idx + " = _size" + idx + "; _abs" + idx + " > 0 && _i" + idx + " < _count" + idx + "; --_abs" + idx + ") {");
-        ++indent_;
-        emit("if (!cg_kept(_ops" + idx + ", " + std::to_string(op_count) + ", _abs" + idx + " - 1, _size" + idx + ")) continue;");
-        emit("const auto& _item" + idx + " = _elem" + idx + "(_abs" + idx + " - 1);");
-      } else {
-        emit("for (std::size_t _abs" + idx + " = 0; _abs" + idx + " < _size" + idx + " && _i" + idx + " < _count" + idx + "; ++_abs" + idx + ") {");
-        ++indent_;
-        if (op_count > 0) {
-          emit("if (!cg_kept(_ops" + idx + ", " + std::to_string(op_count) + ", _abs" + idx + ", _size" + idx + ")) continue;");
-        }
-        emit("const auto& _item" + idx + " = _elem" + idx + "(_abs" + idx + ");");
-      }
+    auto emit_loop_body = [&](std::string const& abs_expr) {
+      emit("const auto& _item" + idx + " = _elem" + idx + "(" + abs_expr + ");");
       emit("const codegen_loop_context _loop" + idx + "{true, _i" + idx + ", _count" + idx + "};");
       if (use_slot) emit(local_slot + " = {};");
       emit_join_pre();
@@ -3162,8 +3179,40 @@ class code_generator {
       /** continue しても loop.index は消費する（VM の for (++ls.index) と同一） */
       emit("++_i" + idx + ";");
       if (needs.continue_requested) emit("if (" + local_slot + ".continue_requested) continue;");
-      --indent_;
-      emit("}");
+    };
+    /** 連続窓なら直接 [begin,end) を走査し、stride 混在時は cg_kept で元シーケンスを走査する */
+    auto emit_kept_loop = [&]() {
+      if (window_ok) {
+        if (bwd) {
+          emit("for (std::size_t _abs" + idx + " = _win" + idx + ".end; _abs" + idx + " > _win" + idx + ".begin; --_abs" + idx + ") {");
+          ++indent_;
+          emit_loop_body("_abs" + idx + " - 1");
+          --indent_;
+          emit("}");
+        } else {
+          emit("for (std::size_t _abs" + idx + " = _win" + idx + ".begin; _abs" + idx + " < _win" + idx + ".end; ++_abs" + idx + ") {");
+          ++indent_;
+          emit_loop_body("_abs" + idx);
+          --indent_;
+          emit("}");
+        }
+      } else if (bwd) {
+        emit("for (std::size_t _abs" + idx + " = _size" + idx + "; _abs" + idx + " > 0 && _i" + idx + " < _count" + idx + "; --_abs" + idx + ") {");
+        ++indent_;
+        emit("if (!cg_kept(_ops" + idx + ", " + std::to_string(op_count) + ", _abs" + idx + " - 1, _size" + idx + ")) continue;");
+        emit_loop_body("_abs" + idx + " - 1");
+        --indent_;
+        emit("}");
+      } else {
+        emit("for (std::size_t _abs" + idx + " = 0; _abs" + idx + " < _size" + idx + " && _i" + idx + " < _count" + idx + "; ++_abs" + idx + ") {");
+        ++indent_;
+        if (op_count > 0) {
+          emit("if (!cg_kept(_ops" + idx + ", " + std::to_string(op_count) + ", _abs" + idx + ", _size" + idx + ")) continue;");
+        }
+        emit_loop_body("_abs" + idx);
+        --indent_;
+        emit("}");
+      }
     };
     emit("if constexpr (requires { " + access + "[std::size_t{}]; }) {");
     ++indent_;
@@ -3173,7 +3222,7 @@ class code_generator {
     emit("} else {");
     ++indent_;
     emit("std::vector<decltype(" + access + ".begin())> _temp" + idx + ";");
-    emit("_temp" + idx + ".reserve(" + cgns_name() + "::cg_container_size(" + access + "));");
+    emit("_temp" + idx + ".reserve(_size" + idx + ");");
     emit("for (auto _cit" + idx + " = " + access + ".begin(); _cit" + idx + " != " + access + ".end(); ++_cit" + idx + ") _temp" + idx + ".push_back(_cit" + idx + ");");
     emit("auto _elem" + idx + " = [&](std::size_t _pos) -> decltype(auto) { return (" +
          cgns_name() + "::cg_elem_of(" + access + ", _temp" + idx + "[_pos])); };");

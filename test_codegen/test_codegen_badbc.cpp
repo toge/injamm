@@ -1542,7 +1542,7 @@ int main(int argc, char** argv) {
                           "four string filters if", "filter_trim(_filtered, \"\");",
                           "if (!_filtered.empty() && _filtered != \"false\" && _filtered != \"0\") {");
   failures += run_ok_case(cli, "{{#items | reverse | reverse | reverse | reverse}}{{this}}{{/items}}",
-                          "four section filters section", "cg_kept_count(_ops1, 4,",
+                          "four section filters section", "cg_section_window(_ops1, 4,",
                           "{0u, 0, 0}, {0u, 0, 0}, {0u, 0, 0}, {0u, 0, 0}};");
 
   // 22. issue #93: セクション本体に制御通知が不要なら control_slot 初期化・チェックを省略
