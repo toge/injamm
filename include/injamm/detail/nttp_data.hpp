@@ -538,7 +538,12 @@ namespace detail {
   struct nttp_parsed_data {
     static constexpr std::string_view tmpl_sv   = nttp_string_view(Tmpl);
     static constexpr auto             parsed    = detail::parse_fixed_impl<Tmpl, Trim, Lstrip>();
-    static constexpr auto             cycle_err = detail::detect_partial_cycle(parsed, tmpl_sv);
+    static constexpr error_ctx        cycle_err = [] {
+      if constexpr (parsed.parse_error.ec == error_code::none && parsed.partial_count > 0)
+        return detail::detect_partial_cycle(parsed, tmpl_sv);
+      else
+        return error_ctx{};
+    }();
   };
 
   template <auto Tmpl, bool Trim, bool Lstrip, typename T, typename PartialSet = ct_partials<>>
