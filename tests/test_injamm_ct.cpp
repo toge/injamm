@@ -1250,7 +1250,9 @@ TEST_CASE("ct_vec_section_unrolled_hybrid", "[injamm][ct]") {
     // セクション内のルートフォールバック参照はアンロールせず VM へ委譲
     auto constexpr tmpl = injamm::fixed_string("{{#items}}{{a}}{{/items}}");
     using D             = injamm::detail::nttp_render_data<tmpl, false, false, CtStringPair>;
-    static_assert(!injamm::detail::ct_is_hybrid_eligible(D::ct_bc));
+    static_assert(injamm::detail::ct_is_hybrid_eligible(D::ct_bc));
+    static_assert(!injamm::detail::ct_is_unrollable_vec_section<D, CtStringPair, 0>());
+    static_assert(!injamm::detail::ct_can_hybrid_nttp<D, CtStringPair>());
     CtStringPair d;
     d.a     = "R";
     d.items = {"1", "2"};
@@ -1296,33 +1298,45 @@ TEST_CASE("ct_hybrid_exclusions_and_no_vm_paths", "[injamm][ct]") {
   {
     auto constexpr tmpl = fixed_string("{{#if age}}x{{/if}}");
     using D = nttp_render_data<tmpl, false, false, CtUser>;
-    static_assert(!ct_is_hybrid_eligible(D::ct_bc));
+    static_assert(ct_is_hybrid_eligible(D::ct_bc));
     static_assert(!ct_can_hybrid_nttp<D, CtUser>());
   }
   {
     auto constexpr tmpl = fixed_string("{{^name}}x{{/name}}");
     using D = nttp_render_data<tmpl, false, false, CtUser>;
-    static_assert(!ct_is_hybrid_eligible(D::ct_bc));
+    static_assert(ct_is_hybrid_eligible(D::ct_bc));
+    static_assert(!ct_can_hybrid_nttp<D, CtUser>());
   }
   {
     auto constexpr tmpl = fixed_string("{{#users}}{{name}}{{else}}none{{/users}}");
     using D = nttp_render_data<tmpl, false, false, CtUsersData>;
-    static_assert(!ct_is_hybrid_eligible(D::ct_bc));
+    static_assert(ct_is_hybrid_eligible(D::ct_bc));
+    static_assert(!ct_can_hybrid_nttp<D, CtUsersData>());
   }
   {
     auto constexpr tmpl = fixed_string("{{#users | reverse}}{{name}}{{/users}}");
     using D = nttp_render_data<tmpl, false, false, CtUsersData>;
-    static_assert(!ct_is_hybrid_eligible(D::ct_bc));
+    static_assert(ct_is_hybrid_eligible(D::ct_bc));
+    static_assert(!ct_can_hybrid_nttp<D, CtUsersData>());
   }
   {
     auto constexpr tmpl = fixed_string("{{#users}}{{name | upper}}{{/users}}");
     using D = nttp_render_data<tmpl, false, false, CtUsersData>;
-    static_assert(!ct_is_hybrid_eligible(D::ct_bc));
+    static_assert(ct_is_hybrid_eligible(D::ct_bc));
+    static_assert(ct_is_unrollable_vec_section<D, CtUsersData, 0>());
+    static_assert(ct_can_hybrid_nttp<D, CtUsersData>());
+    static_assert(!injamm::detail::ct_hybrid_needs_vm<D, CtUsersData>());
+    CtUsersData d{{{"Ab", 1}}};
+    auto r = injamm::render<tmpl>(d);
+    REQUIRE(r.has_value());
+    REQUIRE(*r == "AB");
   }
   {
     auto constexpr tmpl = fixed_string("{{#users}}{{#if name}}x{{/if}}{{/users}}");
     using D = nttp_render_data<tmpl, false, false, CtUsersData>;
-    static_assert(!ct_is_hybrid_eligible(D::ct_bc));
+    static_assert(ct_is_hybrid_eligible(D::ct_bc));
+    static_assert(!ct_is_unrollable_vec_section<D, CtUsersData, 0>());
+    static_assert(!ct_can_hybrid_nttp<D, CtUsersData>());
   }
   {
     auto constexpr tmpl = fixed_string("{{#age}}x{{/age}}");
