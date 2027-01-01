@@ -728,6 +728,23 @@ TEST_CASE("fixed_string @var render uses unrolled and hybrid paths", "[injamm][c
   CHECK(out == "Alice:30;Bob:25;");
 }
 
+TEST_CASE("nttp_render_data shares type-independent parsed cache", "[injamm][ct]") {
+  auto constexpr tmpl = injamm::fixed_string("{{name}}");
+  using D1            = injamm::detail::nttp_render_data<tmpl, false, false, CtUser>;
+  using D2            = injamm::detail::nttp_render_data<tmpl, false, false, CtIfData>;
+  using P             = injamm::detail::nttp_parsed_data<tmpl, false, false>;
+  static_assert(std::is_base_of_v<P, D1>);
+  static_assert(std::is_base_of_v<P, D2>);
+  static_assert(&D1::parsed == &D2::parsed);
+  static_assert(D1::cycle_err.ec == injamm::error_code::none);
+  auto r1 = injamm::render<tmpl>(CtUser{"alice", 1});
+  auto r2 = injamm::render<tmpl>(CtIfData{"bob", 2});
+  REQUIRE(r1.has_value());
+  REQUIRE(r2.has_value());
+  CHECK(*r1 == "alice");
+  CHECK(*r2 == "bob");
+}
+
 TEST_CASE("ct_append_case_raw_and_escaped_simd_boundaries", "[injamm][ct][filter][simd]") {
   auto ref_case = [](std::string_view s, bool upper) {
     std::string out;
