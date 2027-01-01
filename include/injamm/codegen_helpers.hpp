@@ -185,19 +185,18 @@ inline void filter_replace(std::string& s, std::string_view old_str, std::string
     }
     return;
   }
-  if (s.find(old_str) == std::string::npos) return;
+  auto found = s.find(old_str);
+  if (found == std::string::npos) return;
   std::string result;
+  result.reserve(s.size());
   std::size_t pos = 0;
-  while (pos < s.size()) {
-    auto found = s.find(old_str, pos);
-    if (found == std::string::npos) {
-      result.append(s, pos, std::string::npos);
-      break;
-    }
+  while (found != std::string::npos) {
     result.append(s, pos, found - pos);
     result.append(new_str);
-    pos = found + old_str.size();
+    pos   = found + old_str.size();
+    found = s.find(old_str, pos);
   }
+  result.append(s, pos, std::string::npos);
   s = std::move(result);
 }
 
@@ -212,16 +211,15 @@ inline void filter_indent(std::string& s, int n) {
   constexpr int max_indent = 1000;
   if (n > max_indent) n = max_indent;
   auto const width = static_cast<std::size_t>(n);
-  std::size_t newline_count = 0;
-  for (char const c : s)
-    if (c == '\n') ++newline_count;
+  std::size_t newline_count = 1;
+  for (std::size_t i = first_nl + 1; i < s.size(); ++i)
+    if (s[i] == '\n') ++newline_count;
   std::string result;
   result.reserve(s.size() + width * newline_count);
   std::size_t pos = 0;
   std::size_t nl  = first_nl;
   while (true) {
-    result.append(s.data() + pos, nl - pos);
-    result.push_back('\n');
+    result.append(s.data() + pos, nl - pos + 1);
     result.append(width, ' ');
     pos = nl + 1;
     if (pos >= s.size()) break;
