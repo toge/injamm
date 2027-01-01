@@ -1466,25 +1466,22 @@ inline void codegen_load_filtered_json(std::string& out, V const& v) {
 
 #if !INJAMM_CODEGEN_HAS_GLAZE && defined(__cpp_lib_format) && __cpp_lib_format >= 201907L && !defined(INJAMM_NO_FMT)
 /** @brief no-glaze ビルド用の std::format 書式検証（VM / -fno-exceptions と同じ文法） */
-inline constexpr bool codegen_format_digits_overflow(std::string_view f, std::size_t from, std::size_t to) noexcept {
+inline constexpr bool codegen_parse_format_digits(std::string_view f, std::size_t from, std::size_t to,
+                                                  std::size_t& out) noexcept {
   while (from < to && f[from] == '0') ++from;
-  if (to - from > 5) return true;
+  if (to - from > 5) return false;
   std::size_t v = 0;
   for (std::size_t i = from; i < to; ++i) v = v * 10 + static_cast<std::size_t>(f[i] - '0');
-  return v > 65535;
-}
-
-inline constexpr std::size_t codegen_format_digits_value(std::string_view f, std::size_t from, std::size_t to) noexcept {
-  while (from < to && f[from] == '0') ++from;
-  std::size_t v = 0;
-  for (std::size_t i = from; i < to; ++i) v = v * 10 + static_cast<std::size_t>(f[i] - '0');
-  return v;
+  if (v > 65535) return false;
+  out = v;
+  return true;
 }
 
 struct codegen_format_meta {
   std::size_t width         = 0;
   std::size_t precision     = 0;
   bool        has_precision = false;
+  bool        has_locale    = false;
   char        type          = '\0';
 };
 
@@ -1498,8 +1495,9 @@ inline constexpr bool codegen_is_valid_format_spec(std::string_view f, bool inte
     std::size_t const begin = i;
     while (i < f.size() && is_digit(f[i])) ++i;
     if (i > begin && f[begin] == '0') return false;
-    if (codegen_format_digits_overflow(f, begin, i)) return false;
-    if (meta) meta->width = codegen_format_digits_value(f, begin, i);
+    std::size_t width = 0;
+    if (!codegen_parse_format_digits(f, begin, i, width)) return false;
+    if (meta) meta->width = width;
     return true;
   };
   auto parse_precision = [&]() -> bool {
@@ -1507,10 +1505,11 @@ inline constexpr bool codegen_is_valid_format_spec(std::string_view f, bool inte
     if (i >= f.size() || !is_digit(f[i])) return false;
     std::size_t const begin = i;
     while (i < f.size() && is_digit(f[i])) ++i;
-    if (codegen_format_digits_overflow(f, begin, i)) return false;
+    std::size_t precision = 0;
+    if (!codegen_parse_format_digits(f, begin, i, precision)) return false;
     if (meta) {
       meta->has_precision = true;
-      meta->precision     = codegen_format_digits_value(f, begin, i);
+      meta->precision     = precision;
     }
     return true;
   };
@@ -1530,7 +1529,10 @@ inline constexpr bool codegen_is_valid_format_spec(std::string_view f, bool inte
   if (has_zero) ++i;
   if (!parse_width()) return false;
   if (!integral && i < f.size() && f[i] == '.' && !parse_precision()) return false;
-  if (i < f.size() && f[i] == 'L') ++i;
+  if (i < f.size() && f[i] == 'L') {
+    ++i;
+    if (meta) meta->has_locale = true;
+  }
   bool has_type = false;
   char type = '\0';
   if (i < f.size()) {
@@ -1591,28 +1593,27 @@ struct codegen_format_sink {
 };
 
 inline std::size_t codegen_format_bound_string(codegen_format_meta const& meta, std::size_t input_size) noexcept {
-  std::size_t const content = meta.has_precision ? std::min(input_size, meta.precision) : input_size;
-  return std::max(meta.width, content);
+  return input_size + meta.width;
 }
 
 template <class U>
 constexpr std::size_t codegen_format_bound_arithmetic(codegen_format_meta const& meta) noexcept {
+  if (meta.has_locale) return std::numeric_limits<std::size_t>::max();
   std::size_t body = 0;
   if constexpr (std::is_integral_v<U>) {
-    if (meta.type == 'c' || std::is_same_v<U, char>)
+    if (meta.type == 'c' || (std::is_same_v<U, char> && meta.type == '\0'))
       body = 1;
     else
       body = static_cast<std::size_t>(std::numeric_limits<U>::digits) + 4;
   } else {
     constexpr std::size_t max_digits = static_cast<std::size_t>(std::numeric_limits<U>::max_exponent10);
-    constexpr std::size_t grouping   = max_digits / 3 + 4;
     if (meta.type == 'a' || meta.type == 'A') {
       constexpr std::size_t hex_digits = (static_cast<std::size_t>(std::numeric_limits<U>::digits) + 3) / 4;
       std::size_t const     p          = meta.has_precision ? meta.precision : hex_digits;
       body                             = std::max(p, hex_digits) + hex_digits + 16;
     } else {
       std::size_t const p = meta.has_precision ? meta.precision : 6;
-      body                = max_digits + grouping + p + 16;
+      body                = max_digits + p + 16;
     }
   }
   return std::max(meta.width, body);
