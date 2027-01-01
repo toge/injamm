@@ -376,6 +376,53 @@ constexpr std::size_t find_prescan_partialdef_end(Ctx const& ctx,
   return std::string_view::npos;
 }
 
+/** @brief ct_parse_into のタグ別フィルタチェーン解析結果（固定長・ヒープ確保なし） */
+struct ct_parsed_filters {
+  static_assert(pipe_parts::max_parts - 1 <= max_filters_per_chunk);
+  std::array<string_filter_entry, max_filters_per_chunk> str{};
+  std::array<int_filter_entry, max_filters_per_chunk>    intf{};
+  std::array<float_filter_entry, max_filters_per_chunk>  flt{};
+  std::array<std::uint8_t, max_filters_per_chunk * 3>    order{};
+  std::size_t                                            str_count{};
+  std::size_t                                            int_count{};
+  std::size_t                                            flt_count{};
+  std::size_t                                            order_count{};
+
+  constexpr std::span<string_filter_entry const> str_span() const noexcept { return {str.data(), str_count}; }
+  constexpr std::span<int_filter_entry const>    int_span() const noexcept { return {intf.data(), int_count}; }
+  constexpr std::span<float_filter_entry const>  flt_span() const noexcept { return {flt.data(), flt_count}; }
+  constexpr std::span<std::uint8_t const>        order_span() const noexcept { return {order.data(), order_count}; }
+  constexpr bool                                 empty() const noexcept { return str_count == 0 && int_count == 0 && flt_count == 0; }
+};
+
+/** @brief pipe_parts[1..] のフィルタを固定長配列へ解析する（未知フィルタは parse_error に記録） */
+constexpr void ct_parse_filter_parts(pipe_parts const& parts, error_ctx& parse_error,
+                                     std::size_t tag_start, ct_parsed_filters& out) {
+  for (std::size_t fi = 1; fi < parts.size(); ++fi) {
+    auto sf = parse_string_filter(parts[fi]);
+    if (sf) {
+      out.str[out.str_count++]     = *sf;
+      out.order[out.order_count++] = 0;
+      continue;
+    }
+    auto ifl = parse_int_filter(parts[fi]);
+    if (ifl) {
+      out.intf[out.int_count++]    = *ifl;
+      out.order[out.order_count++] = 1;
+      continue;
+    }
+    auto ffl = parse_float_filter(parts[fi]);
+    if (ffl) {
+      out.flt[out.flt_count++]     = *ffl;
+      out.order[out.order_count++] = 2;
+      continue;
+    }
+    /** 未知のフィルタは VM (bc_compile) と同じ unknown_filter エラーにする */
+    if (parse_error.ec == error_code::none)
+      parse_error = error_ctx{tag_start, error_code::unknown_filter, parts[fi]};
+  }
+}
+
 /**
  * @brief テンプレート文字列をコンパイル時にパースし、SoA 形式のチャンク列に出力する
  * @details 入力テンプレート内の `{{...}}` タグを検出しながら順次パースし、
@@ -494,34 +541,9 @@ constexpr void ct_parse_into(Ctx& ctx, std::string_view tmpl,
         return;
       }
       auto actual_key = parts[0];
-      std::vector<string_filter_entry> filter_list;
-      std::vector<int_filter_entry> int_filter_list;
-      std::vector<float_filter_entry> float_filter_list;
-      std::vector<std::uint8_t> filter_order;
-      for (std::size_t fi = 1; fi < parts.size(); ++fi) {
-        auto sf = parse_string_filter(parts[fi]);
-        if (sf) {
-          filter_list.push_back(*sf);
-          filter_order.push_back(0);
-          continue;
-        }
-        auto ifl = parse_int_filter(parts[fi]);
-        if (ifl) {
-          int_filter_list.push_back(*ifl);
-          filter_order.push_back(1);
-          continue;
-        }
-        auto ffl = parse_float_filter(parts[fi]);
-        if (ffl) {
-          float_filter_list.push_back(*ffl);
-          filter_order.push_back(2);
-          continue;
-        }
-        /** 未知のフィルタは VM (bc_compile) と同じ unknown_filter エラーにする（旧実装は黙って無視していた） */
-        if (ctx.tmpl.parse_error.ec == error_code::none)
-          ctx.tmpl.parse_error = error_ctx{tag_start, error_code::unknown_filter, parts[fi]};
-      }
-      ctx.push_placeholder(actual_key, true, filter_list, int_filter_list, float_filter_list, filter_order);
+      ct_parsed_filters filters;
+      ct_parse_filter_parts(parts, ctx.tmpl.parse_error, tag_start, filters);
+      ctx.push_placeholder(actual_key, true, filters.str_span(), filters.int_span(), filters.flt_span(), filters.order_span());
       pos = end + 3;
       if (trim_blocks && pos < tmpl.size()) { if (tmpl[pos] == '\n') ++pos; else if (tmpl[pos] == '\r') { if (pos + 1 < tmpl.size() && tmpl[pos + 1] == '\n') pos += 2; else ++pos; } }
       continue;
@@ -710,33 +732,8 @@ constexpr void ct_parse_into(Ctx& ctx, std::string_view tmpl,
           negate_if = true;
           check_expr = trim_sv(check_expr.substr(1));
         }
-        std::vector<string_filter_entry> if_filters;
-        std::vector<int_filter_entry> if_int_filters;
-        std::vector<float_filter_entry> if_float_filters;
-        std::vector<std::uint8_t> if_filter_order;
-        for (std::size_t fi = 1; fi < parts.size(); ++fi) {
-          auto sf = parse_string_filter(parts[fi]);
-          if (sf) {
-            if_filters.push_back(*sf);
-            if_filter_order.push_back(0);
-            continue;
-          }
-          auto ifl = parse_int_filter(parts[fi]);
-          if (ifl) {
-            if_int_filters.push_back(*ifl);
-            if_filter_order.push_back(1);
-            continue;
-          }
-          auto ffl = parse_float_filter(parts[fi]);
-          if (ffl) {
-            if_float_filters.push_back(*ffl);
-            if_filter_order.push_back(2);
-            continue;
-          }
-          /** 未知のフィルタは VM (bc_compile) と同じ unknown_filter エラーにする（旧実装は黙って無視していた） */
-          if (ctx.tmpl.parse_error.ec == error_code::none)
-            ctx.tmpl.parse_error = error_ctx{tag_start, error_code::unknown_filter, parts[fi]};
-        }
+        ct_parsed_filters if_filters_parsed;
+        ct_parse_filter_parts(parts, ctx.tmpl.parse_error, tag_start, if_filters_parsed);
 
         /** @brief 閉じタグ探索は VM (expected_close="if" 検証) と同じスタック走査に揃える */
         std::size_t close_end = 0;
@@ -770,12 +767,12 @@ constexpr void ct_parse_into(Ctx& ctx, std::string_view tmpl,
         }
 
         /** @brief if チャンクを仮追加（範囲は後で更新） */
-        auto chunk_idx = ctx.push_if(expr, 0, 0, 0, 0,
-                                         if_filters, if_int_filters, if_float_filters, if_filter_order);
+        auto chunk_idx = ctx.push_if(expr, 0, 0, 0, 0, if_filters_parsed.str_span(), if_filters_parsed.int_span(),
+                                     if_filters_parsed.flt_span(), if_filters_parsed.order_span());
 
         /** 定数条件の最適化: リテラル整数はコンパイル時に真偽判定し、到達不可能な分岐のパースを省略 */
         bool constant_folded = false;
-        if (if_filters.empty() && if_int_filters.empty() && if_float_filters.empty()) {
+        if (if_filters_parsed.empty()) {
           if (auto int_val = parse_int_literal(check_expr)) {
             constant_folded = true;
             bool cond = negate_if ? (*int_val == 0) : (*int_val != 0);
@@ -875,7 +872,8 @@ constexpr void ct_parse_into(Ctx& ctx, std::string_view tmpl,
 
       // -- セクションフィルタのパイプ分割 --
       /** @brief セクションキーからフィルタを抽出し、close_key をベースキーに設定 */
-      std::vector<bc_var_ref::section_op> sec_ops;
+      std::array<bc_var_ref::section_op, bc_var_ref::max_section_ops> sec_ops{};
+      std::size_t                                                     sec_op_count = 0;
       {
         auto parts = split_by_pipe(close_key);
         if (parts.overflow) {
@@ -893,8 +891,8 @@ constexpr void ct_parse_into(Ctx& ctx, std::string_view tmpl,
                 ctx.tmpl.parse_error = error_ctx{tag_start, error_code::unknown_filter, parts[fi]};
               continue;
             }
-            if (sec_ops.size() < bc_var_ref::max_section_ops)
-              sec_ops.push_back({sf->kind, sf->arg, sf->arg2, sf->str_arg1});
+            if (sec_op_count < bc_var_ref::max_section_ops)
+              sec_ops[sec_op_count++] = {sf->kind, sf->arg, sf->arg2, sf->str_arg1};
           }
           key = close_key;  // チャンクにはベースキーを格納
         }
@@ -939,7 +937,7 @@ constexpr void ct_parse_into(Ctx& ctx, std::string_view tmpl,
 
         /** @brief セクションチャンクを追加し、本体を再帰パース */
         key = close_key;  // チャンクにはベースキーを格納
-        auto chunk_idx = ctx.push_section(key, 0, 0, 0, 0, sec_ops);
+        auto chunk_idx = ctx.push_section(key, 0, 0, 0, 0, std::span<bc_var_ref::section_op const>{sec_ops.data(), sec_op_count});
         auto body_start_idx = ctx.tmpl.size;
         ct_parse_into(ctx, main_body, trim_blocks, lstrip_blocks, depth + 1, source_offset + sub_offset(main_body));
         auto body_end_idx = ctx.tmpl.size;
@@ -1099,34 +1097,9 @@ constexpr void ct_parse_into(Ctx& ctx, std::string_view tmpl,
         return;
       }
       auto key = parts[0];
-      std::vector<string_filter_entry> filter_list;
-      std::vector<int_filter_entry> int_filter_list;
-      std::vector<float_filter_entry> float_filter_list;
-      std::vector<std::uint8_t> filter_order;
-      for (std::size_t fi = 1; fi < parts.size(); ++fi) {
-        auto sf = parse_string_filter(parts[fi]);
-        if (sf) {
-          filter_list.push_back(*sf);
-          filter_order.push_back(0);
-          continue;
-        }
-        auto ifl = parse_int_filter(parts[fi]);
-        if (ifl) {
-          int_filter_list.push_back(*ifl);
-          filter_order.push_back(1);
-          continue;
-        }
-        auto ffl = parse_float_filter(parts[fi]);
-        if (ffl) {
-          float_filter_list.push_back(*ffl);
-          filter_order.push_back(2);
-          continue;
-        }
-        /** 未知のフィルタは VM (bc_compile) と同じ unknown_filter エラーにする（旧実装は黙って無視していた） */
-        if (ctx.tmpl.parse_error.ec == error_code::none)
-          ctx.tmpl.parse_error = error_ctx{tag_start, error_code::unknown_filter, parts[fi]};
-      }
-      ctx.push_placeholder(key, raw_via_ampersand, filter_list, int_filter_list, float_filter_list, filter_order);
+      ct_parsed_filters filters;
+      ct_parse_filter_parts(parts, ctx.tmpl.parse_error, tag_start, filters);
+      ctx.push_placeholder(key, raw_via_ampersand, filters.str_span(), filters.int_span(), filters.flt_span(), filters.order_span());
     }
   }
 }

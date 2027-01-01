@@ -728,6 +728,28 @@ TEST_CASE("fixed_string @var render uses unrolled and hybrid paths", "[injamm][c
   CHECK(out == "Alice:30;Bob:25;");
 }
 
+struct CtRootDepthData {
+  std::string      name{"root"};
+  std::vector<int> items{1};
+};
+
+template <>
+struct glz::meta<CtRootDepthData> {
+  static constexpr auto value = glz::object("name", &CtRootDepthData::name, "items", &CtRootDepthData::items);
+};
+
+TEST_CASE("ct_resolve_section_depth_matches_nested_boundaries", "[injamm][ct][root]") {
+  auto constexpr tmpl = injamm::fixed_string("{{name}}{{#items}}{{name}}{{/items}}{{name}}");
+  using D             = injamm::detail::nttp_render_data<tmpl, false, false, CtRootDepthData>;
+  static_assert(D::resolved.size == 4);
+  static_assert(D::resolved.root_fallbacks[0] == injamm::detail::root_fb_none);
+  static_assert(D::resolved.root_fallbacks[2] == injamm::detail::root_fb_unproven);
+  static_assert(D::resolved.root_fallbacks[3] == injamm::detail::root_fb_none);
+  auto r = injamm::render<tmpl>(CtRootDepthData{});
+  REQUIRE(r.has_value());
+  CHECK(*r == "rootrootroot");
+}
+
 TEST_CASE("nttp_render_data shares type-independent parsed cache", "[injamm][ct]") {
   auto constexpr tmpl = injamm::fixed_string("{{name}}");
   using D1            = injamm::detail::nttp_render_data<tmpl, false, false, CtUser>;
