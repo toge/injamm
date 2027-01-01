@@ -201,6 +201,68 @@ int main() {
     check(s2.empty(), "truncate int-min clears");
   }
 
+  // urlencode: 変換不要時短絡、非 ASCII の %XX 変換
+  {
+    std::string s = "AZaz09-_.~";
+    filter_urlencode(s);
+    check(s == "AZaz09-_.~", "urlencode unreserved unchanged");
+    std::string m = "a b/\xC3\xA9";
+    filter_urlencode(m);
+    check(m == "a%20b%2F%C3%A9", "urlencode mixed");
+    std::string e;
+    filter_urlencode(e);
+    check(e.empty(), "urlencode empty");
+  }
+
+  // replace: 未出現時は無変換、old_str 空は改行置換を維持
+  {
+    std::string s = "abcabc";
+    filter_replace(s, "x", "y");
+    check(s == "abcabc", "replace no match");
+    filter_replace(s, "a", "XY");
+    check(s == "XYbcXYbc", "replace match");
+    filter_replace(s, "bc", "");
+    check(s == "XYXY", "replace delete");
+    std::string nl = "a\nb\n";
+    filter_replace(nl, "", "X");
+    check(nl == "a b ", "replace empty old newline to space");
+    std::string tail = "xaa";
+    filter_replace(tail, "aa", "b");
+    check(tail == "xb", "replace at tail");
+  }
+
+  // indent: 改行なし・空文字列は無変換、先頭/連続/末尾改行を維持
+  {
+    std::string s = "abc";
+    filter_indent(s, 4);
+    check(s == "abc", "indent no newline unchanged");
+    std::string e;
+    filter_indent(e, 4);
+    check(e.empty(), "indent empty unchanged");
+    std::string m = "a\nb";
+    filter_indent(m, 2);
+    check(m == "a\n  b", "indent newline");
+    std::string t = "a\n";
+    filter_indent(t, 3);
+    check(t == "a\n   ", "indent trailing newline");
+    std::string c = "\n\nx";
+    filter_indent(c, 1);
+    check(c == "\n \n x", "indent consecutive newlines");
+  }
+
+  // pad: 多文字パディングの超過切り詰めと空パディングの既定空白
+  {
+    std::string s = "ab";
+    filter_pad(s, 5, "xy");
+    check(s == "abxyx", "pad multi-byte truncates");
+    std::string d = "ab";
+    filter_pad(d, 5, "");
+    check(d == "ab   ", "pad empty defaults to space");
+    std::string no = "abcde";
+    filter_pad(no, 3, "x");
+    check(no == "abcde", "pad shorter width no-op");
+  }
+
   // round / precision / pad / zerofill / left / right / center の引数上限
   {
     std::string s = "1.23";
