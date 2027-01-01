@@ -355,6 +355,23 @@ bytecode to_bytecode(ct_bytecode<N, PoolN, LitN, VarN> const& ct) {
   return bc;
 }
 
+/** @brief ルート型 V のフィールド名からインデックスを引く（glaze キー走査の共通ヘルパ） */
+template <class V>
+constexpr int ct_root_field_index(std::string_view key) noexcept {
+  if constexpr (ct_glz_reflectable<V>) {
+    constexpr auto count = glz::reflect<V>::size;
+    int            idx   = -1;
+    [&]<std::size_t... I>(std::index_sequence<I...>) {
+      (([&] {
+         if (std::string_view{glz::reflect<V>::keys[I]} == key) { idx = static_cast<int>(I); }
+       }()), ...);
+    }(std::make_index_sequence<count>{});
+    return idx;
+  } else {
+    return -1;
+  }
+}
+
 /** @brief 型 V に dotted パス（loop.foo 等）が実在するかをコンパイル時に判定する
  *  @details 未知 loop.* を実在フィールドとして root フォールバックするかの判定に使う
  *           （VM compile_ctx_resolve_path_fixed と同一の解決規則）。 */
@@ -364,12 +381,7 @@ consteval bool ct_root_path_exists(std::string_view path) {
     constexpr auto count = glz::reflect<V>::size;
     auto const     dot   = constexpr_find(path, '.');
     auto const     seg   = path.substr(0, dot);
-    int            idx   = -1;
-    [&]<std::size_t... I>(std::index_sequence<I...>) {
-      (([&] {
-         if (std::string_view{glz::reflect<V>::keys[I]} == seg) { idx = static_cast<int>(I); }
-       }()), ...);
-    }(std::make_index_sequence<count>{});
+    int const      idx   = ct_root_field_index<V>(seg);
     if (idx < 0) return false;
     if (dot == std::string_view::npos) return true;
     return [&]<std::size_t... I>(std::index_sequence<I...>) {
@@ -394,7 +406,21 @@ constexpr ct_parsed_template<N> resolve_field_indices(ct_parsed_template<N> tmpl
   if constexpr (ct_glz_reflectable<T>) {
     constexpr auto count = glz::reflect<T>::size;
 
+    /** section 本体の内側判定を差分配列の prefix sum で O(N) 化 */
+    std::array<std::int32_t, N + 1> section_diff{};
+    for (std::size_t j = 0; j < tmpl.size; ++j) {
+      if (tmpl.kinds[j] != ct_chunk_kind::section) continue;
+      auto const bs = tmpl.body_starts[j];
+      auto const be = tmpl.body_ends[j];
+      if (bs < be && be <= N) {
+        ++section_diff[bs];
+        --section_diff[be];
+      }
+    }
+    std::int32_t section_depth = 0;
+
     for (std::size_t i = 0; i < tmpl.size; ++i) {
+      section_depth += section_diff[i];
       auto& idx = tmpl.field_indices[i];
       auto kind = tmpl.kinds[i];
       if (kind != ct_chunk_kind::placeholder && kind != ct_chunk_kind::section &&
@@ -413,15 +439,7 @@ constexpr ct_parsed_template<N> resolve_field_indices(ct_parsed_template<N> tmpl
             if (lhs.empty() || rhs.empty()) break;
 
             /** LHS フィールドインデックスを検索 */
-            int lhs_idx = -1;
-            [&]<std::size_t... I>(std::index_sequence<I...>) {
-              (([&] {
-                 if (std::string_view{glz::reflect<T>::keys[I]} == lhs) {
-                   lhs_idx = static_cast<int>(I);
-                 }
-               }()),
-               ...);
-            }(std::make_index_sequence<count>{});
+            int const lhs_idx = ct_root_field_index<T>(lhs);
 
             /** LHS がルート型に実在しなくても比較チャンクに落とす:
              *  ループ要素 / special（loop.* 等）は実行時 VM が解決する（field_index = -1 は走査） */
@@ -575,46 +593,21 @@ constexpr ct_parsed_template<N> resolve_field_indices(ct_parsed_template<N> tmpl
             tmpl.is_size_refs[i] = 1;
             /** 単一セグメントの base はルート型から field_index を解決（dotted base は実行時走査） */
             if (constexpr_find(base_key, '.') == std::string_view::npos) {
-              int base_idx = -1;
-              [&]<std::size_t... I>(std::index_sequence<I...>) {
-                (([&] {
-                   if (std::string_view{glz::reflect<T>::keys[I]} == base_key) { base_idx = static_cast<int>(I); }
-                 }()), ...);
-              }(std::make_index_sequence<count>{});
+              int const base_idx = ct_root_field_index<T>(base_key);
               if (base_idx >= 0) idx = base_idx;
-            }
-            bool inside_section = false;
-            for (std::size_t j = 0; j < tmpl.size; ++j) {
-              if (tmpl.kinds[j] != ct_chunk_kind::section) {
-                continue;
-              }
-              if (tmpl.body_starts[j] <= i && i < tmpl.body_ends[j]) {
-                inside_section = true;
-                break;
-              }
             }
             /** dotted base / ルート型に実在する base はセクション内で値 → ルートの順に解決する。
              *  root. 明示は root のみ（値側走査を skip するため proven） */
             if (root_forced) {
               tmpl.root_fallbacks[i] = root_fb_proven;
-            } else if (inside_section) {
+            } else if (section_depth > 0) {
               tmpl.root_fallbacks[i] = root_fb_unproven;
             }
           }
         }
         /** 未知 loop.* / loop.parent.* がルート型に実在するパスなら root フォールバック */
         else if (unknown_loop_key) {
-          bool inside_section = false;
-          for (std::size_t j = 0; j < tmpl.size; ++j) {
-            if (tmpl.kinds[j] != ct_chunk_kind::section) {
-              continue;
-            }
-            if (tmpl.body_starts[j] <= i && i < tmpl.body_ends[j]) {
-              inside_section = true;
-              break;
-            }
-          }
-          if (inside_section && ct_root_path_exists<T>(key)) {
+          if (section_depth > 0 && ct_root_path_exists<T>(key)) {
             tmpl.root_fallbacks[i] = root_fb_unproven;
           }
         }
@@ -630,26 +623,10 @@ constexpr ct_parsed_template<N> resolve_field_indices(ct_parsed_template<N> tmpl
           special != special_var_kind::lp_unknown) {
         continue;
       }
-      [&]<std::size_t... I>(std::index_sequence<I...>) {
-        (([&] {
-          if (std::string_view{glz::reflect<T>::keys[I]} == key) { idx = static_cast<int>(I); }
-        }()), ...);
-      }(std::make_index_sequence<count>{});
+      idx = ct_root_field_index<T>(key);
       /** セクション本体の内側で root にのみ存在するキーはルート型フォールバック（未実証: 要素走査後にルート走査） */
-      if (idx >= 0) {
-        bool inside_section = false;
-        for (std::size_t j = 0; j < tmpl.size; ++j) {
-          if (tmpl.kinds[j] != ct_chunk_kind::section) {
-            continue;
-          }
-          if (tmpl.body_starts[j] <= i && i < tmpl.body_ends[j]) {
-            inside_section = true;
-            break;
-          }
-        }
-        if (inside_section) {
-          tmpl.root_fallbacks[i] = root_fb_unproven;
-        }
+      if (idx >= 0 && section_depth > 0) {
+        tmpl.root_fallbacks[i] = root_fb_unproven;
       }
     }
   }
