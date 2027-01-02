@@ -2478,6 +2478,24 @@ TEST_CASE("ct_string_literal_with_format_filter", "[injamm][ct][filter]") {
   REQUIRE(*r == "abc  ");
 }
 
+TEST_CASE("ct literal key and chrono format cache in to_bytecode", "[injamm][ct][filter]") {
+  auto constexpr tmpl = injamm::fixed_string("{{ \"a\\\"b\" | format(\">5\") }}");
+  using D             = injamm::detail::nttp_render_data<tmpl, false, false, CtIfData>;
+  auto bc             = injamm::detail::to_bytecode(D::ct_bc);
+  bool found          = false;
+  for (auto const& ref : bc.var_refs) {
+    if (ref.key_literal_idx != UINT32_MAX) {
+      found = true;
+      REQUIRE(ref.key_literal_idx < bc.literals.size());
+      CHECK(bc.literals[ref.key_literal_idx] == "a\"b");
+      REQUIRE(ref.chrono_format_idx != UINT32_MAX);
+      REQUIRE(ref.chrono_format_idx < bc.literals.size());
+      CHECK(bc.literals[ref.chrono_format_idx] == ">5");
+    }
+  }
+  REQUIRE(found);
+}
+
 TEST_CASE("ct_string_literal_with_json_filter", "[injamm][ct][filter]") {
   auto constexpr tmpl = injamm::fixed_string("{{{ \"abc\" | json }}}");
   auto r              = injamm::render<tmpl>(CtIfData{"t", 0});

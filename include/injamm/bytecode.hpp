@@ -356,6 +356,10 @@ struct bc_var_ref {
    *  bit 1: chrono format フィルタ含有
    */
   std::uint8_t filter_flags = 0;
+  /** @brief key が文字列リテラル時の unescape 済み literals インデックス（シリアライズせずコンパイル/ロード時に再構築） */
+  std::uint32_t key_literal_idx = UINT32_MAX;
+  /** @brief 最初の format フィルタの書式文字列 literals インデックス（シリアライズせずコンパイル/ロード時に再構築） */
+  std::uint32_t chrono_format_idx = UINT32_MAX;
   /** @brief セクションフィルタパイプライン（順序付きオペコード列） */
   struct section_op {
     section_filter_op_kind kind = section_filter_op_kind::reverse;

@@ -35,6 +35,7 @@
 #include <string_view>
 #include <type_traits>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "bytecode.hpp"
@@ -1611,6 +1612,7 @@ bytecode read_bytecode_body(span_cursor& cur, int depth) {
   constexpr std::uint64_t max_var_refs = 1 << 20;
   if (vc > max_var_refs) { cur.ok = false; cur.ec = error_code::syntax_error; return bc; }
   if (!try_reserve(bc.var_refs, static_cast<std::size_t>(vc), cur)) return bc;
+  std::vector<std::pair<std::uint32_t, std::string>> pending_key_literals;
   for (std::uint64_t i = 0; i < vc; ++i) {
     if (!cur.ok) break;
     auto key           = read_string(cur);
@@ -1739,7 +1741,33 @@ bytecode read_bytecode_body(span_cursor& cur, int depth) {
 
     // コンテキスト型 T で field_index を再解決
     re_resolve_var_ref<T>(ref);
+    if (!ref.is_size_ref) {
+      if (auto literal = parse_string_literal(ref.key)) {
+        auto const it = std::find(bc.literals.begin(), bc.literals.end(), *literal);
+        if (it != bc.literals.end()) {
+          ref.key_literal_idx = static_cast<std::uint32_t>(std::distance(bc.literals.begin(), it));
+        } else {
+          pending_key_literals.emplace_back(static_cast<std::uint32_t>(bc.var_refs.size()), std::move(*literal));
+        }
+      }
+    }
+    for (auto const& f : ref.filters) {
+      if (f.filter == string_filter::format) {
+        ref.chrono_format_idx = f.str_arg1_idx;
+        break;
+      }
+    }
     bc.var_refs.push_back(std::move(ref));
+  }
+  if (cur.ok && !pending_key_literals.empty()) {
+    std::size_t const base = bc.literals.size();
+    if (!try_reserve(bc.literals, base + pending_key_literals.size(), cur)) return bc;
+    for (std::size_t i = 0; i < pending_key_literals.size(); ++i) {
+      bc.literal_total_size += pending_key_literals[i].second.size();
+      bc.literals.push_back(std::move(pending_key_literals[i].second));
+      bc.var_refs[pending_key_literals[i].first].key_literal_idx = static_cast<std::uint32_t>(base + i);
+    }
+    bc.rebind_views();
   }
 
   // partial エントリ（再帰的に読み込み）
