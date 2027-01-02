@@ -39,7 +39,7 @@ TEST_CASE("bytecode save/load round-trip: loop variables", "[bytecode_io]") {
   REQUIRE(*result == *expected);
 }
 
-/** @brief 不正なマジックで読み込んだ場合のエラーテスト */
+/** @brief size_hint 指定時の短い出力で SSO 容量が維持されるテスト */
 TEST_CASE("bc_execute size_hint preserves SSO for short output", "[injamm][bytecode_exec][sso]") {
   auto        eng = injamm::engine<BcRootData>("X{{info.version}}");
   auto const& bc  = eng.get_bytecode();
@@ -53,6 +53,7 @@ TEST_CASE("bc_execute size_hint preserves SSO for short output", "[injamm][bytec
   CHECK(hinted->capacity() < 32);
 }
 
+/** @brief 不正なマジックで読み込んだ場合のエラーテスト */
 TEST_CASE("bytecode load: invalid magic", "[bytecode_io][error]") {
   std::stringstream ss;
   ss.write("XXXX", 4);
