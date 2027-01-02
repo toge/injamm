@@ -658,4 +658,77 @@ TEST_CASE("bytecode save/load round-trip: filters", "[bytecode_io]") {
   REQUIRE(*result == *expected);
 }
 
+/** @brief 重複リテラルは先頭インデックスを維持し、stream/vector 出力が一致する */
+TEST_CASE("bytecode io: duplicate literal index and stream/vector parity", "[bytecode_io]") {
+  injamm::detail::bytecode bc;
+  bc.literals.reserve(20);
+  for (int i = 0; i < 20; ++i) {
+    if (i == 0 || i == 17) bc.literals.emplace_back("dup");
+    else bc.literals.emplace_back("lit" + std::to_string(i));
+  }
+  for (auto const& lit : bc.literals) bc.literal_total_size += lit.size();
+  bc.var_refs.emplace_back();
+  auto& ref = bc.var_refs.back();
+  ref.key = "name";
+  ref.section_op_count = 1;
+  ref.section_ops[0].kind = injamm::detail::section_filter_op_kind::join;
+  ref.section_ops[0].str_arg1 = "dup";
+  injamm::detail::string_filter_entry filter{};
+  filter.filter = injamm::detail::string_filter::replace;
+  filter.str_arg1 = "dup";
+  filter.str_arg2 = "dup";
+  ref.filters.push_back(filter);
+  ref.filter_order.push_back(0);
+  bc.add_instruction(injamm::detail::bc_opcode::emit_var, 0);
+  bc.add_instruction(injamm::detail::bc_opcode::halt);
+
+  std::vector<std::uint8_t> bytes;
+  REQUIRE(injamm::save_bytecode(bc, bytes) == injamm::error_code::none);
+  std::ostringstream os;
+  REQUIRE(injamm::save_bytecode(bc, os) == injamm::error_code::none);
+  std::string const stream_bytes = os.str();
+  REQUIRE(bytes.size() == stream_bytes.size());
+  CHECK(std::equal(bytes.begin(), bytes.end(), reinterpret_cast<unsigned char const*>(stream_bytes.data())));
+
+  auto loaded = injamm::load_bytecode<BcUser>(std::span<std::uint8_t const>(bytes.data(), bytes.size()));
+  REQUIRE(loaded.has_value());
+  REQUIRE(loaded->var_refs.size() == 1);
+  auto const& loaded_ref = loaded->var_refs[0];
+  REQUIRE(loaded_ref.section_op_count == 1);
+  CHECK(loaded_ref.section_ops[0].str_arg1 == "dup");
+  CHECK(loaded_ref.section_ops[0].str_arg1_idx == 0u);
+  REQUIRE(loaded_ref.filters.size() == 1);
+  CHECK(loaded_ref.filters[0].str_arg1 == "dup");
+  CHECK(loaded_ref.filters[0].str_arg1_idx == 0u);
+  CHECK(loaded_ref.filters[0].str_arg2 == "dup");
+  CHECK(loaded_ref.filters[0].str_arg2_idx == 0u);
+}
+
+/** @brief 重複リテラルを 16 件未満でも線形探索で先頭一致を維持する */
+TEST_CASE("bytecode io: small literal table first-match", "[bytecode_io]") {
+  injamm::detail::bytecode bc;
+  bc.literals = {"dup", "x", "dup"};
+  for (auto const& lit : bc.literals) bc.literal_total_size += lit.size();
+  bc.var_refs.emplace_back();
+  auto& ref = bc.var_refs.back();
+  ref.key = "name";
+  injamm::detail::string_filter_entry filter{};
+  filter.filter = injamm::detail::string_filter::replace;
+  filter.str_arg1 = "dup";
+  filter.str_arg2 = "dup";
+  ref.filters.push_back(filter);
+  ref.filter_order.push_back(0);
+  bc.add_instruction(injamm::detail::bc_opcode::emit_var, 0);
+  bc.add_instruction(injamm::detail::bc_opcode::halt);
+
+  std::vector<std::uint8_t> bytes;
+  REQUIRE(injamm::save_bytecode(bc, bytes) == injamm::error_code::none);
+  auto loaded = injamm::load_bytecode<BcUser>(std::span<std::uint8_t const>(bytes.data(), bytes.size()));
+  REQUIRE(loaded.has_value());
+  REQUIRE(loaded->var_refs.size() == 1);
+  REQUIRE(loaded->var_refs[0].filters.size() == 1);
+  CHECK(loaded->var_refs[0].filters[0].str_arg1_idx == 0u);
+  CHECK(loaded->var_refs[0].filters[0].str_arg2_idx == 0u);
+}
+
 /** @brief ループ変数を含むテンプレートの保存・読込 */

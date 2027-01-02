@@ -4355,7 +4355,7 @@ int main(int argc, char* argv[]) {
   }
 
   /** @brief バイナリバイトコードデータのバッファ（-e のシリアライズ結果または .bc ファイルの内容） */
-  std::string binary_data;
+  std::vector<std::uint8_t> binary_data;
 
   if (!expr_tmpl.empty()) {
     /* ---- パス A: テンプレート文字列から直接生成 ---- */
@@ -4367,13 +4367,11 @@ int main(int argc, char* argv[]) {
       std::cerr << "エラー: " << real_bc.error.message() << "\n";
       return 1;
     }
-    std::ostringstream ss;
-    auto ec = injamm::save_bytecode(real_bc, ss);
+    auto ec = injamm::save_bytecode(real_bc, binary_data);
     if (ec != injamm::error_code::none) {
       std::cerr << "エラー: バイトコードのシリアライズに失敗しました\n";
       return 1;
     }
-    binary_data = ss.str();
   } else {
     /* ---- パス B: .bc ファイルから読み込み（従来のパス） ---- */
     std::ifstream file(input_path, std::ios::binary | std::ios::ate);
@@ -4384,12 +4382,11 @@ int main(int argc, char* argv[]) {
     auto size = file.tellg();
     file.seekg(0);
     binary_data.resize(static_cast<std::size_t>(size));
-    file.read(binary_data.data(), size);
+    file.read(reinterpret_cast<char*>(binary_data.data()), size);
   }
 
   /* バイトコードとして解析（v7: ライブラリローダに委譲し、3 reader 共通の検証規則を適用） */
-  auto loaded = injamm::load_bytecode<DummyCtx>(std::span<const std::uint8_t>(
-      reinterpret_cast<const std::uint8_t*>(binary_data.data()), binary_data.size()));
+  auto loaded = injamm::load_bytecode<DummyCtx>(std::span<const std::uint8_t>(binary_data.data(), binary_data.size()));
   if (!loaded) {
     std::cerr << "エラー: バイトコードの解析に失敗しました: " << loaded.error().message() << "\n";
     return 1;
