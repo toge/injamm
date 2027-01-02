@@ -60,11 +60,35 @@ int main() {
 #endif
   }
 
+  // bool は明示バイト長で出力する
+  {
+    std::string out;
+    append_value(out, true);
+    check(out == "true", "append_value bool true");
+    out.clear();
+    append_value(out, false);
+    check(out == "false", "append_value bool false");
+    out.clear();
+    html_escape_append_value(out, true);
+    check(out == "true", "html_escape_append_value bool true");
+  }
+
   // single quote は VM (escape.hpp) と同じ &#x27; で出力する
   {
     std::string out;
     html_escape_append(out, "<a b='c'>&\"</a>");
     check(out == "&lt;a b=&#x27;c&#x27;&gt;&amp;&quot;&lt;/a&gt;", "no-simd escape");
+    struct CountingSink {
+      std::string s;
+      int         appends = 0;
+      void        append(char const* p, std::size_t n) { s.append(p, n); ++appends; }
+    };
+    CountingSink sink;
+    html_escape_append(sink, std::string_view{"plain text"});
+    check(sink.s == "plain text" && sink.appends == 1, "no-simd escape bulk append");
+    CountingSink mixed;
+    html_escape_append(mixed, std::string_view{"a<b&c>d\"e'f"});
+    check(mixed.s == "a&lt;b&amp;c&gt;d&quot;e&#x27;f", "no-simd escape mixed");
   }
 
   // no-simd 時の upper / lower スカラーフォールバック（非 ASCII と境界長を含む）
