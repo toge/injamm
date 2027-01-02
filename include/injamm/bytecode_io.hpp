@@ -1743,7 +1743,12 @@ bytecode read_bytecode_body(span_cursor& cur, int depth) {
     re_resolve_var_ref<T>(ref);
     if (!ref.is_size_ref) {
       if (auto literal = parse_string_literal(ref.key)) {
-        pending_key_literals.emplace_back(static_cast<std::uint32_t>(bc.var_refs.size()), std::move(*literal));
+        auto const it = std::find(bc.literals.begin(), bc.literals.end(), *literal);
+        if (it != bc.literals.end()) {
+          ref.key_literal_idx = static_cast<std::uint32_t>(std::distance(bc.literals.begin(), it));
+        } else {
+          pending_key_literals.emplace_back(static_cast<std::uint32_t>(bc.var_refs.size()), std::move(*literal));
+        }
       }
     }
     for (auto const& f : ref.filters) {
@@ -1754,7 +1759,7 @@ bytecode read_bytecode_body(span_cursor& cur, int depth) {
     }
     bc.var_refs.push_back(std::move(ref));
   }
-  if (!pending_key_literals.empty()) {
+  if (cur.ok && !pending_key_literals.empty()) {
     std::size_t const base = bc.literals.size();
     if (!try_reserve(bc.literals, base + pending_key_literals.size(), cur)) return bc;
     for (std::size_t i = 0; i < pending_key_literals.size(); ++i) {

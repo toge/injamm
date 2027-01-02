@@ -339,6 +339,7 @@ TEST_CASE("bytecode literal key and chrono format caches", "[bytecode_io][litera
   REQUIRE(loaded_found);
   std::vector<std::uint8_t> resaved;
   REQUIRE(injamm::save_bytecode(*loaded, resaved) == injamm::error_code::none);
+  CHECK(resaved == bytes);
   auto reloaded = injamm::load_bytecode<BcRootData>(std::span<std::uint8_t const>(resaved.data(), resaved.size()));
   REQUIRE(reloaded.has_value());
   injamm::engine<BcRootData> loaded_eng(std::move(*reloaded));
