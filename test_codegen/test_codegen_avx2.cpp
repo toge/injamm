@@ -294,6 +294,30 @@ int main() {
   test_alias_cases<false>();
   test_ct_append_case<true>();
   test_ct_append_case<false>();
+  {
+    std::string all(256, '\0');
+    for (int i = 0; i < 256; ++i) all[static_cast<std::size_t>(i)] = static_cast<char>(i);
+    for (bool upper : {true, false}) {
+      std::string out(256, '\0');
+      if (upper) injamm::detail::simd_case_range<true>(all.data(), out.data(), all.size());
+      else injamm::detail::simd_case_range<false>(all.data(), out.data(), all.size());
+      for (int i = 0; i < 256; ++i) {
+        auto const c  = static_cast<unsigned char>(i);
+        char const exp = upper ? ((c >= 'a' && c <= 'z') ? static_cast<char>(c - 32) : static_cast<char>(c))
+                               : ((c >= 'A' && c <= 'Z') ? static_cast<char>(c + 32) : static_cast<char>(c));
+        if (out[static_cast<std::size_t>(i)] != exp) {
+          check(false, std::string("all 256 case upper=") + (upper ? "1" : "0") + " byte=" + std::to_string(i));
+          break;
+        }
+      }
+    }
+    std::string escaped;
+    std::string escaped_scalar;
+    if (!injamm::detail::html_escape_into(escaped, all) ||
+        !injamm::detail::html_escape_scalar(escaped_scalar, all) || escaped != escaped_scalar) {
+      check(false, "all 256 HTML escape mismatch");
+    }
+  }
   if (failures == 0) {
     std::cout << "codegen avx2 1-pass cased boundaries: all checks passed\n";
     return 0;

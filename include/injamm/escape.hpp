@@ -274,6 +274,9 @@ constexpr bool html_escape_into(Buffer& out, std::string_view s) {
         uint8x16_t dqt   = vceqq_u8(chunk, vdupq_n_u8('"'));
         uint8x16_t sqt   = vceqq_u8(chunk, vdupq_n_u8('\''));
         uint8x16_t any   = vorrq_u8(vorrq_u8(lt, gt), vorrq_u8(amp, vorrq_u8(dqt, sqt)));
+#if defined(__aarch64__)
+        if (vmaxvq_u8(any) == 0) return 0u;
+#endif
         return neon_movemask(any);
       };
       if (!html_escape_scan_chunks<16>(out, data, i, len, safe, mask16)) return false;
