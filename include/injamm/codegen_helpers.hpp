@@ -9,6 +9,7 @@
 #include <cmath>
 #include <concepts>
 #include <cstdio>
+#include <cstring>
 #include <functional>
 #include <injamm/bytecode_fwd.hpp>
 #include <injamm/compare_ops.hpp>
@@ -1465,16 +1466,27 @@ inline void codegen_load_filtered_json(std::string& out, V const& v) {
 
 #if !INJAMM_CODEGEN_HAS_GLAZE && defined(__cpp_lib_format) && __cpp_lib_format >= 201907L && !defined(INJAMM_NO_FMT)
 /** @brief no-glaze ビルド用の std::format 書式検証（VM / -fno-exceptions と同じ文法） */
-inline constexpr bool codegen_format_digits_overflow(std::string_view f, std::size_t from, std::size_t to) noexcept {
+inline constexpr bool codegen_parse_format_digits(std::string_view f, std::size_t from, std::size_t to,
+                                                  std::size_t& out) noexcept {
   while (from < to && f[from] == '0') ++from;
-  if (to - from > 5) return true;
+  if (to - from > 5) return false;
   std::size_t v = 0;
   for (std::size_t i = from; i < to; ++i) v = v * 10 + static_cast<std::size_t>(f[i] - '0');
-  return v > 65535;
+  if (v > 65535) return false;
+  out = v;
+  return true;
 }
 
+struct codegen_format_meta {
+  std::size_t width         = 0;
+  std::size_t precision     = 0;
+  bool        has_precision = false;
+  bool        has_locale    = false;
+  char        type          = '\0';
+};
+
 inline constexpr bool codegen_is_valid_format_spec(std::string_view f, bool integral, bool string_value, bool char_value = false,
-                                                   bool char_in_range = true) noexcept {
+                                                   bool char_in_range = true, codegen_format_meta* meta = nullptr) noexcept {
   if (f.find('{') != std::string_view::npos || f.find('}') != std::string_view::npos) return false;
   std::size_t i = 0;
   auto const is_digit = [](char c) { return c >= '0' && c <= '9'; };
@@ -1483,14 +1495,23 @@ inline constexpr bool codegen_is_valid_format_spec(std::string_view f, bool inte
     std::size_t const begin = i;
     while (i < f.size() && is_digit(f[i])) ++i;
     if (i > begin && f[begin] == '0') return false;
-    return !codegen_format_digits_overflow(f, begin, i);
+    std::size_t width = 0;
+    if (!codegen_parse_format_digits(f, begin, i, width)) return false;
+    if (meta) meta->width = width;
+    return true;
   };
   auto parse_precision = [&]() -> bool {
     ++i;
     if (i >= f.size() || !is_digit(f[i])) return false;
     std::size_t const begin = i;
     while (i < f.size() && is_digit(f[i])) ++i;
-    return !codegen_format_digits_overflow(f, begin, i);
+    std::size_t precision = 0;
+    if (!codegen_parse_format_digits(f, begin, i, precision)) return false;
+    if (meta) {
+      meta->has_precision = true;
+      meta->precision     = precision;
+    }
+    return true;
   };
   if (f.size() >= 2 && is_align(f[1])) i = 2;
   else if (!f.empty() && is_align(f[0])) i = 1;
@@ -1508,7 +1529,10 @@ inline constexpr bool codegen_is_valid_format_spec(std::string_view f, bool inte
   if (has_zero) ++i;
   if (!parse_width()) return false;
   if (!integral && i < f.size() && f[i] == '.' && !parse_precision()) return false;
-  if (i < f.size() && f[i] == 'L') ++i;
+  if (i < f.size() && f[i] == 'L') {
+    ++i;
+    if (meta) meta->has_locale = true;
+  }
   bool has_type = false;
   char type = '\0';
   if (i < f.size()) {
@@ -1516,6 +1540,7 @@ inline constexpr bool codegen_is_valid_format_spec(std::string_view f, bool inte
     type = f[i++];
     auto const allowed = integral ? std::string_view{"bBcdoxX"} : std::string_view{"aAeEfFgG"};
     if (allowed.find(type) == std::string_view::npos) return false;
+    if (meta) meta->type = type;
   }
   if (((char_value && !has_type) || (integral && type == 'c')) && (has_sign || has_alt || has_zero)) return false;
   if (integral && !char_value && type == 'c' && !char_in_range) return false;
@@ -1524,7 +1549,7 @@ inline constexpr bool codegen_is_valid_format_spec(std::string_view f, bool inte
 
 template <class T>
   requires (std::is_arithmetic_v<std::remove_cvref_t<T>> && !std::same_as<std::remove_cvref_t<T>, bool>)
-constexpr bool codegen_is_valid_format_spec_for(T const& value, std::string_view f) noexcept {
+constexpr bool codegen_is_valid_format_spec_for(T const& value, std::string_view f, codegen_format_meta* meta = nullptr) noexcept {
   using base_t = std::remove_cvref_t<T>;
   bool constexpr is_char = std::same_as<base_t, char>;
   bool char_in_range = true;
@@ -1538,10 +1563,88 @@ constexpr bool codegen_is_valid_format_spec_for(T const& value, std::string_view
                       v <= static_cast<long long>(std::numeric_limits<char>::max());
     }
   }
-  return codegen_is_valid_format_spec(f, std::is_integral_v<base_t>, false, is_char, char_in_range);
+  return codegen_is_valid_format_spec(f, std::is_integral_v<base_t>, false, is_char, char_in_range, meta);
 }
-constexpr bool codegen_is_valid_format_spec_for(std::string_view, std::string_view f) noexcept {
-  return codegen_is_valid_format_spec(f, false, true);
+constexpr bool codegen_is_valid_format_spec_for(std::string_view, std::string_view f, codegen_format_meta* meta = nullptr) noexcept {
+  return codegen_is_valid_format_spec(f, false, true, false, true, meta);
+}
+#endif
+
+#if !INJAMM_CODEGEN_HAS_GLAZE && defined(__cpp_lib_format) && __cpp_lib_format >= 201907L && !defined(INJAMM_NO_FMT)
+/** @brief スタックバッファに書きつつ総文字数を数える出力イテレータ */
+struct codegen_format_sink {
+  struct state {
+    char*       buf;
+    std::size_t cap;
+    std::size_t count;
+  };
+  state* s;
+  using difference_type = std::ptrdiff_t;
+  using value_type      = char;
+
+  codegen_format_sink& operator*() noexcept { return *this; }
+  codegen_format_sink& operator++() noexcept { return *this; }
+  codegen_format_sink  operator++(int) noexcept { return *this; }
+  codegen_format_sink& operator=(char c) noexcept {
+    if (s->count < s->cap) s->buf[s->count] = c;
+    ++s->count;
+    return *this;
+  }
+};
+
+inline std::size_t codegen_format_bound_string(codegen_format_meta const& meta, std::size_t input_size) noexcept {
+  return input_size + meta.width;
+}
+
+template <class U>
+constexpr std::size_t codegen_format_bound_arithmetic(codegen_format_meta const& meta) noexcept {
+  if (meta.has_locale) return std::numeric_limits<std::size_t>::max();
+  std::size_t body = 0;
+  if constexpr (std::is_integral_v<U>) {
+    if (meta.type == 'c' || (std::is_same_v<U, char> && meta.type == '\0'))
+      body = 1;
+    else
+      body = static_cast<std::size_t>(std::numeric_limits<U>::digits) + 4;
+  } else {
+    constexpr std::size_t max_digits = static_cast<std::size_t>(std::numeric_limits<U>::max_exponent10);
+    if (meta.type == 'a' || meta.type == 'A') {
+      constexpr std::size_t hex_digits = (static_cast<std::size_t>(std::numeric_limits<U>::digits) + 3) / 4;
+      std::size_t const     p          = meta.has_precision ? meta.precision : hex_digits;
+      body                             = std::max(p, hex_digits) + hex_digits + 16;
+    } else {
+      std::size_t const p = meta.has_precision ? meta.precision : 6;
+      body                = max_digits + p + 16;
+    }
+  }
+  return std::max(meta.width, body);
+}
+
+/** @brief {:fmt} をスタックバッファで組み立て、out の既存容量へ直接フォーマットする */
+template <class T>
+inline void codegen_vformat_to(std::string& out, std::string_view fmt_str, T const& value, std::size_t bound) {
+  char spec_buf[1028];
+  spec_buf[0] = '{';
+  spec_buf[1] = ':';
+  if (!fmt_str.empty()) std::memcpy(spec_buf + 2, fmt_str.data(), fmt_str.size());
+  spec_buf[fmt_str.size() + 2] = '}';
+  std::string_view const spec{spec_buf, fmt_str.size() + 3};
+  if (bound <= 512) {
+    char       buf[512];
+    auto const end = std::vformat_to(buf, spec, std::make_format_args(value));
+    out.append(buf, static_cast<std::size_t>(end - buf));
+    return;
+  }
+  char                       small[256];
+  codegen_format_sink::state st{small, sizeof(small), 0};
+  std::vformat_to(codegen_format_sink{&st}, spec, std::make_format_args(value));
+  if (st.count <= sizeof(small)) {
+    out.append(small, st.count);
+    return;
+  }
+  auto const offset = out.size();
+  out.resize(offset + st.count);
+  auto const end = std::vformat_to(out.data() + offset, spec, std::make_format_args(value));
+  out.resize(static_cast<std::size_t>(end - out.data()));
 }
 #endif
 
@@ -1574,24 +1677,20 @@ inline std::expected<void, injamm::error_ctx> codegen_load_filtered_formatted(st
 #else
 #if defined(__cpp_lib_format) && __cpp_lib_format >= 201907L && !defined(INJAMM_NO_FMT)
     if constexpr (std::is_arithmetic_v<U> && !std::is_same_v<U, bool>) {
-      if (fmt_str.size() > 1024 || !codegen_is_valid_format_spec_for(v, fmt_str))
+      codegen_format_meta meta;
+      if (fmt_str.size() > 1024 || !codegen_is_valid_format_spec_for(v, fmt_str, &meta))
         return std::unexpected(injamm::error_ctx{.ec = injamm::error_code::invalid_format});
       out.clear();
-      std::string spec = "{:";
-      spec.append(fmt_str);
-      spec.push_back('}');
-      out = std::vformat(spec, std::make_format_args(v));
+      codegen_vformat_to(out, fmt_str, v, codegen_format_bound_arithmetic<U>(meta));
       return {};
     } else if constexpr (std::is_same_v<U, std::string> || std::is_same_v<U, std::string_view> ||
                          ::injamm::detail::char_pointer_v<U>) {
       auto sv = ::injamm::detail::to_sv(v);
-      if (fmt_str.size() > 1024 || !codegen_is_valid_format_spec_for(sv, fmt_str))
+      codegen_format_meta meta;
+      if (fmt_str.size() > 1024 || !codegen_is_valid_format_spec_for(sv, fmt_str, &meta))
         return std::unexpected(injamm::error_ctx{.ec = injamm::error_code::invalid_format});
       out.clear();
-      std::string spec = "{:";
-      spec.append(fmt_str);
-      spec.push_back('}');
-      out = std::vformat(spec, std::make_format_args(sv));
+      codegen_vformat_to(out, fmt_str, sv, codegen_format_bound_string(meta, sv.size()));
       return {};
     }
 #endif
