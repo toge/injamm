@@ -65,15 +65,23 @@ inline void html_escape_append(Buffer& out, std::string_view sv) {
 #else
 template <class Buffer>
 inline void html_escape_append(Buffer& out, std::string_view sv) {
-  for (char c : sv) {
-    switch (c) {
-      case '&':  out.append("&amp;");  break;
-      case '<':  out.append("&lt;");   break;
-      case '>':  out.append("&gt;");   break;
-      case '"': out.append("&quot;"); break;
-      case '\'': out.append("&#x27;"); break;
-      default:   out.append(1, c);    break;
+  std::size_t pos = 0;
+  while (pos < sv.size()) {
+    auto const esc = sv.find_first_of("&<>\"'", pos);
+    if (esc == std::string_view::npos) {
+      out.append(sv.data() + pos, sv.size() - pos);
+      return;
     }
+    if (esc > pos) out.append(sv.data() + pos, esc - pos);
+    switch (sv[esc]) {
+      case '&':  out.append("&amp;", 5);  break;
+      case '<':  out.append("&lt;", 4);   break;
+      case '>':  out.append("&gt;", 4);   break;
+      case '"':  out.append("&quot;", 6); break;
+      case '\'': out.append("&#x27;", 6); break;
+      default:   break;
+    }
+    pos = esc + 1;
   }
 }
 #endif
@@ -376,20 +384,25 @@ inline std::expected<void, injamm::error_ctx> filter_int_mod(std::string& s, int
   return {};
 }
 
+inline void codegen_assign_bool(std::string& s, bool value) {
+  if (value) s.assign("true", 4u);
+  else s.assign("false", 5u);
+}
+
 inline void filter_int_is_neg(std::string& s) {
   // VM (filters.hpp) と同一: 数値パースしてから判定
   if (codegen_has_float_marker(s)) {
     double val = 0.0;
     if (auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), val); ec == std::errc{}) {
-      s = val < 0 ? "true" : "false";
+      codegen_assign_bool(s, val < 0);
       return;
     }
   }
   long long val = 0;
   if (auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), val); ec == std::errc{}) {
-    s = val < 0 ? "true" : "false";
+    codegen_assign_bool(s, val < 0);
   } else {
-    s = "false";
+    codegen_assign_bool(s, false);
   }
 }
 
@@ -415,80 +428,80 @@ inline void filter_int_eq(std::string& s, int n) {
   if (codegen_has_float_marker(s)) {
     double val = 0.0;
     if (auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), val); ec == std::errc{}) {
-      s = (val == static_cast<double>(n)) ? "true" : "false";
+      codegen_assign_bool(s, val == static_cast<double>(n));
       return;
     }
   }
   long long val = 0;
   if (auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), val); ec == std::errc{}) {
-    s = (val == n) ? "true" : "false";
+    codegen_assign_bool(s, val == n);
   } else {
-    s = "false";
+    codegen_assign_bool(s, false);
   }
 }
 
 inline void filter_int_ne(std::string& s, int n) {
   if (codegen_has_float_marker(s)) {
-    s = filter_int_cmp_float(s, 0, n) ? "true" : "false";
+    codegen_assign_bool(s, filter_int_cmp_float(s, 0, n));
     return;
   }
   long long val = 0;
   if (auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), val); ec == std::errc{}) {
-    s = (val != n) ? "true" : "false";
+    codegen_assign_bool(s, val != n);
   } else {
-    s = "false";
+    codegen_assign_bool(s, false);
   }
 }
 
 inline void filter_int_gt(std::string& s, int n) {
   if (codegen_has_float_marker(s)) {
-    s = filter_int_cmp_float(s, 1, n) ? "true" : "false";
+    codegen_assign_bool(s, filter_int_cmp_float(s, 1, n));
     return;
   }
   long long val = 0;
   if (auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), val); ec == std::errc{}) {
-    s = (val > n) ? "true" : "false";
+    codegen_assign_bool(s, val > n);
   } else {
-    s = "false";
+    codegen_assign_bool(s, false);
   }
 }
 
 inline void filter_int_gte(std::string& s, int n) {
   if (codegen_has_float_marker(s)) {
-    s = filter_int_cmp_float(s, 2, n) ? "true" : "false";
+    codegen_assign_bool(s, filter_int_cmp_float(s, 2, n));
     return;
   }
   long long val = 0;
   if (auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), val); ec == std::errc{}) {
-    s = (val >= n) ? "true" : "false";
+    codegen_assign_bool(s, val >= n);
   } else {
-    s = "false";
+    codegen_assign_bool(s, false);
   }
 }
 
 inline void filter_int_lt(std::string& s, int n) {
   if (codegen_has_float_marker(s)) {
-    s = filter_int_cmp_float(s, 3, n) ? "true" : "false";
+    codegen_assign_bool(s, filter_int_cmp_float(s, 3, n));
     return;
   }
   long long val = 0;
   if (auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), val); ec == std::errc{}) {
-    s = (val < n) ? "true" : "false";
+    codegen_assign_bool(s, val < n);
   } else {
-    s = "false";
+    codegen_assign_bool(s, false);
   }
 }
 
 inline void filter_int_lte(std::string& s, int n) {
   if (codegen_has_float_marker(s)) {
-    s = filter_int_cmp_float(s, 4, n) ? "true" : "false";
+    codegen_assign_bool(s, filter_int_cmp_float(s, 4, n));
     return;
   }
   long long val = 0;
   if (auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), val); ec == std::errc{}) {
-    s = (val <= n) ? "true" : "false";
+    codegen_assign_bool(s, val <= n);
   } else {
-    s = "false";
+    codegen_assign_bool(s, false);
   }
 }
 
@@ -1173,7 +1186,8 @@ inline void append_value(Buffer& out, V const& v) {
   } else if constexpr (codegen_compare_detail::c_string_pointer_v<U>) {
     out.append(v ? std::string_view{v} : std::string_view{});
   } else if constexpr (std::is_same_v<U, bool>) {
-    out.append(v ? "true" : "false");
+    if (v) out.append("true", 4u);
+    else out.append("false", 5u);
   } else if constexpr (std::is_arithmetic_v<U>) {
     append_number(out, v);
   } else if constexpr (std::is_enum_v<U>) {
@@ -1375,7 +1389,8 @@ inline void html_escape_append_value(Buffer& out, V const& v) {
   } else if constexpr (codegen_c_string_pointer_v<U>) {
     html_escape_append(out, v ? std::string_view{v} : std::string_view{});
   } else if constexpr (std::is_same_v<U, bool>) {
-    out.append(v ? "true" : "false");
+    if (v) out.append("true", 4u);
+    else out.append("false", 5u);
   } else if constexpr (std::is_arithmetic_v<U>) {
     append_number(out, v);
   } else if constexpr (std::is_enum_v<U>) {

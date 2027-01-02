@@ -1904,13 +1904,7 @@ class code_generator {
       }
       precompute_index_loops(*body);
 
-      for (std::size_t bi = 0; bi < body->instructions.size(); ++bi) {
-        if (try_emit_fused_cased_filter(bi, *body)) {
-          bi += 2;
-          continue;
-        }
-        emit_instruction(body->instructions[bi], *body);
-      }
+      emit_instruction_sequence(*body);
 
       emit("return {};");
 
@@ -3043,10 +3037,12 @@ class code_generator {
       else
         emit("if (!_jbuf" + seq + ".empty()) {");
       ++indent_;
-      emit("if (_jr" + seq + ") out.append(" + cpp_string(join_separator) + ", " +
-           std::to_string(join_separator.size()) + "u);");
+      if (!join_separator.empty()) {
+        emit("if (_jr" + seq + ") out.append(" + cpp_string(join_separator) + ", " +
+             std::to_string(join_separator.size()) + "u);");
+      }
       emit("out.append(_jbuf" + seq + ");");
-      emit("_jr" + seq + " = true;");
+      if (!join_separator.empty()) emit("_jr" + seq + " = true;");
       --indent_;
       emit("}");
     }
@@ -3137,9 +3133,11 @@ class code_generator {
         emit("if (!" + jbuf + ".empty()) {");
       ++indent_;
       /** NUL を含む区切りも切断されないよう明示バイト長で append する（先頭要素の前には区切りを出さない） */
-      emit("if (" + jr + ") out.append(" + cpp_string(join_separator) + ", " + std::to_string(join_separator.size()) + "u);");
+      if (!join_separator.empty()) {
+        emit("if (" + jr + ") out.append(" + cpp_string(join_separator) + ", " + std::to_string(join_separator.size()) + "u);");
+      }
       emit("out.append(" + jbuf + ");");
-      emit(jr + " = true;");
+      if (!join_separator.empty()) emit(jr + " = true;");
       --indent_;
       emit("}");
     };
@@ -3565,11 +3563,13 @@ class code_generator {
     }
     else if (op == bc::opcode::emit_at_first) {
       auto const loop = loop_context_expr();
-      emit("out.append((" + loop + ".active && " + loop + ".index == 0) ? \"true\" : \"false\");");
+      auto const cond = "(" + loop + ".active && " + loop + ".index == 0)";
+      emit("if (" + cond + ") out.append(\"true\", 4u); else out.append(\"false\", 5u);");
     }
     else if (op == bc::opcode::emit_at_last) {
       auto const loop = loop_context_expr();
-      emit("out.append((" + loop + ".active && " + loop + ".index + 1 == " + loop + ".size) ? \"true\" : \"false\");");
+      auto const cond = "(" + loop + ".active && " + loop + ".index + 1 == " + loop + ".size)";
+      emit("if (" + cond + ") out.append(\"true\", 4u); else out.append(\"false\", 5u);");
     }
     else if (op == bc::opcode::emit_at_size) {
       auto const loop = loop_context_expr();
@@ -3983,6 +3983,52 @@ class code_generator {
     }
   }
 
+  /** @brief 命令列をリテラル結合・litvar 融合付きで出力する */
+  void emit_instruction_sequence(bc::bytecode const& bc) {
+    std::string accumulated_literals;
+    auto        flush_literals = [&]() {
+      if (!accumulated_literals.empty()) {
+        /** NUL を含むリテラルも切断されないよう明示バイト長で append する */
+        emit("out.append(" + cpp_string(accumulated_literals) + ", " + std::to_string(accumulated_literals.size()) + "u);");
+        accumulated_literals.clear();
+      }
+    };
+
+    for (std::size_t ii = 0; ii < bc.instructions.size(); ++ii) {
+      auto const& inst = bc.instructions[ii];
+      auto        op   = inst.op;
+      if (op == bc::opcode::emit_literal) {
+        accumulated_literals += bc.literals[inst.operand];
+        continue;
+      }
+      if (op == bc::opcode::emit_litvar) {
+        accumulated_literals += bc.literals[inst.operand];
+        flush_literals();
+        auto const& ref = bc.var_refs[inst.operand2];
+        if (!emit_loop_parent_value(ref, false)) {
+          emit_value_ref("html_escape_append_value(out, ", ");", ref);
+        }
+        continue;
+      }
+      if (op == bc::opcode::emit_litvar_raw) {
+        accumulated_literals += bc.literals[inst.operand];
+        flush_literals();
+        auto const& ref = bc.var_refs[inst.operand2];
+        if (!emit_loop_parent_value(ref, true)) {
+          emit_value_ref("append_value(out, ", ");", ref);
+        }
+        continue;
+      }
+      flush_literals();
+      if (try_emit_fused_cased_filter(ii, bc)) {
+        ii += 2;
+        continue;
+      }
+      emit_instruction(inst, bc);
+    }
+    flush_literals();
+  }
+
 public:
   /**
    * @brief コンストラクタ
@@ -4146,53 +4192,7 @@ public:
     precompute_index_loops(bc);
     precompute_section_needs(bc);
 
-    // 隣接リテラルを結合して出力
-    std::string accumulated_literals;
-    auto flush_literals = [&]() {
-      if (!accumulated_literals.empty()) {
-        /** NUL を含むリテラルも切断されないよう明示バイト長で append する */
-        emit("out.append(" + cpp_string(accumulated_literals) + ", " + std::to_string(accumulated_literals.size()) + "u);");
-        accumulated_literals.clear();
-      }
-    };
-
-    for (std::size_t ii = 0; ii < bc.instructions.size(); ++ii) {
-      auto const& inst = bc.instructions[ii];
-      auto        op   = inst.op;
-      if (op == bc::opcode::emit_literal) {
-        // リテラルを蓄積（結合待機）
-        accumulated_literals += bc.literals[inst.operand];
-        continue;
-      }
-      if (op == bc::opcode::emit_litvar) {
-        // 蓄積リテラル + 変数の融合命令
-        accumulated_literals += bc.literals[inst.operand];
-        flush_literals();
-        auto const& ref = bc.var_refs[inst.operand2];
-        if (!emit_loop_parent_value(ref, false)) {
-          emit_value_ref("html_escape_append_value(out, ", ");", ref);
-        }
-        continue;
-      }
-      if (op == bc::opcode::emit_litvar_raw) {
-        accumulated_literals += bc.literals[inst.operand];
-        flush_literals();
-        auto const& ref = bc.var_refs[inst.operand2];
-        if (!emit_loop_parent_value(ref, true)) {
-          emit_value_ref("append_value(out, ", ");", ref);
-        }
-        continue;
-      }
-      // 他の命令の前に蓄積リテラルをフラッシュ
-      flush_literals();
-      if (try_emit_fused_cased_filter(ii, bc)) {
-        ii += 2;
-        continue;
-      }
-      emit_instruction(inst, bc);
-    }
-    // 最後の蓄積リテラルをフラッシュ
-    flush_literals();
+    emit_instruction_sequence(bc);
 
     emit_render_into_end();
     emit_render_wrapper_start();

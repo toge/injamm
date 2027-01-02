@@ -362,6 +362,45 @@ std::string make_referenced_null_partial_fixture() {
   return data;
 }
 
+/** @brief partial 本体に隣接 emit_literal と emit_litvar を含む fixture */
+std::string make_partial_adjacent_literal_fixture() {
+  std::string data = make_header(0);
+  put_u64(data, 1);
+  data.push_back(43);  // halt
+  put_u32(data, 0);
+  put_u32(data, 0);
+  put_u32(data, 0);
+  put_u64(data, 0);  // literal count
+  put_u64(data, 0);  // var count
+  put_u64(data, 1);  // partial count
+  put_string(data, "p");
+  data.push_back(0);  // local
+  data.push_back(1);  // has_bc
+  // partial 本体（write_bytecode 形式 = header なし）
+  data.push_back(0);  // is_simple
+  put_u64(data, 2);   // literal_total_size
+  put_u64(data, 3);   // instruction count
+  data.push_back(0);  // emit_literal
+  put_u32(data, 0);
+  put_u32(data, 0);
+  put_u32(data, 0);
+  data.push_back(20);  // emit_litvar
+  put_u32(data, 1);
+  put_u32(data, 0);
+  put_u32(data, 0);
+  data.push_back(43);  // halt
+  put_u32(data, 0);
+  put_u32(data, 0);
+  put_u32(data, 0);
+  put_u64(data, 2);  // literals
+  put_string(data, "A");
+  put_string(data, "B");
+  put_u64(data, 1);  // var count
+  put_basic_var_ref(data, "name");
+  put_u64(data, 0);  // nested partial count
+  return data;
+}
+
 /** @brief 単一 var_ref + emit_var（または emit_var_size）+ halt の v7 .bc を組み立てる */
 std::string make_single_var_fixture(bool is_simple, std::string_view key, std::uint8_t is_size_ref,
                                     std::uint8_t binding_first, std::uint8_t root_fb, bool use_var_size) {
@@ -1586,6 +1625,12 @@ int main(int argc, char** argv) {
   failures += run_ok_bytecode_pattern_case(cli, "at_inverted break keeps enclosing loop control",
                                            make_at_section_break_fixture(true),
                                            "if (_loop_control1.break_requested) break;");
+  failures += run_ok_bytecode_pattern_case(cli, "partial adjacent literals fused",
+                                           make_partial_adjacent_literal_fixture(),
+                                           "out.append(\"AB\", 2u);", "out.append(\"A\", 1u);");
+  failures += run_ok_forbidden_case(cli, "{{#items}}{{loop.is_first}}{{loop.is_last}}{{/items}}",
+                                    "loop bool output uses explicit byte length",
+                                    "out.append(\"true\", 4u);", "? \"true\" : \"false\"");
   failures += run_ok_forbidden_case(cli, "{{name | upper | lower}}",
                                     "upper|lower chain simplified to single fused cased output",
                                     "codegen_append_cased<false, false>", "filter_to_lower(_filtered)");
