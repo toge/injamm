@@ -3796,7 +3796,7 @@ std::expected<std::string, error_ctx> bc_execute(bytecode const& bc, T const& va
   std::string out;
   /** 前回レンダリングの実測サイズ（engine が渡す）を優先し、SSO 内なら reserve しない */
   if (size_hint > 0) {
-    if (size_hint > out.capacity()) out.reserve(size_hint);
+    if (size_hint > 32 && size_hint > out.capacity()) out.reserve(size_hint);
   } else {
     auto const estimated = estimate_output_size(bc, value);
     if (estimated > 32) out.reserve(estimated);

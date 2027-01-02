@@ -50,7 +50,18 @@ TEST_CASE("bc_execute size_hint preserves SSO for short output", "[injamm][bytec
   auto hinted = injamm::detail::bc_execute(bc, d, first->size());
   REQUIRE(hinted.has_value());
   CHECK(*hinted == *first);
-  CHECK(hinted->capacity() < 32);
+  auto const sso_capacity = std::string{}.capacity();
+  CHECK(hinted->capacity() == sso_capacity);
+
+  auto boundary = injamm::detail::bc_execute(bc, d, 24);
+  REQUIRE(boundary.has_value());
+  CHECK(*boundary == *first);
+  CHECK(boundary->capacity() == sso_capacity);
+
+  auto large_hint = injamm::detail::bc_execute(bc, d, 100);
+  REQUIRE(large_hint.has_value());
+  CHECK(*large_hint == *first);
+  CHECK(large_hint->capacity() >= 100);
 }
 
 /** @brief 不正なマジックで読み込んだ場合のエラーテスト */
