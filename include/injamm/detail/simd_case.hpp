@@ -98,7 +98,7 @@ template <bool Upper>
 inline uint8x16_t simd_case_vec_neon(uint8x16_t v) noexcept {
   constexpr std::uint8_t lo = static_cast<std::uint8_t>(Upper ? 'a' : 'A');
   uint8x16_t const       diff = vsubq_u8(v, vdupq_n_u8(lo));
-  uint8x16_t const       m    = vcgtq_u8(vdupq_n_u8(25), diff);
+  uint8x16_t const       m    = vcgtq_u8(vdupq_n_u8(26), diff);
   if constexpr (Upper) return vsubq_u8(v, vandq_u8(m, vdupq_n_u8(0x20)));
   else return vaddq_u8(v, vandq_u8(m, vdupq_n_u8(0x20)));
 }
@@ -216,7 +216,11 @@ inline std::size_t simd_copy_cased_until_escape(char const* src, char* dst, std:
   for (; i + 16 <= n; i += 16) {
     uint8x16_t const v = vld1q_u8(reinterpret_cast<std::uint8_t const*>(src + i));
     vst1q_u8(reinterpret_cast<std::uint8_t*>(dst + i), simd_case_vec_neon<Upper>(v));
-    unsigned const mask = simd_neon_movemask(simd_html_mask_neon(v));
+    uint8x16_t const any = simd_html_mask_neon(v);
+#if defined(__aarch64__)
+    if (vmaxvq_u8(any) == 0) continue;
+#endif
+    unsigned const mask = simd_neon_movemask(any);
     if (mask != 0) return i + static_cast<std::size_t>(std::countr_zero(mask));
   }
 #endif
