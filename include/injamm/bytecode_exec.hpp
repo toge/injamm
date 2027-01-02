@@ -3794,10 +3794,13 @@ std::expected<std::string, error_ctx> bc_execute(bytecode const& bc, T const& va
   if (bc.error.ec != error_code::none)
     return std::unexpected(bc.error);
   std::string out;
-  auto        estimated = estimate_output_size(bc, value);
-  /** 前回レンダリングの実測サイズ（engine が渡す）を優先して再確保を防ぐ */
-  if (size_hint > estimated) estimated = size_hint;
-  if (estimated > 32) out.reserve(estimated);
+  /** 前回レンダリングの実測サイズ（engine が渡す）を優先し、SSO 内なら reserve しない */
+  if (size_hint > 0) {
+    if (size_hint > out.capacity()) out.reserve(size_hint);
+  } else {
+    auto const estimated = estimate_output_size(bc, value);
+    if (estimated > 32) out.reserve(estimated);
+  }
   bc_executor<T> exec(bc, value, value, nullptr, out);
   auto           r = exec.execute();
   if (!r) {

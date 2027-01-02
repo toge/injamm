@@ -40,6 +40,19 @@ TEST_CASE("bytecode save/load round-trip: loop variables", "[bytecode_io]") {
 }
 
 /** @brief 不正なマジックで読み込んだ場合のエラーテスト */
+TEST_CASE("bc_execute size_hint preserves SSO for short output", "[injamm][bytecode_exec][sso]") {
+  auto        eng = injamm::engine<BcRootData>("X{{info.version}}");
+  auto const& bc  = eng.get_bytecode();
+  BcRootData  d{};
+  auto        first = injamm::detail::bc_execute(bc, d, 0);
+  REQUIRE(first.has_value());
+  CHECK(*first == "X1.0");
+  auto hinted = injamm::detail::bc_execute(bc, d, first->size());
+  REQUIRE(hinted.has_value());
+  CHECK(*hinted == *first);
+  CHECK(hinted->capacity() < 32);
+}
+
 TEST_CASE("bytecode load: invalid magic", "[bytecode_io][error]") {
   std::stringstream ss;
   ss.write("XXXX", 4);
