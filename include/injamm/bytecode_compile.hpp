@@ -464,17 +464,19 @@ class bc_compiler {
     */
   void stabilize_filter_strings() {
     std::size_t count = 0;
-    for (auto const& ref : bc_.var_refs)
+    for (auto const& ref : bc_.var_refs) {
+      if (!ref.is_size_ref && ref.key.size() >= 2 && ref.key.front() == '"' && ref.key.back() == '"') ++count;
       for (auto const& f : ref.filters) {
         if (!f.str_arg1.empty()) ++count;
         if (!f.str_arg2.empty()) ++count;
       }
-    for (auto const& ref : bc_.var_refs)
       for (std::uint8_t i = 0; i < ref.section_op_count; ++i)
         if (!ref.section_ops[i].str_arg1.empty()) ++count;
+    }
     if (count == 0) return;
     bc_.literals.reserve(bc_.literals.size() + count);
-    for (auto& ref : bc_.var_refs)
+    for (auto& ref : bc_.var_refs) {
+      bool chrono_format_set = false;
       for (auto& f : ref.filters) {
         if (!f.str_arg1.empty()) {
           auto const idx = bc_.add_literal(f.str_arg1);
@@ -486,7 +488,18 @@ class bc_compiler {
           f.str_arg2     = bc_.literals[idx];
           f.str_arg2_idx = idx;
         }
+        if (f.filter == string_filter::format && !chrono_format_set) {
+          ref.chrono_format_idx = f.str_arg1_idx;
+          chrono_format_set     = true;
+        }
       }
+      if (!ref.is_size_ref) {
+        if (auto literal = parse_string_literal(ref.key)) {
+          auto const idx = bc_.add_literal(*literal);
+          ref.key_literal_idx = idx;
+        }
+      }
+    }
     for (auto& ref : bc_.var_refs)
       for (std::uint8_t i = 0; i < ref.section_op_count; ++i)
         if (!ref.section_ops[i].str_arg1.empty()) {

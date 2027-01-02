@@ -204,7 +204,7 @@ bytecode to_bytecode(ct_bytecode<N, PoolN, LitN, VarN> const& ct) {
         ++join_literal_count;
     }
   }
-  bc.literals.reserve(ct.literal_count + join_literal_count);
+  bc.literals.reserve(ct.literal_count + join_literal_count + ct.var_ref_count);
   for (std::size_t i = 0; i < ct.literal_count; ++i)
     bc.literals.emplace_back(ct.string_pool.data() + ct.lit_entries[i].offset, ct.lit_entries[i].size);
   bc.var_refs.reserve(ct.var_ref_count);
@@ -217,6 +217,12 @@ bytecode to_bytecode(ct_bytecode<N, PoolN, LitN, VarN> const& ct) {
     ref.special = ref.is_explicit_root ? special_var_kind::none : classify_special_var(ref.key);
     ref.is_loop_parent = !ref.is_explicit_root && ref.key.starts_with("loop.parent.");
     ref.compare_rhs_root = ct.var_refs[i].compare_rhs_root;
+    if (!ct.var_refs[i].is_size_ref) {
+      if (auto literal = parse_string_literal(ref.key)) {
+        ref.key_literal_idx = static_cast<std::uint32_t>(bc.literals.size());
+        bc.literals.push_back(std::move(*literal));
+      }
+    }
     /** 比較演算子の RHS 種別を確定する（VM compile_if と同一分類）:
      *  int_literal / float_literal / string_literal / variable（→ this / loop.* メタも
      *  実行時 VM の型付き RHS 分岐に落ちるよう classify_special_var で分類する） */
@@ -338,7 +344,10 @@ bytecode to_bytecode(ct_bytecode<N, PoolN, LitN, VarN> const& ct) {
       std::uint8_t flags = 0;
       for (auto const& f : ref.filters) {
         if (f.filter == string_filter::to_json) flags |= 1;
-        else if (f.filter == string_filter::format) flags |= 2;
+        else if (f.filter == string_filter::format) {
+          if ((flags & 2) == 0) ref.chrono_format_idx = f.str_arg1_idx;
+          flags |= 2;
+        }
       }
       ref.filter_flags = flags;
       /** 命令ストリームの順 = テンプレート記述順。混在チェーンの適用順を保存する */

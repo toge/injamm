@@ -300,6 +300,53 @@ TEST_CASE("bytecode load: literal filter key round-trip", "[bytecode_io][literal
   }
 }
 
+TEST_CASE("bytecode literal key and chrono format caches", "[bytecode_io][literal]") {
+  auto        eng      = injamm::engine<BcRootData>("{{ \"a\\\"b\" | format(\">5\") }}");
+  auto const& bc       = eng.get_bytecode();
+  auto        expected = eng.render(BcRootData{});
+  REQUIRE(expected.has_value());
+
+  bool found = false;
+  for (auto const& ref : bc.var_refs) {
+    if (auto lit = injamm::detail::parse_string_literal(ref.key)) {
+      found = true;
+      REQUIRE(ref.key_literal_idx != UINT32_MAX);
+      REQUIRE(ref.key_literal_idx < bc.literals.size());
+      CHECK(bc.literals[ref.key_literal_idx] == *lit);
+      REQUIRE(ref.chrono_format_idx != UINT32_MAX);
+      REQUIRE(ref.chrono_format_idx < bc.literals.size());
+      CHECK(bc.literals[ref.chrono_format_idx] == ">5");
+    }
+  }
+  REQUIRE(found);
+
+  std::vector<std::uint8_t> bytes;
+  REQUIRE(injamm::save_bytecode(bc, bytes) == injamm::error_code::none);
+  auto loaded = injamm::load_bytecode<BcRootData>(std::span<std::uint8_t const>(bytes.data(), bytes.size()));
+  REQUIRE(loaded.has_value());
+  bool loaded_found = false;
+  for (auto const& ref : loaded->var_refs) {
+    if (auto lit = injamm::detail::parse_string_literal(ref.key)) {
+      loaded_found = true;
+      REQUIRE(ref.key_literal_idx != UINT32_MAX);
+      REQUIRE(ref.key_literal_idx < loaded->literals.size());
+      CHECK(loaded->literals[ref.key_literal_idx] == *lit);
+      REQUIRE(ref.chrono_format_idx != UINT32_MAX);
+      REQUIRE(ref.chrono_format_idx < loaded->literals.size());
+      CHECK(loaded->literals[ref.chrono_format_idx] == ">5");
+    }
+  }
+  REQUIRE(loaded_found);
+  std::vector<std::uint8_t> resaved;
+  REQUIRE(injamm::save_bytecode(*loaded, resaved) == injamm::error_code::none);
+  auto reloaded = injamm::load_bytecode<BcRootData>(std::span<std::uint8_t const>(resaved.data(), resaved.size()));
+  REQUIRE(reloaded.has_value());
+  injamm::engine<BcRootData> loaded_eng(std::move(*reloaded));
+  auto                       result = loaded_eng.render(BcRootData{});
+  REQUIRE(result.has_value());
+  REQUIRE(*result == *expected);
+}
+
 TEST_CASE("bytecode load: literal key referenced by emit_var rejected", "[bytecode_io][error][literal]") {
   auto eng = injamm::engine<BcRootData>("{{ \"abc\" | format(\"<5\") }}");
   auto bc  = eng.get_bytecode();

@@ -2236,26 +2236,23 @@ static auto for_each_field(V const& v, std::string_view key, std::uint32_t field
     bool use_json = (var_ref.filter_flags & 1) != 0;
     bool use_chrono_format = (var_ref.filter_flags & 2) != 0;
     std::string_view chrono_fmt;
-    if (use_chrono_format) {
-      for (auto const& f : var_ref.filters) {
-        if (f.filter == string_filter::format) { chrono_fmt = f.str_arg1; break; }
-      }
+    if (use_chrono_format && var_ref.chrono_format_idx < ex.bc_.literals.size()) {
+      chrono_fmt = ex.bc_.literals[var_ref.chrono_format_idx];
     }
     /** 文字列リテラルに実行時特殊処理フィルタ（format/json 等）を付けた場合、
      *  コンパイル時に畳み込めずキー全体が引用符付きリテラルのまま渡ってくる。 */
     bool literal_resolved = false;
-    if (!var_ref.is_size_ref) {
-      if (auto literal = parse_string_literal(var_ref.key)) {
-        if (use_json) {
-          json_serialize_value(filtered, std::string_view{*literal});
-        } else if (use_chrono_format) {
-          auto r = serialize_formatted(filtered, std::string_view{*literal}, chrono_fmt);
-          if (!r) return std::unexpected(r.error());
-        } else {
-          filtered = std::move(*literal);
-        }
-        literal_resolved = true;
+    if (!var_ref.is_size_ref && var_ref.key_literal_idx < ex.bc_.literals.size()) {
+      std::string_view const literal = ex.bc_.literals[var_ref.key_literal_idx];
+      if (use_json) {
+        json_serialize_value(filtered, literal);
+      } else if (use_chrono_format) {
+        auto r = serialize_formatted(filtered, literal, chrono_fmt);
+        if (!r) return std::unexpected(r.error());
+      } else {
+        filtered.assign(literal);
       }
+      literal_resolved = true;
     }
     /** {{field.size | filter}}: base のサイズを filtered に載せ、後続フィルタへ渡す。
      *  v7 からは .size が is_size_ref（base 参照 + size 操作）へ正規化されるため、
