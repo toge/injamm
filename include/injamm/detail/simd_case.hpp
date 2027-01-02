@@ -37,11 +37,9 @@ constexpr bool simd_is_html_escape_char(char c) noexcept {
 #if defined(__AVX2__)
 template <bool Upper>
 inline __m256i simd_case_vec256(__m256i v) noexcept {
-  __m256i const lo = _mm256_set1_epi8(Upper ? 'a' : 'A');
-  __m256i const hi = _mm256_set1_epi8(Upper ? 'z' : 'Z');
-  __m256i const ge = _mm256_cmpeq_epi8(_mm256_max_epu8(v, lo), v);
-  __m256i const le = _mm256_cmpeq_epi8(_mm256_min_epu8(v, hi), v);
-  __m256i const m  = _mm256_and_si256(ge, le);
+  constexpr int lo = Upper ? 'a' : 'A';
+  __m256i const shifted = _mm256_add_epi8(v, _mm256_set1_epi8(static_cast<char>(128 - lo)));
+  __m256i const m = _mm256_cmpgt_epi8(_mm256_set1_epi8(static_cast<char>(26 - 128)), shifted);
   if constexpr (Upper) return _mm256_sub_epi8(v, _mm256_and_si256(m, _mm256_set1_epi8(0x20)));
   else return _mm256_add_epi8(v, _mm256_and_si256(m, _mm256_set1_epi8(0x20)));
 }
@@ -78,11 +76,9 @@ inline __mmask64 simd_html_mask512(__m512i v) noexcept {
 #if defined(INJAMM_SIMD_CASE_SSE2)
 template <bool Upper>
 inline __m128i simd_case_vec128(__m128i v) noexcept {
-  __m128i const lo = _mm_set1_epi8(Upper ? 'a' : 'A');
-  __m128i const hi = _mm_set1_epi8(Upper ? 'z' : 'Z');
-  __m128i const ge = _mm_cmpeq_epi8(_mm_max_epu8(v, lo), v);
-  __m128i const le = _mm_cmpeq_epi8(_mm_min_epu8(v, hi), v);
-  __m128i const m  = _mm_and_si128(ge, le);
+  constexpr int lo = Upper ? 'a' : 'A';
+  __m128i const shifted = _mm_add_epi8(v, _mm_set1_epi8(static_cast<char>(128 - lo)));
+  __m128i const m = _mm_cmpgt_epi8(_mm_set1_epi8(static_cast<char>(26 - 128)), shifted);
   if constexpr (Upper) return _mm_sub_epi8(v, _mm_and_si128(m, _mm_set1_epi8(0x20)));
   else return _mm_add_epi8(v, _mm_and_si128(m, _mm_set1_epi8(0x20)));
 }
@@ -100,11 +96,9 @@ inline __m128i simd_html_mask128(__m128i v) noexcept {
 #if defined(__ARM_NEON)
 template <bool Upper>
 inline uint8x16_t simd_case_vec_neon(uint8x16_t v) noexcept {
-  uint8x16_t const lo = vdupq_n_u8(Upper ? 'a' : 'A');
-  uint8x16_t const hi = vdupq_n_u8(Upper ? 'z' : 'Z');
-  uint8x16_t const ge = vceqq_u8(vmaxq_u8(v, lo), v);
-  uint8x16_t const le = vceqq_u8(vminq_u8(v, hi), v);
-  uint8x16_t const m  = vandq_u8(ge, le);
+  constexpr std::uint8_t lo = static_cast<std::uint8_t>(Upper ? 'a' : 'A');
+  uint8x16_t const       diff = vsubq_u8(v, vdupq_n_u8(lo));
+  uint8x16_t const       m    = vcgtq_u8(vdupq_n_u8(25), diff);
   if constexpr (Upper) return vsubq_u8(v, vandq_u8(m, vdupq_n_u8(0x20)));
   else return vaddq_u8(v, vandq_u8(m, vdupq_n_u8(0x20)));
 }

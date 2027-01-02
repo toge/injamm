@@ -906,6 +906,29 @@ TEST_CASE("html escape chunk boundary special characters", "[injamm][escape]") {
   REQUIRE(prefixed == "PREa&lt;b");
 }
 
+TEST_CASE("simd case and HTML escape all 256 byte values", "[injamm][escape][simd]") {
+  std::string src(256, '\0');
+  for (int i = 0; i < 256; ++i) src[static_cast<std::size_t>(i)] = static_cast<char>(i);
+
+  std::string upper(256, '\0');
+  std::string lower(256, '\0');
+  injamm::detail::simd_case_range<true>(src.data(), upper.data(), src.size());
+  injamm::detail::simd_case_range<false>(src.data(), lower.data(), src.size());
+  for (int i = 0; i < 256; ++i) {
+    auto const  c = static_cast<unsigned char>(i);
+    char const  eu = (c >= 'a' && c <= 'z') ? static_cast<char>(c - 32) : static_cast<char>(c);
+    char const  el = (c >= 'A' && c <= 'Z') ? static_cast<char>(c + 32) : static_cast<char>(c);
+    REQUIRE(upper[static_cast<std::size_t>(i)] == eu);
+    REQUIRE(lower[static_cast<std::size_t>(i)] == el);
+  }
+
+  std::string escaped;
+  std::string escaped_scalar;
+  REQUIRE(injamm::detail::html_escape_into(escaped, src));
+  REQUIRE(injamm::detail::html_escape_scalar(escaped_scalar, src));
+  REQUIRE(escaped == escaped_scalar);
+}
+
 /**
  * @brief 複数変数の描画テスト
  * @details テンプレート内に複数の変数がある場合、それぞれ正しく置換されることを確認する。
