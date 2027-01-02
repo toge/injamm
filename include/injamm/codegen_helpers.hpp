@@ -269,9 +269,16 @@ inline void filter_format([[maybe_unused]] std::string& s) {
   // formatは整形済み文字列をそのまま返す（runtimeではstd::vformat等を使用）
 }
 
+inline bool codegen_has_float_marker(std::string_view s) noexcept {
+  // ASCII の 'E' (0x45) と 'e' (0x65) は bit5 の差のみ
+  for (unsigned char const c : s)
+    if (c == '.' || (c | 0x20u) == 'e') return true;
+  return false;
+}
+
 inline void filter_int_abs(std::string& s) {
   // VM (filters.hpp) と同一: 小数/指数表記は double で処理
-  if (s.find('.') != std::string::npos || s.find('e') != std::string::npos || s.find('E') != std::string::npos) {
+  if (codegen_has_float_marker(s)) {
     double val = 0.0;
     if (auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), val); ec == std::errc{}) {
       char buf[128];
@@ -327,7 +334,7 @@ inline void filter_int_bin(std::string& s) {
 
 inline void filter_int_neg(std::string& s) {
   // VM (filters.hpp) と同一: 小数/指数表記は double で処理
-  if (s.find('.') != std::string::npos || s.find('e') != std::string::npos || s.find('E') != std::string::npos) {
+  if (codegen_has_float_marker(s)) {
     double val = 0.0;
     if (auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), val); ec == std::errc{}) {
       char buf[128];
@@ -339,15 +346,16 @@ inline void filter_int_neg(std::string& s) {
   } else {
     long long val = 0;
     if (auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), val); ec == std::errc{}) {
-      char buf[32];
-      auto [tp, tec] = std::to_chars(buf, buf + sizeof(buf), val);
-      if (tec == std::errc{}) {
-        std::string_view sv(buf, static_cast<std::size_t>(tp - buf));
-        if (!sv.empty() && sv[0] == '-') {
-          sv.remove_prefix(1);
-          s.assign(sv);
-        } else {
-          s = std::string("-") + std::string(sv);
+      char buf[33];
+      if (val < 0) {
+        if (auto [tp, tec] = std::to_chars(buf, buf + sizeof(buf), val); tec == std::errc{}) {
+          std::string_view sv(buf, static_cast<std::size_t>(tp - buf));
+          if (!sv.empty() && sv[0] == '-') s.assign(sv.substr(1));
+        }
+      } else {
+        buf[0] = '-';
+        if (auto [tp, tec] = std::to_chars(buf + 1, buf + sizeof(buf), val); tec == std::errc{}) {
+          s.assign(buf, static_cast<std::size_t>(tp - buf));
         }
       }
     }
@@ -360,14 +368,17 @@ inline std::expected<void, injamm::error_ctx> filter_int_mod(std::string& s, int
     if (n == 0) return std::unexpected(injamm::error_ctx{.ec = injamm::error_code::division_by_zero});
     if (n == -1 && val == std::numeric_limits<long long>::min()) { s = "0"; return {}; }
     val %= n;
-    s = std::to_string(val);
+    char buf[32];
+    if (auto [tp, tec] = std::to_chars(buf, buf + sizeof(buf), val); tec == std::errc{}) {
+      s.assign(buf, static_cast<std::size_t>(tp - buf));
+    }
   }
   return {};
 }
 
 inline void filter_int_is_neg(std::string& s) {
   // VM (filters.hpp) と同一: 数値パースしてから判定
-  if (s.find('.') != std::string::npos || s.find('e') != std::string::npos || s.find('E') != std::string::npos) {
+  if (codegen_has_float_marker(s)) {
     double val = 0.0;
     if (auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), val); ec == std::errc{}) {
       s = val < 0 ? "true" : "false";
@@ -401,7 +412,7 @@ inline bool filter_int_cmp_float(std::string_view s, int op, int target) {
 }
 
 inline void filter_int_eq(std::string& s, int n) {
-  if (s.find('.') != std::string::npos || s.find('e') != std::string::npos || s.find('E') != std::string::npos) {
+  if (codegen_has_float_marker(s)) {
     double val = 0.0;
     if (auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), val); ec == std::errc{}) {
       s = (val == static_cast<double>(n)) ? "true" : "false";
@@ -417,7 +428,7 @@ inline void filter_int_eq(std::string& s, int n) {
 }
 
 inline void filter_int_ne(std::string& s, int n) {
-  if (s.find('.') != std::string::npos || s.find('e') != std::string::npos || s.find('E') != std::string::npos) {
+  if (codegen_has_float_marker(s)) {
     s = filter_int_cmp_float(s, 0, n) ? "true" : "false";
     return;
   }
@@ -430,7 +441,7 @@ inline void filter_int_ne(std::string& s, int n) {
 }
 
 inline void filter_int_gt(std::string& s, int n) {
-  if (s.find('.') != std::string::npos || s.find('e') != std::string::npos || s.find('E') != std::string::npos) {
+  if (codegen_has_float_marker(s)) {
     s = filter_int_cmp_float(s, 1, n) ? "true" : "false";
     return;
   }
@@ -443,7 +454,7 @@ inline void filter_int_gt(std::string& s, int n) {
 }
 
 inline void filter_int_gte(std::string& s, int n) {
-  if (s.find('.') != std::string::npos || s.find('e') != std::string::npos || s.find('E') != std::string::npos) {
+  if (codegen_has_float_marker(s)) {
     s = filter_int_cmp_float(s, 2, n) ? "true" : "false";
     return;
   }
@@ -456,7 +467,7 @@ inline void filter_int_gte(std::string& s, int n) {
 }
 
 inline void filter_int_lt(std::string& s, int n) {
-  if (s.find('.') != std::string::npos || s.find('e') != std::string::npos || s.find('E') != std::string::npos) {
+  if (codegen_has_float_marker(s)) {
     s = filter_int_cmp_float(s, 3, n) ? "true" : "false";
     return;
   }
@@ -469,7 +480,7 @@ inline void filter_int_lt(std::string& s, int n) {
 }
 
 inline void filter_int_lte(std::string& s, int n) {
-  if (s.find('.') != std::string::npos || s.find('e') != std::string::npos || s.find('E') != std::string::npos) {
+  if (codegen_has_float_marker(s)) {
     s = filter_int_cmp_float(s, 4, n) ? "true" : "false";
     return;
   }
@@ -483,7 +494,7 @@ inline void filter_int_lte(std::string& s, int n) {
 
 inline void filter_int_add(std::string& s, int n) {
   // VM (filters.hpp) と同一: 小数/指数表記は double で処理
-  if (s.find('.') != std::string::npos || s.find('e') != std::string::npos || s.find('E') != std::string::npos) {
+  if (codegen_has_float_marker(s)) {
     double val = 0.0;
     if (auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), val); ec == std::errc{}) {
       char buf[128];
@@ -505,7 +516,7 @@ inline void filter_int_add(std::string& s, int n) {
 }
 
 inline void filter_int_sub(std::string& s, int n) {
-  if (s.find('.') != std::string::npos || s.find('e') != std::string::npos || s.find('E') != std::string::npos) {
+  if (codegen_has_float_marker(s)) {
     double val = 0.0;
     if (auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), val); ec == std::errc{}) {
       char buf[128];
@@ -527,7 +538,7 @@ inline void filter_int_sub(std::string& s, int n) {
 }
 
 inline void filter_int_mul(std::string& s, int n) {
-  if (s.find('.') != std::string::npos || s.find('e') != std::string::npos || s.find('E') != std::string::npos) {
+  if (codegen_has_float_marker(s)) {
     double val = 0.0;
     if (auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), val); ec == std::errc{}) {
       char buf[128];
@@ -550,7 +561,7 @@ inline void filter_int_mul(std::string& s, int n) {
 
 inline std::expected<void, injamm::error_ctx> filter_int_div(std::string& s, int n) {
   if (n == 0) return std::unexpected(injamm::error_ctx{.ec = injamm::error_code::division_by_zero});
-  if (s.find('.') != std::string::npos || s.find('e') != std::string::npos || s.find('E') != std::string::npos) {
+  if (codegen_has_float_marker(s)) {
     double val = 0.0;
     if (auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), val); ec == std::errc{}) {
       char buf[128];
@@ -2027,18 +2038,21 @@ inline void filter_substr(std::string& s, int pos, int len) {
   if (p > 0) s.erase(0, p);
 }
 
-/** @brief 数字列を右から 3 桁ごとにカンマ区切りする（numify 用） */
-inline void group_digits(std::string& out, std::string_view num) {
-  int digits = static_cast<int>(num.size());
-  int groups = (digits - 1) / 3;
-  out.resize(static_cast<std::size_t>(digits + groups), '\0');
-  int out_pos = static_cast<int>(out.size()) - 1;
-  int count = 0;
-  for (int i = digits - 1; i >= 0; --i) {
-    out[static_cast<std::size_t>(out_pos--)] = num[static_cast<std::size_t>(i)];
-    ++count;
-    if (count % 3 == 0 && i > 0) out[static_cast<std::size_t>(out_pos--)] = ',';
-  }
+/** @brief 数字列を右から 3 桁ごとにカンマ区切りで out へ書き込む（numify 用） */
+inline void codegen_write_grouped_number(std::string& out, std::string_view digits, bool negative, std::string_view suffix = {}) {
+  std::size_t const digit_count = digits.size();
+  std::size_t const groups      = digit_count > 0 ? (digit_count - 1) / 3 : 0;
+  auto const        total       = digit_count + groups + suffix.size() + (negative ? 1u : 0u);
+  out.resize_and_overwrite(total, [&](char* p, std::size_t) -> std::size_t {
+    std::size_t pos = 0;
+    if (negative) p[pos++] = '-';
+    for (std::size_t i = 0; i < digit_count; ++i) {
+      if (i != 0 && ((digit_count - i) % 3) == 0) p[pos++] = ',';
+      p[pos++] = digits[i];
+    }
+    for (char const c : suffix) p[pos++] = c;
+    return pos;
+  });
 }
 
 inline void filter_trim_left(std::string& s, int n, std::string const& chars = "") {
@@ -2047,7 +2061,7 @@ inline void filter_trim_left(std::string& s, int n, std::string const& chars = "
 }
 
 inline void filter_int_numify(std::string& s) {
-  bool has_frac = s.find('.') != std::string::npos || s.find('e') != std::string::npos || s.find('E') != std::string::npos;
+  bool has_frac = codegen_has_float_marker(s);
   if (has_frac) {
     double val = 0.0;
     if (auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), val); ec == std::errc{}) {
@@ -2073,21 +2087,20 @@ inline void filter_int_numify(std::string& s) {
         std::string_view whole(buf, static_cast<std::size_t>(ptr - buf));
         auto dot = whole.find('.');
         auto digits = whole.substr(0, dot);
-        std::string grouped;
-        group_digits(grouped, digits);
-        if (dot != std::string_view::npos) grouped += whole.substr(dot);
-        s = negative ? "-" + grouped : grouped;
+        auto suffix = dot != std::string_view::npos ? whole.substr(dot) : std::string_view{};
+        codegen_write_grouped_number(s, digits, negative, suffix);
       }
     }
   } else {
     long long val = 0;
     if (auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), val); ec == std::errc{}) {
-      std::string num = std::to_string(val);
-      bool negative = !num.empty() && num[0] == '-';
-      if (negative) num.erase(0, 1);
-      std::string grouped;
-      group_digits(grouped, num);
-      s = negative ? "-" + grouped : grouped;
+      char buf[32];
+      if (auto [tp, tec] = std::to_chars(buf, buf + sizeof(buf), val); tec == std::errc{}) {
+        std::string_view num(buf, static_cast<std::size_t>(tp - buf));
+        bool const       negative = !num.empty() && num.front() == '-';
+        if (negative) num.remove_prefix(1);
+        codegen_write_grouped_number(s, num, negative);
+      }
     }
   }
 }
@@ -2101,14 +2114,25 @@ inline void filter_int_zerofill(std::string& s, int width) {
   if (width > injamm::detail::max_string_pad_width) width = injamm::detail::max_string_pad_width;
   long long val = 0;
   if (auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), val); ec == std::errc{}) {
-    auto digits_str = std::to_string(val);
-    bool negative = !digits_str.empty() && digits_str[0] == '-';
-    if (negative) digits_str.erase(0, 1);
-    int total = negative ? static_cast<int>(digits_str.size()) + 1 : static_cast<int>(digits_str.size());
-    if (total < width) {
-      auto padding = width - total;
-      if (negative) s = "-" + std::string(static_cast<std::size_t>(padding), '0') + digits_str;
-      else s = std::string(static_cast<std::size_t>(padding), '0') + digits_str;
+    char buf[32];
+    if (auto [tp, tec] = std::to_chars(buf, buf + sizeof(buf), val); tec == std::errc{}) {
+      std::string_view digits(buf, static_cast<std::size_t>(tp - buf));
+      bool const       negative = !digits.empty() && digits.front() == '-';
+      if (negative) digits.remove_prefix(1);
+      int const total = static_cast<int>(digits.size()) + (negative ? 1 : 0);
+      if (total < width) {
+        auto const        padding = static_cast<std::size_t>(width - total);
+        auto const        width_sz = static_cast<std::size_t>(width);
+        s.resize_and_overwrite(width_sz, [&](char* out, std::size_t) -> std::size_t {
+          std::size_t pos = 0;
+          if (negative) out[pos++] = '-';
+          std::memset(out + pos, '0', padding);
+          pos += padding;
+          std::memcpy(out + pos, digits.data(), digits.size());
+          pos += digits.size();
+          return pos;
+        });
+      }
     }
   }
 }
