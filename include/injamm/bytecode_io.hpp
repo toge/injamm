@@ -23,6 +23,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <bit>
+#include <cstring>
 #include <new>
 #ifndef INJAMM_NO_BYTECODE_IO
 #include <istream>
@@ -33,6 +34,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <unordered_map>
 #include <vector>
 
 #include "bytecode.hpp"
@@ -58,6 +60,37 @@ template <class T>
 
 namespace detail {
 
+using literal_lookup_map = std::unordered_map<std::string_view, std::uint64_t>;
+
+constexpr std::size_t literal_lookup_hash_threshold = 16;
+
+inline literal_lookup_map build_literal_lookup_map(std::vector<std::string> const& literals) {
+  literal_lookup_map map;
+  map.reserve(literals.size());
+  for (std::size_t i = 0; i < literals.size(); ++i) {
+    map.try_emplace(std::string_view{literals[i]}, static_cast<std::uint64_t>(i));
+  }
+  return map;
+}
+
+inline std::uint64_t lookup_literal_index(std::vector<std::string> const& literals,
+                                          literal_lookup_map const* map,
+                                          std::string_view value) {
+  if (map != nullptr) {
+    auto const it = map->find(value);
+    return it != map->end() ? it->second : UINT64_MAX;
+  }
+  auto const it = std::find_if(literals.begin(), literals.end(),
+                               [&](std::string const& s) { return s == value; });
+  return it != literals.end() ? static_cast<std::uint64_t>(std::distance(literals.begin(), it)) : UINT64_MAX;
+}
+
+inline bool needs_literal_lookup(bytecode const& bc) noexcept {
+  return bc.literals.size() >= literal_lookup_hash_threshold &&
+         std::any_of(bc.var_refs.begin(), bc.var_refs.end(),
+                     [](bc_var_ref const& ref) { return ref.section_op_count > 0 || !ref.filters.empty(); });
+}
+
 #ifndef INJAMM_NO_BYTECODE_IO
 // ---- ストリームベース書き込みヘルパ ----
 
@@ -66,18 +99,19 @@ inline void write_u8(std::ostream& os, std::uint8_t v) { os.put(static_cast<char
 
 /** @brief 32ビット符号なし整数をリトルエンディアンで書き込み */
 inline void write_u32_le(std::ostream& os, std::uint32_t v) {
-  os.put(static_cast<char>(v & 0xFF));
-  os.put(static_cast<char>((v >> 8) & 0xFF));
-  os.put(static_cast<char>((v >> 16) & 0xFF));
-  os.put(static_cast<char>((v >> 24) & 0xFF));
+  char tmp[4] = {static_cast<char>(v & 0xFF), static_cast<char>((v >> 8) & 0xFF),
+                 static_cast<char>((v >> 16) & 0xFF), static_cast<char>((v >> 24) & 0xFF)};
+  os.write(tmp, 4);
 }
 
 /** @brief 64ビット符号なし整数をリトルエンディアンで書き込み */
 inline void write_u64_le(std::ostream& os, std::uint64_t v) {
+  char tmp[8];
   for (int i = 0; i < 8; ++i) {
-    os.put(static_cast<char>(v & 0xFF));
+    tmp[i] = static_cast<char>(v & 0xFF);
     v >>= 8;
   }
+  os.write(tmp, 8);
 }
 
 /** @brief 32ビット符号あり整数をリトルエンディアンで書き込み */
@@ -107,27 +141,21 @@ inline void write_float_filter_entry(std::ostream& os, float_filter_entry const&
 
 /** @brief string_filter_entry を書き込み（文字列引数はリテラルインデックスに変換） */
 inline void write_string_filter_entry(std::ostream& os, std::vector<std::string> const& literals,
-                                       string_filter_entry const& e) {
+                                       string_filter_entry const& e,
+                                       literal_lookup_map const* map = nullptr) {
   write_u8(os, static_cast<std::uint8_t>(e.filter));
   write_i32_le(os, e.arg1);
   write_i32_le(os, e.arg2);
   // str_arg1: リテラルインデックスとして保存（見つからない場合は UINT64_MAX）
-  auto it1 = std::find_if(literals.begin(), literals.end(),
-                          [&](auto const& s) { return s == e.str_arg1; });
-  write_u64_le(os, it1 != literals.end()
-                       ? static_cast<std::uint64_t>(std::distance(literals.begin(), it1))
-                       : UINT64_MAX);
+  write_u64_le(os, lookup_literal_index(literals, map, e.str_arg1));
   // str_arg2: 同上
-  auto it2 = std::find_if(literals.begin(), literals.end(),
-                          [&](auto const& s) { return s == e.str_arg2; });
-  write_u64_le(os, it2 != literals.end()
-                       ? static_cast<std::uint64_t>(std::distance(literals.begin(), it2))
-                       : UINT64_MAX);
+  write_u64_le(os, lookup_literal_index(literals, map, e.str_arg2));
 }
 
 /** @brief bc_var_ref を書き込み（キー・フィルタ・比較情報など全フィールド） */
 inline void write_var_ref(std::ostream& os, std::vector<std::string> const& literals,
-                           bc_var_ref const& ref) {
+                           bc_var_ref const& ref,
+                           literal_lookup_map const* map = nullptr) {
   write_string(os, ref.key);
   write_u8(os, ref.has_dot ? 1 : 0);
   write_u8(os, ref.is_loop_parent ? 1 : 0);
@@ -147,15 +175,11 @@ inline void write_var_ref(std::ostream& os, std::vector<std::string> const& lite
     write_u32_le(os, static_cast<std::uint32_t>(ref.section_ops[i].arg));
     write_u32_le(os, static_cast<std::uint32_t>(ref.section_ops[i].arg2));
     // str_arg1: リテラルインデックスとして保存（v5 で追加、join の separator 用）
-    auto it1 = std::find_if(literals.begin(), literals.end(),
-                            [&](auto const& s) { return s == ref.section_ops[i].str_arg1; });
-    write_u64_le(os, it1 != literals.end()
-                         ? static_cast<std::uint64_t>(std::distance(literals.begin(), it1))
-                         : UINT64_MAX);
+    write_u64_le(os, lookup_literal_index(literals, map, ref.section_ops[i].str_arg1));
   }
 
   write_u64_le(os, ref.filters.size());
-  for (auto const& f : ref.filters) write_string_filter_entry(os, literals, f);
+  for (auto const& f : ref.filters) write_string_filter_entry(os, literals, f, map);
 
   write_u64_le(os, ref.int_filters.size());
   for (auto const& f : ref.int_filters) write_int_filter_entry(os, f);
@@ -204,7 +228,13 @@ inline void write_bytecode(std::ostream& os, bytecode const& bc) {
   for (auto const& lit : bc.literals) write_string(os, lit);
 
   write_u64_le(os, bc.var_refs.size());
-  for (auto const& ref : bc.var_refs) write_var_ref(os, bc.literals, ref);
+  literal_lookup_map        literal_map;
+  literal_lookup_map const* map = nullptr;
+  if (needs_literal_lookup(bc)) {
+    literal_map = build_literal_lookup_map(bc.literals);
+    map         = &literal_map;
+  }
+  for (auto const& ref : bc.var_refs) write_var_ref(os, bc.literals, ref, map);
 
   write_u64_le(os, bc.partial_entries.size());
   for (auto const& pe : bc.partial_entries) write_partial_entry(os, pe);
@@ -468,11 +498,18 @@ void re_resolve_var_ref(bc_var_ref& ref) {
 inline void write_u8(std::vector<std::uint8_t>& buf, std::uint8_t v) { buf.push_back(v); }
 
 inline void write_u32_le(std::vector<std::uint8_t>& buf, std::uint32_t v) {
-  for (int i = 0; i < 4; ++i) { buf.push_back(static_cast<std::uint8_t>(v & 0xFF)); v >>= 8; }
+  std::uint8_t tmp[4] = {static_cast<std::uint8_t>(v & 0xFF), static_cast<std::uint8_t>((v >> 8) & 0xFF),
+                         static_cast<std::uint8_t>((v >> 16) & 0xFF), static_cast<std::uint8_t>((v >> 24) & 0xFF)};
+  buf.insert(buf.end(), tmp, tmp + 4);
 }
 
 inline void write_u64_le(std::vector<std::uint8_t>& buf, std::uint64_t v) {
-  for (int i = 0; i < 8; ++i) { buf.push_back(static_cast<std::uint8_t>(v & 0xFF)); v >>= 8; }
+  std::uint8_t tmp[8];
+  for (int i = 0; i < 8; ++i) {
+    tmp[i] = static_cast<std::uint8_t>(v & 0xFF);
+    v >>= 8;
+  }
+  buf.insert(buf.end(), tmp, tmp + 8);
 }
 
 inline void write_i32_le(std::vector<std::uint8_t>& buf, std::int32_t v) {
@@ -496,18 +533,18 @@ inline void write_float_filter_entry(std::vector<std::uint8_t>& buf, float_filte
 }
 
 inline void write_string_filter_entry(std::vector<std::uint8_t>& buf, std::vector<std::string> const& literals,
-                                      string_filter_entry const& e) {
+                                      string_filter_entry const& e,
+                                      literal_lookup_map const* map = nullptr) {
   write_u8(buf, static_cast<std::uint8_t>(e.filter));
   write_i32_le(buf, e.arg1);
   write_i32_le(buf, e.arg2);
-  auto it1 = std::find_if(literals.begin(), literals.end(), [&](auto const& s) { return s == e.str_arg1; });
-  write_u64_le(buf, it1 != literals.end() ? static_cast<std::uint64_t>(std::distance(literals.begin(), it1)) : UINT64_MAX);
-  auto it2 = std::find_if(literals.begin(), literals.end(), [&](auto const& s) { return s == e.str_arg2; });
-  write_u64_le(buf, it2 != literals.end() ? static_cast<std::uint64_t>(std::distance(literals.begin(), it2)) : UINT64_MAX);
+  write_u64_le(buf, lookup_literal_index(literals, map, e.str_arg1));
+  write_u64_le(buf, lookup_literal_index(literals, map, e.str_arg2));
 }
 
 inline void write_var_ref(std::vector<std::uint8_t>& buf, std::vector<std::string> const& literals,
-                          bc_var_ref const& ref) {
+                          bc_var_ref const& ref,
+                          literal_lookup_map const* map = nullptr) {
   write_string(buf, ref.key);
   write_u8(buf, ref.has_dot ? 1 : 0);
   write_u8(buf, ref.is_loop_parent ? 1 : 0);
@@ -526,14 +563,10 @@ inline void write_var_ref(std::vector<std::uint8_t>& buf, std::vector<std::strin
     write_u8(buf, static_cast<std::uint8_t>(ref.section_ops[i].kind));
     write_u32_le(buf, static_cast<std::uint32_t>(ref.section_ops[i].arg));
     write_u32_le(buf, static_cast<std::uint32_t>(ref.section_ops[i].arg2));
-    auto it1 = std::find_if(literals.begin(), literals.end(),
-                            [&](auto const& s) { return s == ref.section_ops[i].str_arg1; });
-    write_u64_le(buf, it1 != literals.end()
-                         ? static_cast<std::uint64_t>(std::distance(literals.begin(), it1))
-                         : UINT64_MAX);
+    write_u64_le(buf, lookup_literal_index(literals, map, ref.section_ops[i].str_arg1));
   }
   write_u64_le(buf, ref.filters.size());
-  for (auto const& f : ref.filters) write_string_filter_entry(buf, literals, f);
+  for (auto const& f : ref.filters) write_string_filter_entry(buf, literals, f, map);
   write_u64_le(buf, ref.int_filters.size());
   for (auto const& f : ref.int_filters) write_int_filter_entry(buf, f);
   write_u64_le(buf, ref.float_filters.size());
@@ -562,6 +595,31 @@ inline void write_partial_entry(std::vector<std::uint8_t>& buf, partial_entry co
   if (pe.bc) write_bytecode(buf, *pe.bc);
 }
 
+inline std::size_t bytecode_serialized_size(bytecode const& bc) {
+  std::size_t n = 1 + 8;  // is_simple + literal_total_size
+  n += 8 + bc.instructions.size() * 13;
+  n += 8;
+  for (auto const& lit : bc.literals) n += 8 + lit.size();
+  n += 8;
+  for (auto const& ref : bc.var_refs) {
+    n += 8 + ref.key.size() + 3;  // key + has_dot + is_loop_parent + compare_rhs_kind
+    n += 8 + ref.compare_rhs_text.size() + 2 + 8;  // compare_rhs_text + has_dot/root + float
+    n += 5;  // filter_flags + is_size_ref + binding_first + is_explicit_root + section_op_count
+    n += static_cast<std::size_t>(ref.section_op_count) * 17;
+    n += 8 + ref.filters.size() * 25;
+    n += 8 + ref.int_filters.size() * 5;
+    n += 8 + ref.float_filters.size() * 5;
+    n += 8 + ref.filter_order.size();
+    n += 1;  // root_fallback
+  }
+  n += 8;
+  for (auto const& pe : bc.partial_entries) {
+    n += 8 + pe.name.size() + 2;
+    if (pe.bc) n += bytecode_serialized_size(*pe.bc);
+  }
+  return n;
+}
+
 inline void write_bytecode(std::vector<std::uint8_t>& buf, bytecode const& bc) {
   write_u8(buf, bc.is_simple ? 1 : 0);
   write_u64_le(buf, bc.literal_total_size);
@@ -570,7 +628,13 @@ inline void write_bytecode(std::vector<std::uint8_t>& buf, bytecode const& bc) {
   write_u64_le(buf, bc.literals.size());
   for (auto const& lit : bc.literals) write_string(buf, lit);
   write_u64_le(buf, bc.var_refs.size());
-  for (auto const& ref : bc.var_refs) write_var_ref(buf, bc.literals, ref);
+  literal_lookup_map        literal_map;
+  literal_lookup_map const* map = nullptr;
+  if (needs_literal_lookup(bc)) {
+    literal_map = build_literal_lookup_map(bc.literals);
+    map         = &literal_map;
+  }
+  for (auto const& ref : bc.var_refs) write_var_ref(buf, bc.literals, ref, map);
   write_u64_le(buf, bc.partial_entries.size());
   for (auto const& pe : bc.partial_entries) write_partial_entry(buf, pe);
 }
@@ -666,16 +730,30 @@ inline bool read_bool(span_cursor& cur) noexcept {
   return v != 0;
 }
 
-inline std::uint32_t read_u32_le(span_cursor& cur) noexcept {
-  std::uint32_t v = 0;
-  for (int i = 0; i < 4; ++i) v |= static_cast<std::uint32_t>(read_u8(cur)) << (i * 8);
+template <class U>
+inline U read_le_uint(span_cursor& cur) noexcept {
+  static_assert(std::is_unsigned_v<U> && (sizeof(U) == 4 || sizeof(U) == 8));
+  if (!cur.ok) return 0;
+  if (cur.pos > cur.data.size() || cur.data.size() - cur.pos < sizeof(U)) {
+    cur.ok = false;
+    cur.ec = error_code::no_read_input;
+    return 0;
+  }
+  U v{};
+  std::memcpy(&v, cur.data.data() + cur.pos, sizeof(U));
+  if constexpr (std::endian::native == std::endian::big) {
+    v = std::byteswap(v);
+  }
+  cur.pos += sizeof(U);
   return v;
 }
 
+inline std::uint32_t read_u32_le(span_cursor& cur) noexcept {
+  return read_le_uint<std::uint32_t>(cur);
+}
+
 inline std::uint64_t read_u64_le(span_cursor& cur) noexcept {
-  std::uint64_t v = 0;
-  for (int i = 0; i < 8; ++i) v |= static_cast<std::uint64_t>(read_u8(cur)) << (i * 8);
-  return v;
+  return read_le_uint<std::uint64_t>(cur);
 }
 
 inline std::int32_t read_i32_le(span_cursor& cur) noexcept {
@@ -867,6 +945,8 @@ expected<detail::bytecode> load_bytecode(std::istream& is) {
  */
 [[nodiscard]] inline error_code save_bytecode(detail::bytecode const& bc, std::vector<std::uint8_t>& out) {
   constexpr std::uint8_t magic[] = {'I', 'J', 'B', 'C'};
+  auto const             extra   = std::size_t{8} + detail::bytecode_serialized_size(bc);
+  if (extra <= out.max_size() - out.size()) out.reserve(out.size() + extra);
   out.insert(out.end(), magic, magic + 4);
   detail::write_u32_le(out, detail::bytecode_version); // v7-only
   detail::write_bytecode(out, bc);
