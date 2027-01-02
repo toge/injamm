@@ -85,6 +85,12 @@ inline std::uint64_t lookup_literal_index(std::vector<std::string> const& litera
   return it != literals.end() ? static_cast<std::uint64_t>(std::distance(literals.begin(), it)) : UINT64_MAX;
 }
 
+inline bool needs_literal_lookup(bytecode const& bc) noexcept {
+  return bc.literals.size() >= literal_lookup_hash_threshold &&
+         std::any_of(bc.var_refs.begin(), bc.var_refs.end(),
+                     [](bc_var_ref const& ref) { return ref.section_op_count > 0 || !ref.filters.empty(); });
+}
+
 #ifndef INJAMM_NO_BYTECODE_IO
 // ---- ストリームベース書き込みヘルパ ----
 
@@ -224,7 +230,7 @@ inline void write_bytecode(std::ostream& os, bytecode const& bc) {
   write_u64_le(os, bc.var_refs.size());
   literal_lookup_map        literal_map;
   literal_lookup_map const* map = nullptr;
-  if (bc.literals.size() >= literal_lookup_hash_threshold) {
+  if (needs_literal_lookup(bc)) {
     literal_map = build_literal_lookup_map(bc.literals);
     map         = &literal_map;
   }
@@ -624,7 +630,7 @@ inline void write_bytecode(std::vector<std::uint8_t>& buf, bytecode const& bc) {
   write_u64_le(buf, bc.var_refs.size());
   literal_lookup_map        literal_map;
   literal_lookup_map const* map = nullptr;
-  if (bc.literals.size() >= literal_lookup_hash_threshold) {
+  if (needs_literal_lookup(bc)) {
     literal_map = build_literal_lookup_map(bc.literals);
     map         = &literal_map;
   }
