@@ -144,6 +144,52 @@ int main() {
     check(s == "-1000000000000000000000000000000000000000000000000000000000000000", "bin LLONG_MIN");
   }
 
+  // neg / mod / numify / zerofill: LLONG_MIN・-0.0・長大 zerofill 幅
+  {
+    std::string s = "-9223372036854775808";
+    filter_int_neg(s);
+    check(s == "9223372036854775808", "neg LLONG_MIN");
+    std::string p = "42";
+    filter_int_neg(p);
+    check(p == "-42", "neg positive");
+    std::string z = "0";
+    filter_int_neg(z);
+    check(z == "-0", "neg zero");
+    std::string nz = "-0.0";
+    filter_int_neg(nz);
+    check(nz == "0", "neg negative zero");
+  }
+  {
+    std::string s = "123456789";
+    auto        r = filter_int_mod(s, 1000);
+    check(r.has_value() && s == "789", "mod value");
+  }
+  {
+    std::string i = "1234567";
+    filter_int_numify(i);
+    check(i == "1,234,567", "numify integer");
+    std::string n = "-1234567";
+    filter_int_numify(n);
+    check(n == "-1,234,567", "numify negative integer");
+    std::string f = "1234567.89";
+    filter_int_numify(f);
+    check(f == "1,234,567.89", "numify float");
+    std::string nz = "-0.0";
+    filter_int_numify(nz);
+    check(nz == "0", "numify negative zero");
+    std::string mn = "-9223372036854775808";
+    filter_int_numify(mn);
+    check(mn == "-9,223,372,036,854,775,808", "numify LLONG_MIN");
+  }
+  {
+    std::string s = "-42";
+    filter_int_zerofill(s, 6);
+    check(s == "-00042", "zerofill negative");
+    std::string smin = "-9223372036854775808";
+    filter_int_zerofill(smin, 25);
+    check(smin == "-000009223372036854775808", "zerofill LLONG_MIN");
+  }
+
   // pluralize: 小数・末尾ゴミを 1 と誤判定しない
   {
     std::string s = "1.5";
